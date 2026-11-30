@@ -1,0 +1,14 @@
+# Adds the seed job to the demo stack in docker-compose.yml, for
+# docs/demo/record.sh. Paths are relative to the repository root, the
+# directory of the first compose file.
+services:
+  seed:
+    image: alpine:3.22
+    profiles: [demo]
+    depends_on:
+      gelato:
+        condition: service_started
+    entrypoint: ["/bin/sh", "/demo/seed.sh"]
+    volumes:
+      - ./docs/demo/seed.sh:/demo/seed.sh:ro
+      - ${GELATO_DEMO_KEYS:?the directory holding the admin key and certificate}:/keys:ro

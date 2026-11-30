@@ -95,6 +95,11 @@ tasks:
         --width=512 --height=512 --left=344 --top=59 --background-color='#fff7ed'
         --output=social-image.png logo.svg
 
+  demo:
+    desc: Record docs/user/assets/demo.gif with the demo stack (see docs/demo/README.md)
+    cmds:
+      - bash docs/demo/record.sh
+
   dev:
     desc: Run the server locally, rebuilding on change
     watch: true
