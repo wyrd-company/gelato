@@ -72,14 +72,8 @@ Enter
 Wait+Screen /ListenAndServe/
 Sleep 3s
 
-# Commits: the history, then the change that added orders.go.
+# Commits: the history. The commit view's status bar uses a glyph that DejaVu
+# Sans Mono lacks, which misaligns it, so the recording ends on the list.
 Tab
 Wait+Screen /Start the orders API/
-Sleep 2s
-Down
-Sleep 600ms
-Enter
-Wait+Screen /orders\.go/
-Sleep 1.5s
-Down@150ms 14
-Sleep 3.5s
+Sleep 4s
