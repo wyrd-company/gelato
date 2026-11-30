@@ -28,13 +28,15 @@ tasks:
       - task: gelato-messages:lint
 
   lint:commit-msg:
-    desc: Check a commit message follows Conventional Commits
+    desc: Check Conventional Commit headers and allow Git-generated headers
     # The commit-msg hook passes the path of the message file after --.
     cmds:
       - |
         {{if eq (len .CLI_ARGS_LIST) 1}}
         if head -n 1 < {{index .CLI_ARGS_LIST 0 | shellQuote}} |
-          grep -Eq '^[a-zA-Z][a-zA-Z0-9-]*(\([^()]+\))?!?: [^[:space:]]'; then
+          grep -Eq \
+            -e '^[a-zA-Z][a-zA-Z0-9-]*(\([^()]+\))?!?: [^[:space:]]' \
+            -e '^((Merge|fixup!|squash!|amend!) [^[:space:]]|Revert ".+"$)'; then
           exit 0
         fi
         printf '%s\n' 'Use a Conventional Commit header such as "fix(server): handle shutdown".' >&2
@@ -59,6 +61,7 @@ tasks:
       - task: lint
       - task: test
       - task: build
+      - task: build:image
 
   build:
     desc: Build the server binary and npm package in dist/
@@ -71,6 +74,11 @@ tasks:
       CGO_ENABLED: "0"
     cmds:
       - go build -trimpath -ldflags="-s -w" -o dist/gelato ./cmd/soft
+
+  build:image:
+    desc: Build the Gelato container image
+    cmds:
+      - docker build -t gelato:ci .
 
   dev:
     desc: Run the server locally, rebuilding on change
