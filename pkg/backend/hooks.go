@@ -180,6 +180,7 @@ func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg) error {
 		}
 	}
 
+	//nolint:noctx // The worker continues after the receive hook returns.
 	cmd := exec.Command(executable, "hook", "remote-push", repo, arg.RefName, arg.OldSha, arg.NewSha)
 	cmd.Env = append(os.Environ(), d.cfg.Environ()...)
 	if err := cmd.Start(); err != nil {
