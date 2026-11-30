@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Remote push
+description: Gelato's optional push of a local ref update or deletion back to a repository's remote.

@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Admin envelope
+description: The NATS message body carrying an admin command's signed payload, signature, and OpenBao-signed SSH certificate.

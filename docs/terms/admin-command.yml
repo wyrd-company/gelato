@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Admin command
+description: A request to Gelato over NATS to manage a repository, branch, or tag.

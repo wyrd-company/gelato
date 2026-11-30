@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Repository event
+description: A notification Gelato publishes over NATS to report a completed repository operation.

@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Certificate principal
+description: A named value in an SSH certificate that Gelato interprets as an identity or an access grant.

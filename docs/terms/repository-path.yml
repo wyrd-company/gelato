@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Repository path
+description: The server-relative name that identifies a Gelato repository, optionally containing slash-separated namespace segments.
