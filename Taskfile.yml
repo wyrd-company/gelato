@@ -1,0 +1,86 @@
+version: "3"
+
+includes:
+  gelato-messages:
+    taskfile: ./packages/gelato-messages/Taskfile.yml
+    dir: ./packages/gelato-messages
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+    silent: true
+
+  test:
+    desc: Run the Go and TypeScript tests
+    env:
+      GELATO_OPENBAO_ENABLED: "false"
+      GELATO_NATS_ENABLED: "false"
+    cmds:
+      - go test ./...
+      - task: gelato-messages:test
+
+  lint:
+    desc: Check the code and its formatting, changing nothing
+    cmds:
+      - golangci-lint run
+      - task: gelato-messages:lint
+
+  lint:commit-msg:
+    desc: Check a commit message follows Conventional Commits
+    # The commit-msg hook passes the path of the message file after --.
+    cmds:
+      - |
+        {{if eq (len .CLI_ARGS_LIST) 1}}
+        if head -n 1 < {{index .CLI_ARGS_LIST 0 | shellQuote}} |
+          grep -Eq '^[a-zA-Z][a-zA-Z0-9-]*(\([^()]+\))?!?: [^[:space:]]'; then
+          exit 0
+        fi
+        printf '%s\n' 'Use a Conventional Commit header such as "fix(server): handle shutdown".' >&2
+        {{else}}
+        printf '%s\n' 'Usage: task lint:commit-msg -- <message-file>' >&2
+        {{end}}
+        exit 1
+
+  format:
+    desc: Rewrite files to the repository's formatting
+    cmds:
+      - task: format:go
+      - task: gelato-messages:format
+
+  format:go:
+    cmds:
+      - golangci-lint fmt {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  check:
+    desc: Run everything CI runs, before pushing
+    cmds:
+      - task: lint
+      - task: test
+      - task: build
+
+  build:
+    desc: Build the server binary and npm package in dist/
+    cmds:
+      - task: build:server
+      - task: gelato-messages:build
+
+  build:server:
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -ldflags="-s -w" -o dist/gelato ./cmd/soft
+
+  dev:
+    desc: Run the server locally, rebuilding on change
+    watch: true
+    method: none
+    sources:
+      - "**/*.go"
+      - pkg/db/migrate/*.sql
+      - go.mod
+      - go.sum
+    cmds:
+      - task: build:server
+      - ./dist/gelato serve

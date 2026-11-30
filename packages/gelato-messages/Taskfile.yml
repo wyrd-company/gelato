@@ -1,0 +1,45 @@
+version: "3"
+
+tasks:
+  test:
+    desc: Run the TypeScript tests
+    deps: [install]
+    cmds:
+      - npm test
+
+  lint:
+    desc: Check TypeScript formatting, changing nothing
+    deps: [install]
+    cmds:
+      - npm exec --no -- prettier --check "src/**/*.ts"
+
+  format:
+    desc: Format the TypeScript source files
+    deps: [install]
+    cmds:
+      - npm exec --no -- prettier --write {{if .CLI_ARGS_LIST}}{{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}{{else}}"src/**/*.ts"{{end}}
+
+  build:
+    desc: Build and pack the npm package
+    deps: [install]
+    cmds:
+      - npm run build
+      - mkdir -p ../../dist
+      - npm pack --pack-destination ../../dist
+
+  dev:
+    desc: Rebuild the TypeScript package on change
+    deps: [install]
+    cmds:
+      - npm run build -- --watch
+
+  install:
+    internal: true
+    run: once
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    cmds:
+      - npm ci

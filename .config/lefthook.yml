@@ -1,0 +1,21 @@
+# Hooks call Task. CI runs task check.
+glob_matcher: doublestar
+
+pre-commit:
+  jobs:
+    - name: format-go
+      glob: "**/*.go"
+      run: task format:go -- {staged_files}
+      stage_fixed: true
+    - name: format-typescript
+      root: packages/gelato-messages/
+      glob: "packages/gelato-messages/src/**/*.ts"
+      run: task format -- {staged_files}
+      stage_fixed: true
+    - name: lint
+      run: task lint
+
+commit-msg:
+  jobs:
+    - name: conventional-commit
+      run: task lint:commit-msg -- {1}
