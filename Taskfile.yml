@@ -58,10 +58,16 @@ tasks:
   check:
     desc: Run everything CI runs, before pushing
     cmds:
+      - task: check:intentional
       - task: lint
       - task: test
       - task: build
       - task: build:image
+
+  check:intentional:
+    desc: Validate the release configuration, intents and version projections
+    cmds:
+      - intentional check
 
   build:
     desc: Build the server binary and npm package in dist/

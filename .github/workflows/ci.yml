@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -43,5 +45,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git-lfs
           git lfs install --system
+
+      - name: Install Intentional
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/wyrd-company/intentional/releases/download/0.5.1/intentional-linux-x86_64.tar.gz \
+            -o intentional-linux-x86_64.tar.gz
+          echo 'b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2  intentional-linux-x86_64.tar.gz' |
+            sha256sum --check
+          tar -xzf intentional-linux-x86_64.tar.gz intentional-linux-x86_64/intentional
+          echo "$RUNNER_TEMP/intentional-linux-x86_64" >> "$GITHUB_PATH"
 
       - run: task check
