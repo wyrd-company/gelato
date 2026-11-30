@@ -26,13 +26,12 @@ stderr 'Created repository test-repo.*'
 # Try to create webhook with private 10.x network - should fail
 ! soft repo webhook create test-repo http://10.0.0.1/webhook -e push
 
-# Create webhook with valid public IP - should succeed
-new-webhook WH_PUBLIC
-soft repo webhook create test-repo $WH_PUBLIC -e push
+# A public URL passes registration validation.
+soft repo webhook create test-repo https://example.com/webhook -e push
 
 # List webhooks - should show only the valid one
 soft repo webhook list test-repo
-stdout 'webhook.site'
+stdout 'https://example\.com/webhook'
 
 # Try to update webhook to localhost - should fail
 ! soft repo webhook update test-repo 1 --url http://localhost:9090/hook
