@@ -1,0 +1,219 @@
+# vi: set ft=conf
+
+# A configured admin key whose stored copy has been removed belongs to no
+# database user. It runs every repository command that a database admin
+# runs, with the same results and the same webhook deliveries. Its
+# deliveries have an empty sender, and the repositories it imports or
+# creates have no owner.
+
+[windows] skip 'imports over ssh with OpenSSH through git'
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
+new-webhook WH
+exec soft serve &
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+
+# mallory is a database admin. peer owns the public repository fixture,
+# which both import over ssh from this server, as importer, the user of the
+# server's client key: a commit on main, branches feature and old, and a
+# tag.
+soft user create mallory --key "$ADMIN2_AUTHORIZED_KEY"
+soft user set-admin mallory true
+soft user create peer --key "$USER1_AUTHORIZED_KEY"
+envfile CLIENT_KEY=$DATA_PATH/ssh/gelato_client_ed25519.pub
+soft user create importer --key "$CLIENT_KEY"
+usoft repo create fixture
+ugit clone ssh://localhost:$SSH_PORT/fixture fixture
+mkfile ./fixture/README.md '# Fixture'
+ugit -C fixture add -A
+ugit -C fixture commit -m 'first'
+ugit -C fixture push origin HEAD:refs/heads/main HEAD:refs/heads/feature HEAD:refs/heads/old
+ugit -C fixture tag v1
+ugit -C fixture push origin v1
+usoft repo branch default fixture main
+
+# The configured key's stored copy is removed: it belongs to no user.
+soft user remove-pubkey admin "$ADMIN1_AUTHORIZED_KEY"
+! soft info
+stderr 'user not found'
+
+# The configured admin key imports a repository and adds a webhook.
+soft repo import key-repo ssh://importer@localhost:$SSH_PORT/fixture
+soft repo info key-repo
+cmp stdout key-imported.txt
+soft repo webhook create key-repo $WH -e branch_tag_create -e branch_tag_delete -e collaborator -e push -e repository -e repository_visibility_change
+soft repo webhook list key-repo
+envmatch KEY_HOOK '(?m)^\D*([0-9]+)\D+http://127\.0\.0\.1:'
+
+# It changes the repository's refs, settings and collaborators, and renames
+# it.
+soft repo branch default key-repo feature
+soft repo branch delete key-repo old
+soft repo tag delete key-repo v1
+soft repo private key-repo true
+soft repo private key-repo
+stdout '^true$'
+soft repo private key-repo false
+soft repo hidden key-repo true
+soft repo description key-repo described
+soft repo project-name key-repo Named
+soft repo mirror key-repo false
+soft repo collab add key-repo peer read-only
+soft repo collab list key-repo
+stdout '^peer$'
+soft repo collab remove key-repo peer
+soft repo collab list key-repo
+! stdout .
+soft repo rename key-repo key-renamed
+soft repo info key-renamed
+cmp stdout key-changed.txt
+
+# Each change made one delivery: two branch or tag deletions, two
+# repository events (default branch, rename), two visibility changes and
+# two collaborator events. The webhook can be updated.
+soft repo webhook update key-renamed $KEY_HOOK -e branch_tag_create -e branch_tag_delete -e collaborator -e repository -e repository_visibility_change
+soft repo webhook deliveries list key-renamed $KEY_HOOK
+stdout -count=2 '✅.*\bbranch_tag_delete\b'
+stdout -count=2 '✅.*\brepository\b'
+stdout -count=2 '✅.*\brepository_visibility_change\b'
+stdout -count=2 '✅.*\bcollaborator\b'
+! stdout '❌'
+envmatch KEY_DELIVERY '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+soft repo webhook deliveries get key-renamed $KEY_HOOK $KEY_DELIVERY
+stdout '"sender":\{"id":0,"username":""\}'
+soft repo webhook deliveries redeliver key-renamed $KEY_HOOK $KEY_DELIVERY
+
+# It creates and deletes a repository, then removes the webhook and the
+# repository.
+soft repo create key-created --private
+soft repo private key-created
+stdout '^true$'
+soft repo delete key-created
+! soft repo private key-created
+stderr 'repository not found'
+soft repo webhook delete key-renamed $KEY_HOOK
+soft repo webhook list key-renamed
+! stdout '127\.0\.0\.1'
+soft repo delete key-renamed
+! soft repo info key-renamed
+stderr 'repository not found'
+
+# The database admin imports a repository and adds a webhook.
+soft2 repo import db-repo ssh://importer@localhost:$SSH_PORT/fixture
+soft2 repo info db-repo
+cmp stdout db-imported.txt
+soft2 repo webhook create db-repo $WH -e branch_tag_create -e branch_tag_delete -e collaborator -e push -e repository -e repository_visibility_change
+soft2 repo webhook list db-repo
+envmatch DB_HOOK '(?m)^\D*([0-9]+)\D+http://127\.0\.0\.1:'
+
+# It changes the repository's refs, settings and collaborators, and renames
+# it.
+soft2 repo branch default db-repo feature
+soft2 repo branch delete db-repo old
+soft2 repo tag delete db-repo v1
+soft2 repo private db-repo true
+soft2 repo private db-repo
+stdout '^true$'
+soft2 repo private db-repo false
+soft2 repo hidden db-repo true
+soft2 repo description db-repo described
+soft2 repo project-name db-repo Named
+soft2 repo mirror db-repo false
+soft2 repo collab add db-repo peer read-only
+soft2 repo collab list db-repo
+stdout '^peer$'
+soft2 repo collab remove db-repo peer
+soft2 repo collab list db-repo
+! stdout .
+soft2 repo rename db-repo db-renamed
+soft2 repo info db-renamed
+cmp stdout db-changed.txt
+
+# Each change made one delivery: two branch or tag deletions, two
+# repository events (default branch, rename), two visibility changes and
+# two collaborator events. The webhook can be updated.
+soft2 repo webhook update db-renamed $DB_HOOK -e branch_tag_create -e branch_tag_delete -e collaborator -e repository -e repository_visibility_change
+soft2 repo webhook deliveries list db-renamed $DB_HOOK
+stdout -count=2 '✅.*\bbranch_tag_delete\b'
+stdout -count=2 '✅.*\brepository\b'
+stdout -count=2 '✅.*\brepository_visibility_change\b'
+stdout -count=2 '✅.*\bcollaborator\b'
+! stdout '❌'
+envmatch DB_DELIVERY '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+soft2 repo webhook deliveries get db-renamed $DB_HOOK $DB_DELIVERY
+stdout '"sender":\{"id":[1-9][0-9]*,"username":"mallory"\}'
+soft2 repo webhook deliveries redeliver db-renamed $DB_HOOK $DB_DELIVERY
+
+# It creates and deletes a repository, then removes the webhook and the
+# repository.
+soft2 repo create db-created --private
+soft2 repo private db-created
+stdout '^true$'
+soft2 repo delete db-created
+! soft2 repo private db-created
+stderr 'repository not found'
+soft2 repo webhook delete db-renamed $DB_HOOK
+soft2 repo webhook list db-renamed
+! stdout '127\.0\.0\.1'
+soft2 repo delete db-renamed
+! soft2 repo info db-renamed
+stderr 'repository not found'
+
+[windows] stopserver
+[windows] ! stderr .
+
+-- key-imported.txt --
+Project Name:
+Repository: key-repo
+Description:
+Private: false
+Hidden: false
+Mirror: false
+Default Branch: main
+Branches:
+  - feature
+  - main
+  - old
+Tags:
+  - v1
+-- key-changed.txt --
+Project Name: Named
+Repository: key-renamed
+Description: described
+Private: false
+Hidden: true
+Mirror: false
+Default Branch: feature
+Branches:
+  - feature
+  - main
+-- db-imported.txt --
+Project Name:
+Repository: db-repo
+Description:
+Private: false
+Hidden: false
+Mirror: false
+Owner: mallory
+Default Branch: main
+Branches:
+  - feature
+  - main
+  - old
+Tags:
+  - v1
+-- db-changed.txt --
+Project Name: Named
+Repository: db-renamed
+Description: described
+Private: false
+Hidden: true
+Mirror: false
+Owner: mallory
+Default Branch: feature
+Branches:
+  - feature
+  - main
