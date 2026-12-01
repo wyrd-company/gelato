@@ -52,6 +52,62 @@ func (d *Backend) RepositoryRemotePolicy(ctx context.Context, repo proto.Reposit
 	return RemotePolicy(d.cfg, owner)
 }
 
+// errRemoteGroupName is returned when a remotes.<group> setting has the name
+// of a remote a mirror sync fetches from.
+var errRemoteGroupName = errors.New("a remotes.<group> setting has the name of a remote")
+
+// MirrorSyncCommands returns the git commands a mirror sync runs in the
+// repository at path, and the checked remotes they reach, for RemoteGitEnv.
+//
+// Each command names the repository's remotes, so git fetches from those
+// remotes and no other. With no remote named, git chooses where to fetch
+// from itself: the current branch's branch.<name>.remote, or for remote
+// update the remotes.default group, either of which may name a URL rather
+// than a configured remote. Every URL of every remote is checked first (see
+// ValidateRepositoryRemotes). git reads a name as a remote group before a
+// remote, so the sync is refused while a remotes.<group> setting has the
+// name of one of the remotes, and a remote whose name could be read as an
+// option is refused too.
+func MirrorSyncCommands(ctx context.Context, path string, policy ssrf.GitRemotePolicy) ([][]string, []ssrf.ValidatedGitRemote, error) {
+	out, err := git.NewCommand("remote").WithContext(ctx).RunInDir(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing remotes: %w", err)
+	}
+	names := strings.Fields(string(out))
+	if len(names) == 0 {
+		return nil, nil, errors.New("no remote configured")
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, "-") {
+			return nil, nil, fmt.Errorf("remote %q: name starts with a dash", name)
+		}
+	}
+
+	remotes, err := ValidateRepositoryRemotes(ctx, path, policy, false, names...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	groups, err := gitConfigEntries(ctx, path, `^remotes\.`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading remote groups: %w", err)
+	}
+	for _, entry := range groups {
+		key, _, _ := strings.Cut(entry, "\n")
+		group := strings.TrimPrefix(key, "remotes.")
+		for _, name := range names {
+			if strings.EqualFold(group, name) {
+				return nil, nil, fmt.Errorf("remote %q: %w", name, errRemoteGroupName)
+			}
+		}
+	}
+
+	return [][]string{
+		append([]string{"fetch", "--prune", "--multiple", "--"}, names...),
+		append([]string{"remote", "update", "--prune"}, names...),
+	}, remotes, nil
+}
+
 // ValidateRepositoryRemotes checks every URL git uses for the named remotes
 // of the repository at path, and returns the results for RemoteGitEnv. It
 // checks the fetch URLs, or, when push is true, the push URLs (pushurl, or

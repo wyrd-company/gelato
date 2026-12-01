@@ -65,17 +65,12 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 				wq.Add(name, func() {
 					repo := repo
 
-					cmds := []string{
-						"fetch --prune",         // fetch prune before updating remote
-						"remote update --prune", // update remote and prune remote refs
-					}
-
-					// Check every remote before syncing: `remote update`
-					// fetches from all of them, and a stored remote may
-					// predate the check at import. A remote that cannot
-					// be checked is not fetched from.
+					// Check every remote before syncing, since a stored
+					// remote may predate the check at import, and fetch
+					// from those remotes by name only. A remote that
+					// cannot be checked is not fetched from.
 					policy := b.RepositoryRemotePolicy(ctx, repo)
-					remotes, err := backend.ValidateRepositoryRemotes(ctx, r.Path, policy, false)
+					cmds, remotes, err := backend.MirrorSyncCommands(ctx, r.Path, policy)
 					if err != nil {
 						logger.Warn("skipping mirror sync: remote not allowed", "repo", name, "err", err)
 						return
@@ -87,8 +82,7 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
 						return
 					}
-					for _, c := range cmds {
-						args := strings.Split(c, " ")
+					for _, args := range cmds {
 						cmd := git.NewCommand(args...).WithContext(ctx)
 						cmd.AddEnvs(syncEnv...)
 

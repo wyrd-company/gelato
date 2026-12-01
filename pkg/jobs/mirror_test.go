@@ -400,3 +400,54 @@ func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 		}
 	}
 }
+
+// TestMirrorSyncFetchesOnlyFromItsRemotes checks that a mirror sync fetches
+// from the mirror's checked remotes by name, never from a destination git
+// would choose itself. Neither a branch.<name>.remote that names a URL nor a
+// remotes.default group leads the sync anywhere else, and the mirror still
+// syncs from its remote. A remotes.<group> setting with the name of a remote
+// skips the sync. Nothing connects to the URLs those settings name.
+func TestMirrorSyncFetchesOnlyFromItsRemotes(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	h := newMirrorHarness(t)
+	var logs bytes.Buffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	addr, connections := test.CountConnections(t)
+	elsewhere := "http://" + addr + "/x.git"
+
+	clientKey := test.WriteClientKey(t, h.cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	source := "ssh://git@" + srv.Addr + "/source.git"
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branchRemote := h.mirror(t, "branch-remote", admin, [2]string{"origin", source})
+	test.RunGit(t, branchRemote, "config", "branch.main.remote", elsewhere)
+	defaultGroup := h.mirror(t, "default-group", admin, [2]string{"origin", source})
+	test.RunGit(t, defaultGroup, "config", "remotes.default", elsewhere)
+	sameNameGroup := h.mirror(t, "same-name-group", admin, [2]string{"origin", source})
+	test.RunGit(t, sameNameGroup, "config", "remotes.origin", elsewhere+" "+elsewhere+"/2")
+
+	h.sync()
+
+	if n := connections(); n != 0 {
+		t.Errorf("mirror sync made %d connections to URLs those settings name, want 0", n)
+	}
+	for _, path := range []string{branchRemote, defaultGroup} {
+		if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "--format=%(refname)", "refs/heads/main")); got != "refs/heads/main" {
+			t.Errorf("mirror %s did not sync main from its remote: %q", filepath.Base(path), got)
+		}
+	}
+	if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "skipping mirror sync: remote not allowed") && strings.Contains(line, "repo=same-name-group")
+	}) {
+		t.Errorf("mirror sync with a remote group named like its remote was not skipped:\n%s", logs.String())
+	}
+}
