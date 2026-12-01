@@ -14,7 +14,7 @@ Gelato fetches the SSH certificate authority's public keys from [`openbao.public
 - it lists at least one principal;
 - it has no critical options. Gelato cannot enforce options such as `source-address`, so it refuses a certificate that sets one, even with an unrestricted range.
 
-Gelato then refuses plain SSH public keys and keyboard-interactive sign-in, and hides the SSH commands that manage users, keys and tokens. The name a person signs in as, such as `ada` in `ada@git.example`, plays no part.
+While certificate sign-in is on, Gelato refuses plain SSH public keys and keyboard-interactive sign-in, and hides the SSH commands that manage users, keys and tokens. The name a person signs in as, such as `ada` in `ada@git.example`, plays no part.
 
 ## Who the certificate names
 

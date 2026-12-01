@@ -44,7 +44,7 @@ The same information comes from SSH commands, for scripts and for terminals that
 | Print a commit and its diff | `ssh -i ~/.ssh/gelato -p 23231 <host> repo commit <repository> <commit>` |
 | List the branches or tags | `ssh -i ~/.ssh/gelato -p 23231 <host> repo branch list <repository>`, or `repo tag list` |
 
-`<repository>` is the repository path, such as `platform/api`. For example, to print `README.md` on `main` with line numbers:
+`<repository>` is the repository path, such as `platform/api`; `<ref>` is a branch, tag or commit; `<path>` is a file's path in the repository; and `<commit>` is a commit's ID. For example, to print `README.md` on `main` with line numbers:
 
 ```bash
 ssh -i ~/.ssh/gelato -p 23231 <host> repo blob -l platform/api main README.md
