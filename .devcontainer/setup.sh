@@ -4,7 +4,7 @@ set -euo pipefail
 sudo apt-get update
 sudo apt-get install -y git-lfs
 sudo git lfs install --system
-sudo npm install --global lefthook@1.12.3
+npm install --global lefthook@1.12.3
 
 curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/25c5369a93aacb8cccea0d46e1569ca4a194564d/install.sh |
   sudo sh -s -- -b /usr/local/bin v2.15.0
