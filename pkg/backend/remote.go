@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"strings"
 
 	"github.com/wyrd-company/gelato/git"
@@ -53,9 +54,13 @@ func (d *Backend) RepositoryRemotePolicy(ctx context.Context, repo proto.Reposit
 
 // ValidateRepositoryRemotes checks every URL git uses for the named remotes
 // of the repository at path, and returns the results for RemoteGitEnv. It
-// checks the fetch URLs, or the push URLs when push is true, as git reports
-// them after any url.<base>.insteadOf rewriting. With no names it checks
-// every remote.
+// checks the fetch URLs, or, when push is true, the push URLs (pushurl, or
+// url when the remote has none), as they are written in the configuration.
+// With no names it checks every remote.
+//
+// git rewrites a URL that a url.<base>.insteadOf or pushInsteadOf rule
+// matches. Such a remote is refused rather than followed, so the URL that
+// was checked is the URL git uses.
 //
 // A remote that cannot be read or checked is an error: a git command must
 // not reach a remote that was not checked.
@@ -71,17 +76,29 @@ func ValidateRepositoryRemotes(ctx context.Context, path string, policy ssrf.Git
 		return nil, errors.New("no remote configured")
 	}
 
+	rules, err := urlRewriteRules(ctx, path, true)
+	if err != nil {
+		return nil, err
+	}
+
 	var remotes []ssrf.ValidatedGitRemote
 	for _, name := range names {
-		args := []string{"remote", "get-url", "--all"}
-		if push {
-			args = append(args, "--push")
-		}
-		out, err := git.NewCommand(append(args, "--", name)...).WithContext(ctx).RunInDir(path)
+		fetchURLs, err := configValues(ctx, path, "remote."+name+".url")
 		if err != nil {
 			return nil, fmt.Errorf("remote %q: reading its URL: %w", name, err)
 		}
-		urls := strings.Fields(string(out))
+		pushURLs, err := configValues(ctx, path, "remote."+name+".pushurl")
+		if err != nil {
+			return nil, fmt.Errorf("remote %q: reading its push URL: %w", name, err)
+		}
+		if err := refuseRewrittenURLs(rules, append(fetchURLs, pushURLs...)...); err != nil {
+			return nil, fmt.Errorf("remote %q: %w", name, err)
+		}
+
+		urls := fetchURLs
+		if push && len(pushURLs) > 0 {
+			urls = pushURLs
+		}
 		if len(urls) == 0 {
 			return nil, fmt.Errorf("remote %q: no URL configured", name)
 		}
@@ -95,6 +112,75 @@ func ValidateRepositoryRemotes(ctx context.Context, path string, policy ssrf.Git
 	}
 
 	return remotes, nil
+}
+
+// errRewrittenURL is returned for a URL that a url.<base>.insteadOf or
+// pushInsteadOf rule in git's configuration would rewrite.
+var errRewrittenURL = errors.New("URL is rewritten by url.<base>.insteadOf or pushInsteadOf in git configuration")
+
+// urlRewriteRules returns the URL prefixes that url.<base>.insteadOf and
+// url.<base>.pushInsteadOf rules rewrite, as git run in dir reads them:
+// system, global and command-line configuration (and their includes), and,
+// when local is true, the repository's own configuration. The command runs
+// with the server's environment only, so Gelato's own address pins are not
+// among them.
+func urlRewriteRules(ctx context.Context, dir string, local bool) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--show-scope", "--includes", "-z",
+		"--get-regexp", `^url\..*\.(insteadof|pushinsteadof)$`)
+	cmd.Dir = dir
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		// Exit status 1 with no output: no rule is configured.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 && stderr.Len() == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading url rewrite rules: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	// Each entry is "<scope>\0<key>\n<value>\0".
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var prefixes []string
+	for i := 0; i+1 < len(fields); i += 2 {
+		scope := fields[i]
+		_, value, _ := strings.Cut(fields[i+1], "\n")
+		if !local && (scope == "local" || scope == "worktree") {
+			continue
+		}
+		prefixes = append(prefixes, value)
+	}
+	return prefixes, nil
+}
+
+// refuseRewrittenURLs returns errRewrittenURL if any rule prefix (see
+// urlRewriteRules) matches the start of any of urls, as git matches them.
+func refuseRewrittenURLs(prefixes []string, urls ...string) error {
+	for _, u := range urls {
+		for _, p := range prefixes {
+			if p != "" && strings.HasPrefix(u, p) {
+				return fmt.Errorf("%w: %q", errRewrittenURL, u)
+			}
+		}
+	}
+	return nil
+}
+
+// configValues returns every value of key in the configuration of the
+// repository at path, or none.
+func configValues(ctx context.Context, path, key string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-all", "--", key)
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // validateImportRemote checks a remote supplied for an import and maps a

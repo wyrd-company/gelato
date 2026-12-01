@@ -124,6 +124,11 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 		[2]string{"origin", source},
 		[2]string{"upstream", "http://" + addr + "/x.git"},
 	)
+	// A rule in the mirror's own configuration that rewrites its remote is
+	// refused, though the remote as written is public and the rewritten one
+	// is an ssh host the admin owner could use.
+	rewritten := h.mirror(t, "rewritten-origin-admin", admin, [2]string{"origin", "git://1.1.1.1/x.git"})
+	test.RunGit(t, rewritten, "config", "url.ssh://git@"+addr+"/.insteadOf", "git://1.1.1.1/")
 	// The LFS endpoint stored at import is checked before LFS objects are
 	// fetched from it.
 	lfsMirror := h.mirror(t, "lfs-endpoint-admin", admin, [2]string{"origin", source})

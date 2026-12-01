@@ -180,6 +180,22 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		}
 	}
 
+	// git rewrites a URL that a url.<base>.insteadOf or pushInsteadOf rule in
+	// its configuration matches. Such a remote or endpoint is refused rather
+	// than followed, so the URL that was checked is the URL used.
+	rules, err := urlRewriteRules(d.ctx, d.cfg.DataPath, false)
+	if err != nil {
+		d.logger.Error("failed to read git url rewrite rules", "err", err)
+		return nil, err
+	}
+	used := []string{remote}
+	if imp.lfsEndpoint != "" {
+		used = append(used, imp.lfsEndpoint)
+	}
+	if err := refuseRewrittenURLs(rules, used...); err != nil {
+		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
+	}
+
 	// Claiming the directory is what stops two imports of one name from
 	// cloning into the same place: the second fails here.
 	if err := claimRepoPath(imp.path); err != nil {

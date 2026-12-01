@@ -114,3 +114,28 @@ func TestPushUpdatedRefOverSSH(t *testing.T) {
 		})
 	}
 }
+
+// TestPushUpdatedRefRefusesRewrittenRemote checks that a remote push is
+// refused, before anything connects, when a pushInsteadOf rule in the
+// repository's configuration would rewrite the URL it pushes to.
+func TestPushUpdatedRefRefusesRewrittenRemote(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	be, _ := newImportBackend(t)
+	for kind, owner := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "rewritten-" + strings.ReplaceAll(kind, " ", "-")
+			head := repositoryWithRemote(t, be, name, owner, "git://1.1.1.1/x.git")
+			test.RunGit(t, be.repoPath(name), "config", "url.ssh://git@"+addr+"/.pushInsteadOf", "git://1.1.1.1/")
+			if err := be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head}); err == nil {
+				t.Error("push through a rewritten URL succeeded, want it refused")
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("refused pushes made %d connections, want 0", n)
+	}
+}

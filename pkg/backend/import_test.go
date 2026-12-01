@@ -518,3 +518,43 @@ func TestImportRepositoryNetworkEntriesAllowAddressesOnly(t *testing.T) {
 		})
 	}
 }
+
+// TestImportRepositoryRefusesRewrittenRemotes checks that an import is
+// refused, before anything connects, when a url.<base>.insteadOf or
+// pushInsteadOf rule in git's global configuration would rewrite its remote
+// or its LFS endpoint.
+func TestImportRepositoryRefusesRewrittenRemotes(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	rules := "[url \"ssh://git@" + addr + "/\"]\n\tinsteadOf = https://1.1.1.1/\n" +
+		"[url \"ssh://git@" + addr + "/lfs/\"]\n\tpushInsteadOf = https://1.0.0.1/\n"
+	if err := os.WriteFile(global, []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	be, _ := newImportBackend(t)
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			for _, tc := range []struct {
+				remote string
+				opts   proto.RepositoryOptions
+			}{
+				{"https://1.1.1.1/x.git", proto.RepositoryOptions{}},
+				{"https://8.8.8.8/x.git", proto.RepositoryOptions{LFSEndpoint: "https://1.0.0.1/x.git"}},
+			} {
+				_, err := importWithin(t, 30*time.Second, be, "rewritten", user, tc.remote, tc.opts)
+				if !errors.Is(err, proto.ErrInvalidRemote) {
+					t.Errorf("import from %q (%+v): error = %v, want %v", tc.remote, tc.opts, err, proto.ErrInvalidRemote)
+				}
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("refused imports made %d connections, want 0", n)
+	}
+}

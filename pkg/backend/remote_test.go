@@ -194,10 +194,19 @@ func TestValidateRepositoryRemotes(t *testing.T) {
 			{"remote.origin.url", "https://1.1.1.1/x.git"},
 			{"remote.origin.pushurl", "http://10.0.0.1/x.git"},
 		}, false, nil, nil, 1},
-		{"rewritten to internal", [][2]string{
+		{"rewritten by insteadOf", [][2]string{
 			{"remote.origin.url", "https://example.com/x.git"},
 			{"url.http://127.0.0.1/.insteadOf", "https://example.com/"},
-		}, false, nil, ssrf.ErrPrivateIP, 0},
+		}, false, nil, errRewrittenURL, 0},
+		{"rewritten by pushInsteadOf", [][2]string{
+			{"remote.origin.url", "https://1.1.1.1/x.git"},
+			{"url.ssh://git@10.0.0.1/.pushInsteadOf", "https://1.1.1.1/"},
+		}, true, []string{"origin"}, errRewrittenURL, 0},
+		{"push URL rewritten", [][2]string{
+			{"remote.origin.url", "https://1.1.1.1/x.git"},
+			{"remote.origin.pushurl", "https://1.0.0.1/x.git"},
+			{"url.ssh://git@10.0.0.1/.insteadOf", "https://1.0.0.1/"},
+		}, false, nil, errRewrittenURL, 0},
 		{"unparseable URL", [][2]string{{"remote.origin.url", "http://[::1/x.git"}}, false, nil, ssrf.ErrInvalidURL, 0},
 		{"no remote", nil, false, nil, nil, -1},
 	} {
