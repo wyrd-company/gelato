@@ -1,0 +1,5 @@
+---
+gelato: patch
+---
+
+Git LFS over SSH checks the caller's access for each command in a transfer session: storing an object, taking a lock or removing one needs write access to the repository, and reading or verifying objects or listing locks needs read access. Callers without a user account on the server, which includes anonymous callers and certificate identities, cannot take LFS locks and get a clear refusal. When git-lfs lists locks to verify a push over SSH, only the locks the caller holds are marked as the caller's own. A failed SSH upload no longer leaves a temporary file behind. An object file that no upload recorded, such as one left by an interrupted upload, is no longer offered or served, and the next upload replaces it. An HTTP basic LFS upload is kept only when its content hashes to the object ID and, when the request gives a Content-Length, matches it; otherwise the server answers 422 and stores nothing. HTTP Git requests take the service name from the query string only.
