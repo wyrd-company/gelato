@@ -1,13 +1,17 @@
 package lfs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,9 +19,13 @@ import (
 	"github.com/wyrd-company/gelato/pkg/test"
 )
 
+// searches numbers the pointer searches the tests start, so each can find
+// its own goroutines.
+var searches atomic.Int64
+
 // TestSearchPointerBlobsStopsWhenCancelled checks that the pointer search
-// returns once its context is cancelled, even while no one reads the
-// pointers it still has to send.
+// returns once its context is cancelled while it waits to send a pointer
+// that no one reads.
 func TestSearchPointerBlobsStopsWhenCancelled(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "repo.git")
 	files := make(map[string]string)
@@ -33,23 +41,37 @@ func TestSearchPointerBlobsStopsWhenCancelled(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	pointers := make(chan PointerBlob)
 	errs := make(chan error, 1)
 	done := make(chan struct{})
-	go func() {
+	label := fmt.Sprintf("search-%d", searches.Add(1))
+	go pprof.Do(context.Background(), pprof.Labels("pointer-search", label), func(context.Context) {
+		defer close(done)
 		SearchPointerBlobs(ctx, repo, pointers, errs)
-		close(done)
-	}()
+	})
+	// However the test ends, read what the search still sends, so it can
+	// finish and leaves nothing behind for the next test.
+	t.Cleanup(func() {
+		cancel()
+		go func() {
+			for range pointers { //nolint:revive
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Error("the pointer search did not finish after the test")
+		}
+	})
 
 	// Take one pointer, then stop reading, as a caller that fails does, and
-	// cancel once the search is waiting to send the next one.
+	// cancel once this search is waiting to send the next one.
 	select {
 	case <-pointers:
 	case <-time.After(30 * time.Second):
 		t.Fatal("no pointer found")
 	}
-	waitForPointerSend(t)
+	waitForPointerSend(t, label)
 	cancel()
 
 	select {
@@ -59,22 +81,51 @@ func TestSearchPointerBlobsStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-// waitForPointerSend waits until the goroutine that sends found pointers is
-// blocked, waiting for a reader.
-func waitForPointerSend(t *testing.T) {
+// waitForPointerSend waits until the goroutine of the pointer search
+// labelled label that sends found pointers is parked at the send: in the
+// goroutine profile, a stack with that label whose innermost shown frame is
+// the sender and whose innermost frame is runtime.gopark.
+func waitForPointerSend(t *testing.T, label string) {
 	t.Helper()
+	labels := fmt.Sprintf(`# labels: {"pointer-search":%q}`, label)
 	deadline := time.Now().Add(30 * time.Second)
-	buf := make([]byte, 1<<20)
 	for time.Now().Before(deadline) {
-		n := runtime.Stack(buf, true)
-		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-			header, _, _ := strings.Cut(g, "\n")
-			if strings.Contains(g, "lfs.createPointerResultsFromCatFileBatch(") &&
-				(strings.Contains(header, "[chan send") || strings.Contains(header, "[select")) {
+		var dump bytes.Buffer
+		if err := pprof.Lookup("goroutine").WriteTo(&dump, 1); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range strings.Split(dump.String(), "\n\n") {
+			if parkedSender(g, labels) {
 				return
 			}
 		}
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("the pointer search never waited to send a pointer")
+}
+
+// parkedSender reports whether the goroutine profile entry g, at debug
+// level 1, has the given labels line and is the pointer sender parked.
+func parkedSender(g, labels string) bool {
+	lines := strings.Split(g, "\n")
+	if len(lines) < 3 || lines[1] != labels {
+		return false
+	}
+	// "1 @ 0x... 0x...": the first address is the innermost frame.
+	_, pcs, ok := strings.Cut(lines[0], " @ ")
+	if !ok {
+		return false
+	}
+	first, _, _ := strings.Cut(pcs, " ")
+	pc, err := strconv.ParseUint(strings.TrimPrefix(first, "0x"), 16, 64)
+	if err != nil {
+		return false
+	}
+	fn := runtime.FuncForPC(uintptr(pc) - 1)
+	if fn == nil || fn.Name() != "runtime.gopark" {
+		return false
+	}
+	// The innermost frame shown, as the profile leaves runtime frames out.
+	fields := strings.Split(lines[2], "\t")
+	return len(fields) >= 3 && strings.HasPrefix(fields[2], "github.com/wyrd-company/gelato/pkg/lfs.createPointerResultsFromCatFileBatch+")
 }
