@@ -123,12 +123,25 @@ func TestUnreadableRepositoryIsNotServed(t *testing.T) {
 		t.Fatalf("private repository: %v, want %q", err, git.ErrNotAuthed)
 	}
 
-	// The daemon reads the repository to find it, then again to decide
-	// access. When that second read fails, neither repository is served.
-	for _, repo := range []string{"open", "secret"} {
-		line, err := fetch(repo, 2)
-		if err == nil || err.Error() != git.ErrNotAuthed.Error() {
-			t.Errorf("%s, decision read failing: got %q, %v; want %q", repo, line, err, git.ErrNotAuthed)
+	// The daemon reads the repository before it decides access. When any
+	// of those reads fails, neither repository is served, and the answer is
+	// the one for a repository that does not exist.
+	if _, err := fetch("open", 0); err != nil {
+		t.Fatal(err)
+	}
+	served := reads.Load()
+	if served == 0 {
+		t.Fatal("serving the public repository read no repository")
+	}
+	for failRead := int64(1); failRead <= served; failRead++ {
+		for _, repo := range []string{"open", "secret"} {
+			line, err := fetch(repo, failRead)
+			if err == nil || err.Error() != git.ErrNotAuthed.Error() {
+				t.Errorf("%s, read %d of %d failing: got %q, %v; want %q", repo, failRead, served, line, err, git.ErrNotAuthed)
+			}
 		}
+	}
+	if _, err := fetch("missing", 0); err == nil || err.Error() != git.ErrNotAuthed.Error() {
+		t.Errorf("missing repository: %v, want %q", err, git.ErrNotAuthed)
 	}
 }
