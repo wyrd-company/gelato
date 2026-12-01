@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
+	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
 	"golang.org/x/crypto/ssh"
@@ -126,7 +127,19 @@ func UserCommand() *cobra.Command {
 			}
 			return nil
 		},
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("id") {
+				return checkIfAdmin(cmd, args)
+			}
+			ctx := cmd.Context()
+			if user := proto.UserFromContext(ctx); user != nil && user.IsAdmin() {
+				return nil
+			}
+			if IsPublicKeyAdmin(config.FromContext(ctx), sshutils.PublicKeyFromContext(ctx)) {
+				return nil
+			}
+			return proto.ErrUnauthorized
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
