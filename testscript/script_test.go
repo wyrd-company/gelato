@@ -257,9 +257,10 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			},
 		)
-		if err != nil && neg {
+		if err != nil && neg && strings.Contains(err.Error(), "unable to authenticate") {
 			// A refused login is the expected failure; let the script
-			// match the reason on stderr.
+			// match the reason on stderr. Any other dial error, such as a
+			// server that is not running, still fails the script.
 			fmt.Fprintln(ts.Stderr(), err)
 			return
 		}
