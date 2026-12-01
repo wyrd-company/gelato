@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/lfs"
@@ -461,22 +462,35 @@ func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
 	}
 
 	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
 	client := &fakeLFSClient{answer: answerWith(objects), body: func(lfs.Pointer) io.ReadCloser { return pr }}
 	done := make(chan error, 1)
 	go func() { done <- StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client) }()
 
-	// A pipe write returns once the reader has taken the bytes, so half the
-	// object has been written to storage when this returns.
-	half := len(o.content) / 2
-	if _, err := pw.Write([]byte(o.content[:half])); err != nil {
-		t.Fatal(err)
+	// A pipe write returns once the reader has taken the bytes. The fetch
+	// must take them; if it ends or stalls first, the test fails.
+	write := func(b string) {
+		t.Helper()
+		wrote := make(chan error, 1)
+		go func() { _, err := pw.Write([]byte(b)); wrote <- err }()
+		select {
+		case err := <-wrote:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case err := <-done:
+			t.Fatalf("fetch ended before it read the object: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("fetch did not read the object within 30s")
+		}
 	}
+
+	half := len(o.content) / 2
+	write(o.content[:half])
 	if _, err := os.Stat(lfsObjectPath(cfg, repo, o.pointer)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("object's name during the download: %v, want nothing there", err)
 	}
-	if _, err := pw.Write([]byte(o.content[half:])); err != nil {
-		t.Fatal(err)
-	}
+	write(o.content[half:])
 	_ = pw.Close()
 
 	if err := <-done; err != nil {
