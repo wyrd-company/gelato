@@ -1,0 +1,309 @@
+# vi: set ft=conf
+
+# Custom server-side hooks in the data directory's hooks folder decide
+# whether a push is accepted: a pre-receive or update hook that fails
+# rejects the push, and its output reaches the pusher. Gelato announces
+# only the updates those hooks allow. post-receive and post-update run
+# after the refs are updated: a failing one is reported to the pusher and
+# the push stays accepted.
+# This script covers plain public keys over SSH and smart HTTP;
+# repo-push-custom-hooks-certificate.txtar covers OpenBao certificates.
+# Each push sends a new branch, so every case stands on its own.
+
+[windows] skip 'custom hooks are shell scripts'
+
+# start the webhook receiver before starting Gelato
+new-webhook WH
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# repo1 has a plain-key collaborator with write access
+soft repo create repo1
+soft user create user1 -k "$USER1_AUTHORIZED_KEY"
+soft repo collab add repo1 user1 read-write
+
+# access tokens for smart HTTP
+soft token create 'hooks'
+cp stdout tokenfile
+envfile TOKEN=tokenfile
+usoft token create 'hooks'
+cp stdout utokenfile
+envfile UTOKEN=utokenfile
+
+# with no custom hooks, the first push is accepted
+git clone ssh://localhost:$SSH_PORT/repo1 admin
+mkfile ./admin/README.md '# Hello'
+git -C admin add README.md
+git -C admin commit -m 'first'
+git -C admin push origin HEAD:main
+ugit clone ssh://localhost:$SSH_PORT/repo1 user
+mkfile ./admin/ADMIN.md 'admin'
+git -C admin add ADMIN.md
+git -C admin commit -m 'admin'
+mkfile ./user/USER.md 'user'
+ugit -C user add USER.md
+ugit -C user commit -m 'user'
+
+# webhook 1 receives pushes and new branches; it has no deliveries yet
+soft repo webhook create repo1 $WH -e push -e branch_tag_create
+soft repo webhook deliveries list repo1 1
+! stdout 'push|branch_tag'
+
+# a failing pre-receive hook rejects the push of each user, over SSH and
+# smart HTTP
+mkdir $DATA_PATH/hooks
+cp pre-receive-fail $DATA_PATH/hooks/pre-receive
+chmod 755 $DATA_PATH/hooks/pre-receive
+
+! git -C admin push origin HEAD:admin-1
+stderr 'policy: pre-receive refused refs/heads/admin-1'
+stderr 'custom hook failed'
+stderr 'pre-receive hook declined'
+
+! ugit -C user push origin HEAD:user-1
+stderr 'policy: pre-receive refused refs/heads/user-1'
+
+! git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-1
+stderr 'policy: pre-receive refused refs/heads/admin-http-1'
+stderr 'custom hook failed'
+stderr 'pre-receive hook declined'
+
+! ugit -C user push http://$UTOKEN@localhost:$HTTP_PORT/repo1 HEAD:user-http-1
+stderr 'policy: pre-receive refused refs/heads/user-http-1'
+
+# a rejected push leaves the repository unchanged and is not announced
+soft repo branch list repo1
+stdout 'main'
+! stdout 'admin-1'
+! stdout 'user-1'
+! stdout 'admin-http-1'
+! stdout 'user-http-1'
+soft repo webhook deliveries list repo1 1
+! stdout 'push|branch_tag'
+
+# a failing update hook rejects the push, after a passing pre-receive hook
+cp pre-receive-pass $DATA_PATH/hooks/pre-receive
+cp update-fail $DATA_PATH/hooks/update
+chmod 755 $DATA_PATH/hooks/update
+
+! git -C admin push origin HEAD:admin-2
+stderr 'policy: pre-receive accepted refs/heads/admin-2'
+stderr 'policy: update refused refs/heads/admin-2'
+stderr 'custom hook failed'
+stderr 'hook declined'
+
+! ugit -C user push origin HEAD:user-2
+stderr 'policy: update refused refs/heads/user-2'
+
+! git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-2
+stderr 'policy: pre-receive accepted refs/heads/admin-http-2'
+stderr 'policy: update refused refs/heads/admin-http-2'
+stderr 'custom hook failed'
+stderr 'hook declined'
+
+! ugit -C user push http://$UTOKEN@localhost:$HTTP_PORT/repo1 HEAD:user-http-2
+stderr 'policy: update refused refs/heads/user-http-2'
+
+# an update the update hook refuses is not created, announced or forwarded
+soft repo branch list repo1
+stdout 'main'
+! stdout 'admin-2'
+! stdout 'user-2'
+! stdout 'admin-http-2'
+! stdout 'user-http-2'
+soft repo webhook deliveries list repo1 1
+! stdout 'push|branch_tag'
+
+# passing custom hooks accept the push over SSH and smart HTTP, their output
+# reaches the pusher, and the push is announced
+cp update-pass $DATA_PATH/hooks/update
+
+git -C admin push origin HEAD:admin-3
+stderr 'policy: pre-receive accepted refs/heads/admin-3'
+stderr 'policy: update accepted refs/heads/admin-3'
+
+ugit -C user push origin HEAD:user-3
+stderr 'policy: pre-receive accepted refs/heads/user-3'
+stderr 'policy: update accepted refs/heads/user-3'
+
+git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-3
+stderr 'policy: pre-receive accepted refs/heads/admin-http-3'
+stderr 'policy: update accepted refs/heads/admin-http-3'
+
+ugit -C user push http://$UTOKEN@localhost:$HTTP_PORT/repo1 HEAD:user-http-3
+stderr 'policy: update accepted refs/heads/user-http-3'
+
+soft repo branch list repo1
+stdout 'admin-3'
+stdout 'user-3'
+stdout 'admin-http-3'
+stdout 'user-http-3'
+soft repo tree repo1 admin-3 ADMIN.md
+stdout 'ADMIN.md'
+soft repo tree repo1 user-3 USER.md
+stdout 'USER.md'
+soft repo webhook deliveries list repo1 1
+stdout '✅.*push'
+stdout '✅.*branch_tag_create'
+
+# a custom update hook that cannot start rejects the push with a fixed
+# message; the details go to the server's hook log, not to the pusher
+cp update-cannot-start $DATA_PATH/hooks/update
+
+! git -C admin push origin HEAD:admin-5
+stderr 'Error: custom hook failed'
+stderr 'hook declined'
+! stderr 'nonexistent'
+! stderr 'hooks/update'
+
+! git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-5
+stderr 'Error: custom hook failed'
+! stderr 'nonexistent'
+! stderr 'hooks/update'
+
+soft repo branch list repo1
+! stdout 'admin-5'
+! stdout 'admin-http-5'
+# one server log entry names the hook's path and the error that stopped it
+grep 'failed to run custom hook .*path=\S*/hooks/update .*err=.*no such file or directory' $DATA_PATH/log/hooks.log
+
+# post-receive and post-update run after the refs are updated. A failing
+# custom post-receive hook leaves the push accepted, and its output and
+# failure reach the pusher.
+chmod 644 $DATA_PATH/hooks/pre-receive
+chmod 644 $DATA_PATH/hooks/update
+cp post-receive-fail $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-receive
+
+git -C admin push origin HEAD:admin-6
+stderr 'policy: post-receive failed refs/heads/admin-6'
+stderr 'Error: custom hook failed'
+
+git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-6
+stderr 'policy: post-receive failed refs/heads/admin-http-6'
+stderr 'Error: custom hook failed'
+
+soft repo branch list repo1
+stdout 'admin-6'
+stdout 'admin-http-6'
+
+# a failing custom post-update hook, on its own, leaves the push accepted,
+# and its output and failure reach the pusher
+chmod 644 $DATA_PATH/hooks/post-receive
+cp post-update-fail $DATA_PATH/hooks/post-update
+chmod 755 $DATA_PATH/hooks/post-update
+
+git -C admin push origin HEAD:admin-7
+stderr 'policy: post-update failed refs/heads/admin-7'
+stderr 'Error: custom hook failed'
+! stderr 'post-receive failed'
+
+git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-7
+stderr 'policy: post-update failed refs/heads/admin-http-7'
+stderr 'Error: custom hook failed'
+! stderr 'post-receive failed'
+
+soft repo branch list repo1
+stdout 'admin-7'
+stdout 'admin-http-7'
+
+# a custom hook that is not executable is not run
+cp pre-receive-fail $DATA_PATH/hooks/pre-receive
+cp update-fail $DATA_PATH/hooks/update
+chmod 644 $DATA_PATH/hooks/post-receive
+chmod 644 $DATA_PATH/hooks/post-update
+git -C admin push origin HEAD:admin-4
+! stderr 'policy:'
+! stderr 'custom hook failed'
+soft repo branch list repo1
+stdout 'admin-4'
+
+# each post hook command exits nonzero when its own custom hook fails, and
+# zero when it passes; the hook commands run as Git runs them on the server
+env SOFT_SERVE_REPO_NAME=repo1
+env SOFT_SERVE_LOG_PATH=$WORK/hook-commands.log
+cp post-receive-fail $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-receive
+
+stdin post-receive-input
+! exec soft hook post-receive
+stderr 'policy: post-receive failed refs/heads/main'
+stderr 'Error: custom hook failed'
+
+exec soft hook post-update refs/heads/main
+! stderr 'policy:|custom hook failed'
+
+chmod 644 $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-update
+
+! exec soft hook post-update refs/heads/main
+stderr 'policy: post-update failed refs/heads/main'
+stderr 'Error: custom hook failed'
+
+stdin post-receive-input
+exec soft hook post-receive
+! stderr 'policy:|custom hook failed'
+
+cp post-receive-pass $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-receive
+cp post-update-pass $DATA_PATH/hooks/post-update
+
+stdin post-receive-input
+exec soft hook post-receive
+stderr 'policy: post-receive passed refs/heads/main'
+! stderr 'custom hook failed'
+
+exec soft hook post-update refs/heads/main
+stderr 'policy: post-update passed refs/heads/main'
+! stderr 'custom hook failed'
+
+# stop the server
+[windows] stopserver
+
+-- pre-receive-fail --
+#!/bin/sh
+while read old new ref; do
+	echo "policy: pre-receive refused $ref" >&2
+done
+exit 1
+-- pre-receive-pass --
+#!/bin/sh
+while read old new ref; do
+	echo "policy: pre-receive accepted $ref" >&2
+done
+exit 0
+-- update-fail --
+#!/bin/sh
+echo "policy: update refused $1" >&2
+exit 1
+-- update-pass --
+#!/bin/sh
+echo "policy: update accepted $1" >&2
+exit 0
+-- update-cannot-start --
+#!/nonexistent/interpreter
+-- post-receive-fail --
+#!/bin/sh
+while read old new ref; do
+	echo "policy: post-receive failed $ref" >&2
+done
+exit 1
+-- post-update-fail --
+#!/bin/sh
+echo "policy: post-update failed $1" >&2
+exit 1
+-- post-receive-pass --
+#!/bin/sh
+while read old new ref; do
+	echo "policy: post-receive passed $ref" >&2
+done
+exit 0
+-- post-update-pass --
+#!/bin/sh
+echo "policy: post-update passed $1" >&2
+exit 0
+-- post-receive-input --
+0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/main

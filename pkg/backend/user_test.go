@@ -149,3 +149,144 @@ func TestStoredDSAKeyDoesNotBlockUserLookup(t *testing.T) {
 		assertKeys(t, keys)
 	})
 }
+
+func TestDeleteUserWithRepositories(t *testing.T) {
+	s := newTestServer(t)
+	owner := s.createTestUser(t, "owner")
+	for _, name := range []string{"owned-z", "owned-a"} {
+		if _, err := s.be.CreateRepository(s.ctx, name, owner, proto.RepositoryOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cert := certificateIdentity(owner.Username())
+	if _, err := s.be.CreateRepository(s.ctx, "cert-created", cert, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.be.CreateAccessToken(s.ctx, owner, "test", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = s.be.DeleteUser(s.ctx, owner.Username())
+	if !errors.Is(err, proto.ErrUserOwnsRepos) || !strings.Contains(err.Error(), "user still owns repositories (owned-a, owned-z)") {
+		t.Fatalf("DeleteUser = %v, want a refusal naming both owned repositories", err)
+	}
+	if _, err := s.be.UserByAccessToken(s.ctx, token); err != nil {
+		t.Fatalf("owner's access token after refused deletion: %v", err)
+	}
+	for _, name := range []string{"owned-a", "owned-z"} {
+		repo, err := s.be.Repository(s.ctx, name)
+		if err != nil {
+			t.Fatalf("repository %q after refused deletion: %v", name, err)
+		}
+		if repo.UserID() != owner.ID() {
+			t.Fatalf("owner of %q = %d, want %d", name, repo.UserID(), owner.ID())
+		}
+		if err := s.be.DeleteRepository(s.ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.be.DeleteUser(s.ctx, owner.Username()); err != nil {
+		t.Fatalf("deleting user with no repositories: %v", err)
+	}
+	if _, err := s.be.User(s.ctx, owner.Username()); !errors.Is(err, proto.ErrUserNotFound) {
+		t.Fatalf("looking up deleted user = %v, want user not found", err)
+	}
+	if err := s.be.DeleteUser(s.ctx, owner.Username()); !errors.Is(err, proto.ErrUserNotFound) {
+		t.Fatalf("deleting absent user = %v, want user not found", err)
+	}
+	repo, err := s.be.Repository(s.ctx, "cert-created")
+	if err != nil {
+		t.Fatalf("certificate-created repository after deleting the same-named user: %v", err)
+	}
+	if repo.UserID() != 0 {
+		t.Fatalf("certificate-created repository owner = %d, want 0", repo.UserID())
+	}
+}
+
+func TestDeleteUserWithMissingRepositoryDirectory(t *testing.T) {
+	s := newTestServer(t)
+	owner := s.createTestUser(t, "owner")
+	const name = "missing-directory"
+	if _, err := s.be.CreateRepository(s.ctx, name, owner, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(s.be.repoPath(name)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.be.DeleteUser(s.ctx, owner.Username()); !errors.Is(err, proto.ErrUserOwnsRepos) {
+		t.Fatalf("DeleteUser = %v, want refusal for repository with a missing directory", err)
+	}
+	if err := s.be.DeleteRepository(s.ctx, name); err != nil {
+		t.Fatalf("deleting repository with a missing directory: %v", err)
+	}
+	if err := s.be.DeleteRepository(s.ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Fatalf("deleting absent repository = %v, want repository not found", err)
+	}
+	if err := s.be.DeleteUser(s.ctx, owner.Username()); err != nil {
+		t.Fatalf("deleting user after removing the repository row: %v", err)
+	}
+}
+
+func TestDeleteUserWhileRepositoryIsBeingCreated(t *testing.T) {
+	s := newTestServer(t)
+	if s.db.DriverName() != "postgres" {
+		t.Skip("requires Postgres row-level locks")
+	}
+	owner := s.createTestUser(t, "owner")
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var creatorPID int
+	if err := tx.GetContext(ctx, &creatorPID, "SELECT pg_backend_pid()"); err != nil {
+		t.Fatal(err)
+	}
+	const name = "being-created"
+	if err := s.be.store.CreateRepo(ctx, tx, name, owner.ID(), "", "", false, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	deletion := make(chan error, 1)
+	go func() { deletion <- s.be.DeleteUser(ctx, owner.Username()) }()
+
+	// Commit only after deletion has reached the lock held by the insert.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if err := s.db.GetContext(ctx, &blocked, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+		)`, creatorPID); err != nil {
+			t.Fatalf("waiting for deletion to block: %v", err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-deletion:
+			t.Fatalf("DeleteUser returned before the repository insert committed: %v", err)
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("DeleteUser did not wait for the repository insert")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deletion; !errors.Is(err, proto.ErrUserOwnsRepos) {
+		t.Fatalf("DeleteUser = %v, want refusal after repository insert commits", err)
+	}
+	repo, err := s.be.store.GetRepoByName(ctx, s.db, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repo.UserID.Valid || repo.UserID.Int64 != owner.ID() {
+		t.Fatalf("repository owner after refused deletion = %v, want %d", repo.UserID, owner.ID())
+	}
+}

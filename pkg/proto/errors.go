@@ -17,6 +17,8 @@ var (
 	ErrRepoExist = errors.New("repository already exists")
 	// ErrUserNotFound is returned when a user is not found.
 	ErrUserNotFound = errors.New("user not found")
+	// ErrUserOwnsRepos is returned when a user still owns repositories at deletion.
+	ErrUserOwnsRepos = errors.New("user still owns repositories")
 	// ErrTokenNotFound is returned when a token is not found.
 	ErrTokenNotFound = errors.New("token not found")
 	// ErrTokenExpired is returned when a token is expired.
