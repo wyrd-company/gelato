@@ -66,6 +66,18 @@ csoft repo tree public-repo
 ! soft repo list
 stderr 'unable to authenticate'
 
+# even when anonymous users may write, they cannot create a repository
+csoft settings anon-access read-write
+! git -C anon-http push http://localhost:$HTTP_PORT/anon-created HEAD
+stderr 'could not read Username'
+! csoft repo info anon-created
+stderr 'repository not found'
+
+# while a certificate still can
+csoft repo create cert-created
+csoft repo list
+stdout '^cert-created$'
+
 # an admin certificate turns anonymous access off
 csoft settings anon-access no-access
 ! git clone http://localhost:$HTTP_PORT/public-repo anon-http-off

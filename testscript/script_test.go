@@ -131,6 +131,12 @@ func TestScript(t *testing.T) {
 	certGlobalWriterKey, certGlobalWriter := mkcert("certglobalwriter", "user:certglobalwriter", "access-level:write")
 	_, certGlobalReader := mkcert("certglobalreader", "user:certglobalreader", "access-level:read")
 
+	// keyless logs in with keyboard-interactive and no key, which the server
+	// accepts as anonymous when allow-keyless is on.
+	keyless := ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+		return make([]string, len(questions)), nil
+	})
+
 	testscript.Run(t, testscript.Params{
 		Dir:                 "./testdata/",
 		UpdateScripts:       *update,
@@ -163,6 +169,7 @@ func TestScript(t *testing.T) {
 			"gwsoft":                 cmdSoft("certglobalwriter", certGlobalWriter),
 			"gwgit":                  cmdGit(certGlobalWriterKey),
 			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
+			"ksoft":                  cmdSSH("keyless", keyless),
 		},
 		Setup: func(e *testscript.Env) error {
 			// Add binPath to PATH
@@ -252,13 +259,18 @@ func TestScript(t *testing.T) {
 }
 
 func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
+	return cmdSSH(user, ssh.PublicKeys(keys...))
+}
+
+// cmdSSH runs a command over SSH, logging in with the given methods.
+func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript, neg bool, args []string) {
 	return func(ts *testscript.TestScript, neg bool, args []string) {
 		cli, err := ssh.Dial(
 			"tcp",
 			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
 			&ssh.ClientConfig{
 				User:            user,
-				Auth:            []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+				Auth:            auth,
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			},
 		)

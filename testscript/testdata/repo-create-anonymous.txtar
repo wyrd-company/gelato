@@ -1,0 +1,76 @@
+# vi: set ft=conf
+
+# Anonymous users cannot create repositories, even when anon-access lets them
+# write. A repository is created by a user: a database user or a certificate.
+# See wyrd-company/gelato#28.
+
+[windows] skip 'uses a keyless SSH login and OpenSSH certificates'
+
+# start soft serve
+exec soft serve &
+# wait for the SSH and HTTP servers to start
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+
+# let anonymous users write, and keyless SSH logins in
+soft settings anon-access read-write
+soft settings allow-keyless true
+
+# a local repository to push
+mkdir work
+git -C work init -b main
+mkfile ./work/README.md '# Work'
+git -C work add README.md
+git -C work commit -m 'first'
+
+# an anonymous HTTP push to a new name is refused
+! git -C work push http://localhost:$HTTP_PORT/anon-http main
+stderr 'could not read Username'
+! soft repo info anon-http
+stderr 'repository not found'
+
+# a keyless SSH login is anonymous: it cannot create, import or push-create
+! ksoft repo create anon-keyless
+stderr 'unauthorized'
+! ksoft repo import anon-keyless-import https://example.com/remote.git
+stderr 'unauthorized'
+! soft repo info anon-keyless
+stderr 'repository not found'
+! soft repo info anon-keyless-import
+stderr 'repository not found'
+
+# so is an SSH key with no database user
+! usoft repo create anon-key
+stderr 'unauthorized'
+! usoft repo import anon-key-import https://example.com/remote.git
+stderr 'unauthorized'
+! ugit -C work push ssh://localhost:$SSH_PORT/anon-key-push main
+stderr 'unauthorized'
+! soft repo info anon-key
+stderr 'repository not found'
+! soft repo info anon-key-push
+stderr 'repository not found'
+
+# anonymous users can still push to an existing repository under read-write
+soft repo create existing
+git -C work push http://localhost:$HTTP_PORT/existing main
+soft repo tree existing
+stdout 'README.md'
+
+# a database user creates and owns a repository
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+usoft repo create user1-repo
+ugit -C work push ssh://localhost:$SSH_PORT/user1-repo main
+usoft repo info user1-repo
+stdout 'Owner: user1'
+
+# an admin key with no database user is anonymous too
+soft user remove-pubkey admin "$ADMIN1_AUTHORIZED_KEY"
+! soft repo create admin-key-repo
+stderr 'unauthorized'
+! soft repo info admin-key-repo
+stderr 'repository not found'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

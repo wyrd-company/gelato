@@ -263,6 +263,12 @@ func withAccess(next http.Handler) http.HandlerFunc {
 			// Create the repo if it doesn't exist.
 			if repo == nil {
 				repo, err = be.CreateRepository(ctx, repoName, user, proto.RepositoryOptions{})
+				if errors.Is(err, proto.ErrUnauthorized) {
+					// Anonymous users cannot create repositories.
+					askCredentials(w, r)
+					renderUnauthorized(w, r)
+					return
+				}
 				if err != nil {
 					logger.Error("failed to create repository", "repo", repoName, "err", err)
 					renderInternalServerError(w, r)

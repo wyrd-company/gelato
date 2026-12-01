@@ -38,8 +38,17 @@ func validateImportRemote(remote string) error {
 
 // CreateRepository creates a new repository.
 //
+// A repository is created by a user: a database user, who owns it, or a user
+// authenticated with an OpenBao SSH certificate, whose repository has no
+// owner. A request with no user is refused with proto.ErrUnauthorized, even
+// when anonymous access would let it write.
+//
 // It implements backend.Backend.
 func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.User, opts proto.RepositoryOptions) (proto.Repository, error) {
+	if user == nil {
+		return nil, proto.ErrUnauthorized
+	}
+
 	name = utils.SanitizeRepo(name)
 	if err := utils.ValidateRepo(name); err != nil {
 		return nil, err
@@ -115,7 +124,13 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 
 // ImportRepository imports a repository from remote.
 // XXX: This a expensive operation and should be run in a goroutine.
+//
+// Like CreateRepository, it refuses a request with no user, before cloning.
 func (d *Backend) ImportRepository(_ context.Context, name string, user proto.User, remote string, opts proto.RepositoryOptions) (proto.Repository, error) {
+	if user == nil {
+		return nil, proto.ErrUnauthorized
+	}
+
 	name = utils.SanitizeRepo(name)
 	if err := utils.ValidateRepo(name); err != nil {
 		return nil, err
