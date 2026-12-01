@@ -92,6 +92,23 @@ The path to the private key Gelato uses to authenticate to SSH remotes. Gelato c
 - Default: `ssh/gelato_client_ed25519`
 - Environment variable: `GELATO_SSH_CLIENT_KEY_PATH`, or `SOFT_SERVE_SSH_CLIENT_KEY_PATH` for compatibility
 
+### `ssh.client_strict_host_key_checking`
+
+The StrictHostKeyChecking value the server's ssh client uses when it imports from, syncs or pushes to an ssh remote: "accept-new" (record a host key on first contact, refuse a changed one) or "yes" (only hosts already in known_hosts).
+
+- Type: string
+- Default: `accept-new`
+- Environment variable: `GELATO_SSH_CLIENT_STRICT_HOST_KEY_CHECKING`, or `SOFT_SERVE_SSH_CLIENT_STRICT_HOST_KEY_CHECKING` for compatibility
+
+### `ssh.client_allowed_hosts`
+
+Lists the ssh hosts repositories may be imported from, mirrored from or pushed to. The server's client key is presented to each of them. Entries are hostnames, IP addresses or CIDR ranges, each with an optional port. A hostname entry allows remotes that name that host; an address or CIDR entry allows only remotes written as an IP address inside it. When the list is empty, only server admins may use ssh remotes.
+
+- Type: list of strings
+- Default: empty
+- Environment variable: `GELATO_SSH_CLIENT_ALLOWED_HOSTS`, or `SOFT_SERVE_SSH_CLIENT_ALLOWED_HOSTS` for compatibility
+- In the environment variable, separate the items with commas.
+
 ### `ssh.max_timeout`
 
 The maximum number of seconds a connection may last. 0 means no limit.

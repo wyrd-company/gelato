@@ -281,8 +281,8 @@ repo import REPOSITORY REMOTE [flags]
 | --- | --- | --- | --- |
 | `-d`, `--description` | string | none | Set the repository description. |
 | `-H`, `--hidden` | boolean | `false` | Hide the repository from the UI. |
-| `--lfs` | boolean | `false` | Pull Git LFS objects. |
-| `--lfs-endpoint` | string | none | Set the Git LFS endpoint. |
+| `--lfs` | boolean | `false` | Fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; ssh remotes are refused), when LFS is enabled on the server. |
+| `--lfs-endpoint` | string | none | Fetch Git LFS objects from this http or https repository URL instead of the remote, when LFS is enabled on the server. |
 | `-m`, `--mirror` | boolean | `false` | Mirror the repository. |
 | `-n`, `--name` | string | none | Set the project name. |
 | `-p`, `--private` | boolean | `false` | Make the repository private. |
@@ -602,7 +602,7 @@ Aliases: `users`.
 | --- | --- |
 | `add-pubkey` | Add a public key to a user. |
 | `create` | Create a new user. |
-| `delete` | Delete a user. |
+| `delete` | Delete a user who owns no repositories. |
 | `info` | Show information about a user. |
 | `list` | List users. |
 | `remove-pubkey` | Remove a public key from a user. |
@@ -636,7 +636,7 @@ user create USERNAME [flags]
 
 ## `user delete`
 
-Delete a user.
+Delete a user who owns no repositories.
 
 Available only when [`openbao.enabled`](configuration-reference.md) is `false`.
 
