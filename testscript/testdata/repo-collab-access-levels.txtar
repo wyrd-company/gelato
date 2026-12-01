@@ -1,0 +1,113 @@
+# vi: set ft=conf
+
+# Collaborator changes are limited to the caller's own access level on the
+# repository, on private and public repositories. Repository owners, admin
+# collaborators and server admins keep full control. Changing collaborators
+# needs a signed-in caller. Each check has its own fixtures, so each result
+# stands on its own.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create writer --key "$USER1_AUTHORIZED_KEY"
+soft user create maintainer --key "$ADMIN2_AUTHORIZED_KEY"
+soft user create boss
+soft user create chief
+soft user create director
+soft user create newcomer
+soft user create deputy
+soft user create auditor
+soft user create visitor
+soft user create peer
+
+soft repo create shared --private
+soft repo collab add shared writer read-write
+soft repo collab add shared maintainer admin-access
+soft repo collab add shared boss admin-access
+soft repo collab add shared chief admin-access
+soft repo collab add shared director admin-access
+
+# A read-write collaborator cannot give admin access, remove an admin
+# collaborator, or replace one's entry.
+! usoft repo collab add shared newcomer admin-access
+stderr 'cannot change access above your own access level'
+! usoft repo collab remove shared boss
+stderr 'cannot change access above your own access level'
+! usoft repo collab add shared chief read-only
+stderr 'cannot change access above your own access level'
+soft repo collab list shared
+stdout '^boss$'
+stdout '^chief$'
+! stdout newcomer
+
+# Up to their own level, the read-write collaborator still manages
+# collaborators, including changing a level by removing and adding.
+usoft repo collab add shared peer read-only
+usoft repo collab remove shared peer
+usoft repo collab add shared peer read-write
+soft repo collab list shared
+stdout '^peer$'
+
+# An admin collaborator gives admin access and removes another admin
+# collaborator.
+soft2 repo collab add shared deputy admin-access
+soft2 repo collab remove shared chief
+soft repo collab list shared
+stdout '^deputy$'
+! stdout chief
+
+# A server admin changes any entry.
+soft repo collab add shared auditor admin-access
+soft repo collab remove shared director
+soft repo collab remove shared writer
+soft repo collab list shared
+stdout '^auditor$'
+! stdout director
+! stdout writer
+
+# The same limits hold on a public repository.
+soft repo create open
+soft repo collab add open writer read-write
+soft repo collab add open boss admin-access
+! usoft repo collab add open newcomer admin-access
+stderr 'cannot change access above your own access level'
+! usoft repo collab remove open boss
+stderr 'cannot change access above your own access level'
+usoft repo collab add open peer read-write
+soft repo collab list open
+stdout '^boss$'
+stdout '^peer$'
+! stdout newcomer
+
+# A read-only collaborator cannot manage collaborators at all.
+soft repo create watched --private
+soft repo collab add watched writer read-only
+! usoft repo collab add watched peer read-only
+stderr 'unauthorized'
+
+# The owner of a repository, who is not a server admin, gives admin access
+# and removes an admin collaborator that a server admin added.
+usoft repo create own --private
+usoft repo collab add own boss admin-access
+soft repo collab add own maintainer admin-access
+usoft repo collab remove own maintainer
+soft repo collab list own
+stdout '^boss$'
+! stdout maintainer
+
+# With read-write anonymous access, a caller with no account reaches the
+# collaborator commands on a public repository but cannot change entries.
+soft repo create lobby
+soft repo collab add lobby boss admin-access
+soft settings allow-keyless true
+soft settings anon-access read-write
+! ksoft repo collab add lobby visitor admin-access
+stderr 'unauthorized'
+! ksoft repo collab remove lobby boss
+stderr 'unauthorized'
+soft repo collab list lobby
+stdout '^boss$'
+! stdout visitor
+
+[windows] stopserver
+[windows] ! stderr .
