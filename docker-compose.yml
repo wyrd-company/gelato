@@ -36,10 +36,18 @@ services:
       - |
         until bao status >/dev/null 2>&1; do sleep 1; done
         bao secrets enable -path=ssh ssh >/dev/null 2>&1 || true
-        # Writing ssh/config/ca again would add a new default CA, and Gelato
-        # would reject every certificate signed before it.
-        bao read ssh/config/ca >/dev/null 2>&1 ||
+        # Create the CA only when OpenBao confirms it has none. Writing
+        # ssh/config/ca again would add a new default CA, and Gelato would
+        # reject every certificate signed before it, so any other answer
+        # fails the job.
+        if issuers=$$(bao list ssh/issuers 2>&1); then
+          :
+        elif [ "$$issuers" = "No value found at ssh/issuers" ]; then
           bao write ssh/config/ca generate_signing_key=true >/dev/null
+        else
+          printf '%s\n' "$$issuers" >&2
+          exit 1
+        fi
         bao write ssh/roles/gelato - >/dev/null <<'JSON'
         {
           "key_type": "ca",
