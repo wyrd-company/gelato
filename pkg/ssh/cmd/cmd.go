@@ -137,10 +137,14 @@ type repoGate struct {
 // need on it. Readability is decided first, so a caller who cannot read the
 // repository gets denyRead's answer whether or not it exists; a caller who
 // can read it but lacks need is unauthorized.
+//
+// The caller's level is their account's, or anonymous, level, as
+// AccessLevelForUser gives it. Only commands that need admin access also
+// count a configured admin key as a server admin (see readableRepo).
 func requireRepo(need access.AccessLevel) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
-		repo, level := readableRepo(ctx, repoArg(args))
+		repo, level := readableRepo(ctx, repoArg(args), need)
 		if repo == nil {
 			return denyRead(ctx)
 		}
@@ -175,11 +179,13 @@ func requireLevel(ctx context.Context, need access.AccessLevel) error {
 }
 
 // readableRepo looks a repository up for the caller (see backend.Readable).
-// Server admins have admin access to every repository that can be read,
-// under the name it is stored under.
-func readableRepo(ctx context.Context, name string) (proto.Repository, access.AccessLevel) {
+// For a command that needs admin access, a server admin, including the
+// holder of a configured admin key whatever their account, has admin access
+// to every repository that can be read, under the name it is stored under.
+// Other commands decide by the caller's account alone.
+func readableRepo(ctx context.Context, name string, need access.AccessLevel) (proto.Repository, access.AccessLevel) {
 	be := backend.FromContext(ctx)
-	if isServerAdmin(ctx) {
+	if need >= access.AdminAccess && isServerAdmin(ctx) {
 		repo, _ := be.Repository(ctx, name)
 		if repo == nil || repo.Name() != name {
 			return nil, access.AdminAccess
