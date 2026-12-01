@@ -270,6 +270,13 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 			if rerr := d.DeleteRepository(ctx, imp.name); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
+			// This import made the repository's LFS storage, so all of it
+			// goes, including staging files and empty directories that
+			// deleting the repository leaves.
+			lfsRoot := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(r.ID(), 10))
+			if rerr := os.RemoveAll(lfsRoot); rerr != nil {
+				d.logger.Error("failed to remove lfs storage", "err", rerr, "name", imp.name)
+			}
 		}
 	}()
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -300,6 +301,143 @@ func TestFetchMirrorLFSObjects(t *testing.T) {
 			}
 			if got := batches() - before; got != 0 {
 				t.Errorf("second fetch made %d batch requests, want none", got)
+			}
+		})
+	}
+}
+
+// lfsLeftovers lists what is under the LFS storage of every repository:
+// files, and directories other than the per-repository roots.
+func lfsLeftovers(t *testing.T, dataPath string) []string {
+	t.Helper()
+	root := filepath.Join(dataPath, "lfs")
+	var left []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == root {
+			return nil //nolint:nilerr
+		}
+		rel, _ := filepath.Rel(root, p)
+		left = append(left, filepath.ToSlash(rel))
+		return nil
+	})
+	return left
+}
+
+// countRows counts the rows of table.
+func countRows(t *testing.T, be *Backend, table string) int {
+	t.Helper()
+	var n int
+	if err := be.db.GetContext(context.Background(), &n, "SELECT COUNT(*) FROM "+table); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestImportRepositoryLFSFailureLeavesNothing checks that an import whose
+// LFS fetch fails after some objects were stored, or that the LFS server
+// answers without every object, fails and leaves no repository, no LFS
+// records and nothing in LFS storage, and that the name can be imported
+// again.
+func TestImportRepositoryLFSFailureLeavesNothing(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		breakIt func(c *fakeLFSClient, objects []lfsObject)
+	}{
+		{"fails after one object", func(c *fakeLFSClient, _ []lfsObject) { c.failAfter = 1 }},
+		{"leaves an object out", func(c *fakeLFSClient, objects []lfsObject) {
+			c.omit = map[string]bool{objects[2].pointer.Oid: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, cfg := newImportBackend(t)
+			objects := lfsObjects("late", 3)
+			client, _ := withFakeLFSClient(t, objects)
+			tc.breakIt(client, objects)
+
+			clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+			root := t.TempDir()
+			test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(objects))
+			srv := test.ServeGitOverSSH(t, root, clientKey)
+			remote := "ssh://git@" + srv.Addr + "/source.git"
+			opts := proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"}
+
+			admin, err := be.CreateUser(context.Background(), "late-admin", proto.UserOptions{Admin: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
+			if err == nil || err.Error() != "import failed" {
+				t.Fatalf("import error = %v, want %q", err, "import failed")
+			}
+			if _, err := be.Repository(context.Background(), "late"); !errors.Is(err, proto.ErrRepoNotFound) {
+				t.Errorf("repository after the failed import: %v, want %v", err, proto.ErrRepoNotFound)
+			}
+			if n := countRows(t, be, "repos"); n != 0 {
+				t.Errorf("%d repository rows after the failed import, want 0", n)
+			}
+			if n := countRows(t, be, "lfs_objects"); n != 0 {
+				t.Errorf("%d LFS object rows after the failed import, want 0", n)
+			}
+			if left := lfsLeftovers(t, cfg.DataPath); len(left) != 0 {
+				t.Errorf("LFS storage after the failed import holds %q, want nothing", left)
+			}
+			if _, err := os.Stat(be.repoPath("late")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("repository directory after the failed import: %v, want it absent", err)
+			}
+
+			// The name can be imported again.
+			client.failAfter, client.omit = 0, nil
+			repo, err := importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
+			if err != nil {
+				t.Fatalf("second import: %v", err)
+			}
+			if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
+				t.Errorf("second import stored %d objects, want %d", got, len(objects))
+			}
+		})
+	}
+}
+
+// TestFetchMirrorLFSObjectsRequiresEveryObject checks that a mirror's LFS
+// fetch fails when the LFS server leaves out an object or returns one
+// twice.
+func TestFetchMirrorLFSObjectsRequiresEveryObject(t *testing.T) {
+	admin := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
+	for _, tc := range []struct {
+		name    string
+		breakIt func(c *fakeLFSClient, objects []lfsObject)
+	}{
+		{"leaves an object out", func(c *fakeLFSClient, objects []lfsObject) {
+			c.omit = map[string]bool{objects[0].pointer.Oid: true}
+		}},
+		{"returns an object twice", func(c *fakeLFSClient, objects []lfsObject) {
+			c.repeat = map[string]bool{objects[0].pointer.Oid: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, _ := newImportBackend(t)
+			objects := lfsObjects("mirror-every", 3)
+			client, _ := withFakeLFSClient(t, objects)
+			tc.breakIt(client, objects)
+
+			owner, err := be.CreateUser(context.Background(), "mirror-owner", proto.UserOptions{Admin: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, err := be.CreateRepository(context.Background(), "mirror", owner, proto.RepositoryOptions{Mirror: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.CommitFilesToBareRepository(t, be.repoPath("mirror"), lfsPointerFiles(objects))
+			test.RunGit(t, be.repoPath("mirror"), "config", "lfs.url", "https://1.1.1.1/x.git")
+
+			if err := be.FetchMirrorLFSObjects(be.ctx, repo, admin); err == nil {
+				t.Error("mirror LFS fetch succeeded, want an error")
 			}
 		})
 	}
