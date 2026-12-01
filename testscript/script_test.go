@@ -3,6 +3,7 @@ package testscript
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"flag"
 	"fmt"
 	"io"
@@ -87,6 +88,47 @@ func TestScript(t *testing.T) {
 		publicKey: admin1.PublicKey(),
 	}
 
+	// Certificate authentication: an SSH CA stands in for OpenBao. Scripts
+	// that turn certificate authentication on point the server at
+	// $OPENBAO_PUBLIC_KEY_URL, which serves the CA public key.
+	_, openbaoCA := mkkey("openbao-ca")
+	openbao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, openbaoCA.AuthorizedKey())
+	}))
+	t.Cleanup(openbao.Close)
+
+	// mkcert writes a key pair, and next to it the certificate the CA signs
+	// for the given principals, where ssh -i finds it.
+	mkcert := func(name string, principals ...string) (string, ssh.Signer) {
+		path, pair := mkkey(name)
+		now := time.Now()
+		cert := &ssh.Certificate{
+			Key:             pair.PublicKey(),
+			CertType:        ssh.UserCert,
+			KeyId:           name,
+			ValidPrincipals: principals,
+			ValidAfter:      uint64(now.Add(-time.Hour).Unix()),     //nolint:gosec
+			ValidBefore:     uint64(now.Add(24 * time.Hour).Unix()), //nolint:gosec
+		}
+		if err := cert.SignCert(cryptorand.Reader, openbaoCA.Signer()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+"-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewCertSigner(cert, pair.Signer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, signer
+	}
+
+	certAdminKey, certAdmin := mkcert("certadmin", "user:certadmin", "role:admin")
+	certWriterKey, certWriter := mkcert("certwriter", "user:certwriter",
+		"repo:repo1:write", "repo:writer-repo:write", "repo:writer-repo-renamed:write")
+	certReaderKey, certReader := mkcert("certreader", "user:certreader", "repo:repo1:read")
+	_, certNone := mkcert("certnone", "user:certnone")
+
 	testscript.Run(t, testscript.Params{
 		Dir:                 "./testdata/",
 		UpdateScripts:       *update,
@@ -109,6 +151,13 @@ func TestScript(t *testing.T) {
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
+			"csoft":                  cmdSoft("certadmin", certAdmin),
+			"cgit":                   cmdGit(certAdminKey),
+			"wsoft":                  cmdSoft("certwriter", certWriter),
+			"wgit":                   cmdGit(certWriterKey),
+			"rsoft":                  cmdSoft("certreader", certReader),
+			"rgit":                   cmdGit(certReaderKey),
+			"nsoft":                  cmdSoft("certnone", certNone),
 		},
 		Setup: func(e *testscript.Env) error {
 			// Add binPath to PATH
@@ -134,6 +183,7 @@ func TestScript(t *testing.T) {
 			e.Setenv("ADMIN2_AUTHORIZED_KEY", admin2.AuthorizedKey())
 			e.Setenv("USER1_AUTHORIZED_KEY", user1.AuthorizedKey())
 			e.Setenv("ATTACKER_AUTHORIZED_KEY", attacker.AuthorizedKey())
+			e.Setenv("OPENBAO_PUBLIC_KEY_URL", openbao.URL)
 			e.Setenv("SSH_KNOWN_HOSTS_FILE", filepath.Join(t.TempDir(), "known_hosts"))
 			e.Setenv("SSH_KNOWN_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 
@@ -207,6 +257,12 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			},
 		)
+		if err != nil && neg {
+			// A refused login is the expected failure; let the script
+			// match the reason on stderr.
+			fmt.Fprintln(ts.Stderr(), err)
+			return
+		}
 		ts.Check(err)
 		defer cli.Close()
 
