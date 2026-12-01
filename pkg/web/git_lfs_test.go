@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/keygen"
 	"github.com/gorilla/mux"
 	"github.com/matryer/is"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -539,5 +540,46 @@ func TestLFSBasicVerifyRefusesMalformedOids(t *testing.T) {
 				t.Errorf("oid %q: got %d %s, want 422 invalid object", oid, w.Code, w.Body.String())
 			}
 		}
+	}
+}
+
+// TestLFSWriteHandlersCheckAccessThemselves calls the basic upload and lock
+// create handlers directly, without withAccess, for a user with read access:
+// each refuses with 403 and stores nothing.
+func TestLFSWriteHandlersCheckAccessThemselves(t *testing.T) {
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	reader, err := be.CreateUser(ctx, "reader", proto.UserOptions{})
+	is.NoErr(err)
+
+	readerCtx := access.WithContext(ctx, access.ReadOnlyAccess)
+	oid := strings.Repeat("d", 64)
+
+	req := lockRequest(readerCtx, reader, repo, http.MethodPut, "/shared-name.git/info/lfs/objects/basic/"+oid, "payload")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Content-Length", strconv.Itoa(len("payload")))
+	req = mux.SetURLVars(req, map[string]string{"repo": "shared-name", "oid": oid})
+	w := httptest.NewRecorder()
+	serviceLfsBasicUpload(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("basic upload: got status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	assertNoObject(ctx, t, repo, oid)
+
+	req = lockRequest(readerCtx, reader, repo, http.MethodPost, "/shared-name.git/info/lfs/locks",
+		`{"path":"assets/reader.bin","ref":{"name":"refs/heads/main"}}`)
+	w = httptest.NewRecorder()
+	serviceLfsLocksCreate(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("lock create: got status %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if _, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/reader.bin"); err == nil {
+		t.Error("lock created for a user with read access")
 	}
 }
