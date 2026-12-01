@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -320,4 +321,43 @@ func TestLFSUploadSizeLimit(t *testing.T) {
 		t.Errorf("upload at the limit: got status %d, want 200: %s", w.Code, w.Body.String())
 	}
 	f.assertStored(t, atLimit)
+}
+
+// TestLFSBasicUploadsRunConcurrently checks that basic uploads running at
+// the same time all succeed and are all stored and recorded: uploads of
+// different objects, and uploads of one object repeated.
+func TestLFSBasicUploadsRunConcurrently(t *testing.T) {
+	const n = 32
+	for _, tc := range []struct {
+		name    string
+		content func(i int) string
+	}{
+		{"different objects", func(i int) string { return "concurrent object " + strconv.Itoa(i) + "\n" }},
+		{"one object", func(int) string { return "one concurrent object\n" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLFSRepoFixture(t)
+			start := make(chan struct{})
+			codes := make([]int, n)
+			bodies := make([]string, n)
+			var wg sync.WaitGroup
+			for i := range n {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					w := f.upload(f.writer, tc.content(i))
+					codes[i], bodies[i] = w.Code, w.Body.String()
+				}()
+			}
+			close(start)
+			wg.Wait()
+			for i := range n {
+				if codes[i] != http.StatusOK {
+					t.Errorf("upload %d: got status %d, want 200: %s", i, codes[i], bodies[i])
+				}
+				f.assertStored(t, tc.content(i))
+			}
+		})
+	}
 }

@@ -162,6 +162,14 @@ func (*lfsStore) CreateLFSObject(ctx context.Context, tx db.Handler, repoID int6
 	return db.WrapError(err)
 }
 
+// PutLFSObject implements store.LFSStore.
+func (*lfsStore) PutLFSObject(ctx context.Context, tx db.Handler, repoID int64, oid string, size int64) error {
+	query := tx.Rebind(`INSERT INTO lfs_objects (repo_id, oid, size, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT (oid, repo_id) DO UPDATE SET size = excluded.size, updated_at = CURRENT_TIMESTAMP;`)
+	_, err := tx.ExecContext(ctx, query, repoID, oid, size)
+	return db.WrapError(err)
+}
+
 // DeleteLFSObjectByOid implements store.LFSStore.
 func (*lfsStore) DeleteLFSObjectByOid(ctx context.Context, tx db.Handler, repoID int64, oid string) error {
 	query := tx.Rebind(`DELETE FROM lfs_objects WHERE repo_id = ? AND oid = ?;`)

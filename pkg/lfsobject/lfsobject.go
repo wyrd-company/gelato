@@ -132,36 +132,19 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 		return 0, fmt.Errorf("%w: %s", ErrMismatch, oid)
 	}
 
-	record := func(tx *db.Tx) error {
-		rec, err := st.GetLFSObjectByOid(ctx, tx, repoID, oid)
-		switch {
-		case errors.Is(err, db.ErrRecordNotFound):
-			if err := st.CreateLFSObject(ctx, tx, repoID, oid, n); err != nil {
-				return db.WrapError(err)
-			}
-		case err != nil:
+	// The record is written first, so on SQLite the transaction holds the
+	// write lock from its first statement and concurrent uploads wait their
+	// turn instead of failing when a read would turn into a write.
+	err = dbx.TransactionContext(ctx, func(tx *db.Tx) error {
+		if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
 			return db.WrapError(err)
-		case rec.Size != n:
-			// The content matches its ID, so this is the object's size.
-			if err := st.DeleteLFSObjectByOid(ctx, tx, repoID, oid); err != nil {
-				return db.WrapError(err)
-			}
-			if err := st.CreateLFSObject(ctx, tx, repoID, oid, n); err != nil {
-				return db.WrapError(err)
-			}
 		}
 		if err := strg.Rename(staging, ObjectName(oid)); err != nil {
 			return err
 		}
 		published = true
 		return nil
-	}
-	err = dbx.TransactionContext(ctx, record)
-	if errors.Is(err, db.ErrDuplicateKey) && !published {
-		// Another upload of the same object recorded it first; record and
-		// publish against its record.
-		err = dbx.TransactionContext(ctx, record)
-	}
+	})
 	if err != nil {
 		return 0, err
 	}
