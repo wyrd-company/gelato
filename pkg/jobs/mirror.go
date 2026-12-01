@@ -9,12 +9,8 @@ import (
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
-	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/events"
-	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/messages"
-	"github.com/wyrd-company/gelato/pkg/ssrf"
-	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/sync"
 )
 
@@ -38,8 +34,6 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 	cfg := config.FromContext(ctx)
 	logger := log.FromContext(ctx).WithPrefix("jobs.mirror")
 	b := backend.FromContext(ctx)
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
 	return func() {
 		// Mirror syncs depend on the same git settings as imports.
 		if reason := b.ImportsDisabledReason(); reason != "" {
@@ -120,44 +114,8 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						}
 					}
 
-					if cfg.LFS.Enabled {
-						rcfg, err := r.Config()
-						if err != nil {
-							logger.Error("error getting git config", "repo", name, "err", err)
-							return
-						}
-
-						lfsEndpoint := rcfg.Section("lfs").Option("url")
-						if lfsEndpoint == "" {
-							// If there is no LFS url defined, means the repo
-							// doesn't use LFS and we can skip it.
-							return
-						}
-
-						// The endpoint is stored in the repository's
-						// configuration and may predate the check at
-						// import, so check it before fetching.
-						if _, err := ssrf.ValidateGitRemote(lfsEndpoint, policy); err != nil {
-							logger.Warn("skipping lfs sync: endpoint not allowed", "repo", name, "err", err)
-							return
-						}
-
-						ep, err := lfs.NewEndpoint(lfsEndpoint)
-						if err != nil {
-							logger.Error("error creating LFS endpoint", "repo", name, "err", err)
-							return
-						}
-
-						client := lfs.NewClient(ep)
-						if client == nil {
-							logger.Errorf("failed to create lfs client: unsupported endpoint %s", lfsEndpoint)
-							return
-						}
-
-						if err := backend.StoreRepoMissingLFSObjects(ctx, repo, dbx, datastore, client); err != nil {
-							logger.Error("failed to store missing lfs objects", "err", err, "path", r.Path)
-							return
-						}
+					if err := b.FetchMirrorLFSObjects(ctx, repo, policy); err != nil {
+						logger.Error("error fetching lfs objects", "repo", name, "err", err)
 					}
 				})
 			}

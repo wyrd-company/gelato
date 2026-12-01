@@ -16,9 +16,50 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/storage"
 	"github.com/wyrd-company/gelato/pkg/store"
 )
+
+// newLFSClient makes the client for an LFS endpoint. Tests replace it.
+var newLFSClient = lfs.NewClient
+
+// FetchMirrorLFSObjects fetches the LFS objects repo is missing from the LFS
+// endpoint recorded in its configuration. It does nothing when LFS is off or
+// the repository has no endpoint. The endpoint may predate the check at
+// import, so it is checked against policy first.
+func (d *Backend) FetchMirrorLFSObjects(ctx context.Context, repo proto.Repository, policy ssrf.GitRemotePolicy) error {
+	if !d.cfg.LFS.Enabled {
+		return nil
+	}
+
+	r, err := repo.Open()
+	if err != nil {
+		return err
+	}
+	rcfg, err := r.Config()
+	if err != nil {
+		return fmt.Errorf("reading git config: %w", err)
+	}
+	endpoint := rcfg.Section("lfs").Option("url")
+	if endpoint == "" {
+		return nil
+	}
+
+	if _, err := ssrf.ValidateGitRemote(endpoint, policy); err != nil {
+		return fmt.Errorf("lfs endpoint not allowed: %w", err)
+	}
+	ep, err := lfs.NewEndpoint(endpoint)
+	if err != nil {
+		return fmt.Errorf("lfs endpoint: %w", err)
+	}
+	client := newLFSClient(ep)
+	if client == nil {
+		return fmt.Errorf("unsupported lfs endpoint %s", redactRemote(endpoint))
+	}
+
+	return StoreRepoMissingLFSObjects(ctx, repo, d.db, d.store, client)
+}
 
 // lfsBatchSize is how many objects StoreRepoMissingLFSObjects asks an LFS
 // server for at once.

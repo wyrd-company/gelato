@@ -300,7 +300,7 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 		return r, nil
 	}
 
-	client := lfs.NewClient(imp.lfs)
+	client := newLFSClient(imp.lfs)
 	if client == nil {
 		d.logger.Warn("failed to create lfs client: unsupported endpoint", "endpoint", imp.lfsEndpoint)
 		return r, nil
