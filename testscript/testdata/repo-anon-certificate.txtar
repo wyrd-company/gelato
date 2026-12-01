@@ -70,6 +70,16 @@ stderr 'could not read Username'
 csoft repo tree public-repo
 ! stdout 'ANON.md'
 
+# a repository made private is closed to them at once, and public again open
+csoft repo private public-repo true
+! git clone http://localhost:$HTTP_PORT/public-repo anon-made-private-http
+stderr 'could not read Username'
+! git clone git://localhost:$GIT_PORT/public-repo anon-made-private-git
+stderr 'not authorized'
+csoft repo private public-repo false
+git clone http://localhost:$HTTP_PORT/public-repo anon-made-public-http
+exists anon-made-public-http/README.md
+
 # over SSH, a plain key is refused
 login-refused-soft
 stdout 'unable to authenticate'
