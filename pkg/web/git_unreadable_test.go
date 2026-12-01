@@ -147,3 +147,70 @@ func TestGitRequestForImpossibleNameIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// countingRepos is a store that counts repository reads.
+type countingRepos struct {
+	store.Store
+	reads *atomic.Int64
+}
+
+func (s countingRepos) GetRepoByName(ctx context.Context, h db.Handler, name string) (models.Repo, error) {
+	s.reads.Add(1)
+	return s.Store.GetRepoByName(ctx, h, name)
+}
+
+// A go-get request looks up a bounded number of names however deep its path,
+// and still finds a repository from a path inside it.
+func TestGoGetLooksUpBoundedNames(t *testing.T) {
+	is := is.New(t)
+	ctx := context.Background()
+	dp := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.DataPath = dp
+	cfg.DB.Driver = "sqlite"
+	cfg.DB.DataSource = dp + "/test.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	ctx = config.WithContext(ctx, cfg)
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	is.NoErr(err)
+	t.Cleanup(func() { _ = dbx.Close() })
+	is.NoErr(migrate.Migrate(ctx, dbx))
+	ctx = db.WithContext(ctx, dbx)
+	var reads atomic.Int64
+	datastore := countingRepos{Store: database.New(ctx, dbx), reads: &reads}
+	ctx = store.WithContext(ctx, datastore)
+	be := backend.New(ctx, cfg, dbx, datastore)
+	ctx = backend.WithContext(ctx, be)
+	is.NoErr(be.SetAllowKeyless(ctx, true))
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	_, err = be.CreateRepository(ctx, "group/project", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+
+	router := lfsTestRouter(ctx)
+	get := func(path string) (int, string, int64) {
+		reads.Store(0)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"?go-get=1", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code, w.Body.String(), reads.Load()
+	}
+
+	// A package inside the repository is found.
+	code, body, _ := get("/group/project/pkg/sub")
+	if code != http.StatusOK || !strings.Contains(body, `content="localhost:23232/group/project git`) {
+		t.Errorf("package in the repository: status %d, body %q; want the repository's go-import", code, body)
+	}
+
+	// A path with many parts and no repository is not found, after a
+	// bounded number of lookups.
+	deep := "/" + strings.Repeat("a/", 1000) + "x"
+	code, _, n := get(deep)
+	if code != http.StatusNotFound {
+		t.Errorf("deep path: status %d, want %d", code, http.StatusNotFound)
+	}
+	// Two lookups to authorize the request, then at most 32 on the walk up
+	// the path.
+	if limit := int64(2 + 32); n > limit {
+		t.Errorf("deep path: %d repository lookups, want at most %d", n, limit)
+	}
+}

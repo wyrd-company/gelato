@@ -35,6 +35,10 @@ Redirecting to docs at <a href="https://godoc.org/{{ .ImportRoot }}/{{ .Repo }}"
 </html>
 `))
 
+// maxGoGetLookups is how many names a go-get request looks up, from the full
+// path upwards, before it answers not found.
+const maxGoGetLookups = 32
+
 // GoGetHandler handles go get requests.
 func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -59,8 +63,13 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// find the repo
-		for {
+		// Find the repository, walking up the path a bounded number of
+		// times: each step is a lookup.
+		for lookups := 0; ; lookups++ {
+			if lookups == maxGoGetLookups {
+				renderNotFound(w, r)
+				return
+			}
 			if _, err := be.Repository(ctx, repo); err == nil {
 				break
 			}
