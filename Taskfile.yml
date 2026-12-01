@@ -86,6 +86,15 @@ tasks:
     cmds:
       - docker build -t gelato:ci .
 
+  build:social-image:
+    desc: Render the 1200×630 social image from logo.svg with rsvg-convert
+    dir: docs/user/assets
+    cmds:
+      - >-
+        rsvg-convert --format=png --page-width=1200 --page-height=630
+        --width=512 --height=512 --left=344 --top=59 --background-color='#fff7ed'
+        --output=social-image.png logo.svg
+
   dev:
     desc: Run the server locally, rebuilding on change
     watch: true

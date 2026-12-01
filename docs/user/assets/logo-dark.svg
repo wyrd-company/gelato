@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="64 100 1120 1120" role="img" aria-labelledby="gelato-title">
+  <title id="gelato-title">Gelato, three scoops in a striped Git cup</title>
+  <desc>A smiling vanilla scoop nestles in front of strawberry and blackberry scoops, with a striped wafer peeking out behind them.</desc>
+  <metadata>Git badge adapted from the Git logo by Jason Long, licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).</metadata>
+  <defs>
+    <linearGradient id="strawberry" x2=".28" y2="1">
+      <stop stop-color="#ff729b"/><stop offset="1" stop-color="#fc6292"/>
+    </linearGradient>
+    <linearGradient id="berry" x2=".75" y2="1">
+      <stop stop-color="#cd96e3"/><stop offset="1" stop-color="#bd80d8"/>
+    </linearGradient>
+    <linearGradient id="cream" x2=".85" y2="1">
+      <stop stop-color="#fff2df"/><stop offset="1" stop-color="#ffe9cc"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".25" y2="1">
+      <stop stop-color="#ff7ca1"/><stop offset="1" stop-color="#f95182"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Behind the artwork, these strokes light only the exposed contours. -->
+  <g stroke="#fff0dc" stroke-width="18" stroke-linejoin="round">
+    <use href="#gelato-wafer-outline"/>
+    <use href="#gelato-strawberry-outline"/>
+    <use href="#gelato-berry-outline"/>
+    <use href="#gelato-vanilla-outline"/>
+    <use href="#gelato-cup-outline"/>
+  </g>
+
+  <!-- Rolled wafer, with bands curved around the cylinder. -->
+  <path id="gelato-wafer-outline" fill="#491326" d="M733 368 821 179Q842 133 886 142C930 150 969 185 953 225L859 449Z"/>
+  <path fill="#ffca82" d="m767 373 82-185q11-25 32-20c27 6 52 27 46 45l-83 198Z"/>
+  <path fill="#d7873c" d="M820 251q44-13 105-32l-21 48q-56 17-105 33Zm-43 105 102-31-21 48-61 19Z"/>
+
+  <!-- Scoops share dark cherry ink. Broad shadow shapes follow the melting edges. -->
+  <path id="gelato-strawberry-outline" fill="#491326" d="M331 515c-25-32-18-78 20-108-8-98 72-199 178-219 100-20 193 23 238 107 16 28 23 62 22 99l-107 99-142-10-173 61Z"/>
+  <path fill="#e24d77" d="M358 493c-19-25-7-57 24-77-7-65 27-127 83-165 63-44 144-50 204-14 57 33 89 86 90 150-55 3-100 26-136 70-22-12-48-20-69-20-21 1-22 25-31 39-15 23-49 21-61-2-8-16 0-29-12-32-18-2-65 21-92 51Z"/>
+  <path fill="url(#strawberry)" d="M383 416c-9-67 25-129 82-166 65-43 144-49 205-13 54 32 86 82 89 141-35 14-48-33-86-21-25 6-30 32-55 35-24 3-44-17-69-9-26 6-33 34-57 41-32 8-33-30-56-30-25 0-23 25-39 29-7 1-12-2-14-7Z"/>
+  <path fill="#ffb4cb" d="M458 305c17-27 54-51 88-55 23-4 33 25 10 33-28 8-47 20-62 37-21 26-48 5-36-15Z"/>
+
+  <path id="gelato-berry-outline" fill="#491326" d="M601 501c29-63 87-111 157-115 96-6 170 47 199 133 15 45 11 83 0 112 24 32 22 69-6 92-23 20-46 20-65 13l-31 31-205 2Z"/>
+  <path fill="#a967bf" d="M641 474c28-40 71-64 122-64 79-2 142 43 165 116 13 39 8 77-5 101 24 14 28 46 13 66-13 16-32 18-48 8l-21 29-87 12-102-184Z"/>
+  <path fill="url(#berry)" d="M641 474c28-40 71-64 122-64 79-2 142 43 165 116 12 37 8 75-3 99-8 15-20-3-35 12-8 8-10 23-26 25-16 2-25-10-29-29-6-31-31-34-54-14l-83-63Z"/>
+  <path fill="#eac8f3" d="M778 454c3-10 14-13 25-11 28 4 60 26 74 53 12 23-8 36-24 25-12-8-24-28-59-42-15-5-21-14-16-25Z"/>
+
+  <!-- The front scoop hugs the cup's elliptical opening. -->
+  <path id="gelato-vanilla-outline" fill="#491326" d="M296 689c-26-68-7-142 43-185 26-29 70-55 109-64 34-8 74-11 104-7 63 4 112 42 136 97 58 8 104 82 102 154l18 44-33 43-428-5Z"/>
+  <path fill="url(#cream)" d="M326 681c-19-51-10-109 25-151 28-34 63-56 109-66 34-9 70-11 98-7 55 7 99 41 114 94 52 1 85 52 96 109 28 10 41 37 27 65-4 10-10 16-18 21-161 17-323 9-447-12-22-4-23-18-4-53Z"/>
+  <path fill="#ffd29a" d="M314 704c4-22 22-44 42-44 29 0 28 33 43 44 19 14 29-3 43-3 21 0 25 31 54 44l-54-1-19 26-46-4-9-33c-25-5-59-9-54-29Zm373 44c26-20 27-58 62-65 22-5 43 8 51 24-1 15-8 28-18 35Z"/>
+  <path fill="#fff9f0" d="M360 566c12-29 45-61 72-68 23-5 34 19 16 32-27 19-41 35-54 54-14 20-43 9-34-18Z"/>
+  <path fill="#e24d77" d="M457 441c2 15-2 33 15 45 17 12 43 5 54-15 9-18 10-32 30-34l-9-14-76 3Z"/>
+  <g fill="#491326">
+    <ellipse cx="488.5" cy="614" rx="27" ry="38.5" transform="rotate(7 488.5 614)"/>
+    <ellipse cx="681.5" cy="615" rx="25.5" ry="36.5"/>
+    <path d="M537 642q-1-21 17-16c24 6 41 6 66 0 12-3 18 3 15 18-4 39-22 63-48 63-26 0-47-27-50-65Z"/>
+  </g>
+  <path fill="#fa5b89" d="M557 672c1-12 14-18 29-18 17 0 31 6 31 18 0 12-13 26-30 26-17 0-31-13-30-26Z"/>
+
+  <!-- Stripes taper along the paper cup, leaving the centre clear for the badge. -->
+  <path id="gelato-cup-outline" fill="#491326" d="M295 681c-26 12-41 52-33 85 5 25 21 41 42 51l66 271c11 46 33 69 77 80 78 19 274 17 352-1 41-9 63-34 75-77l70-272c23-11 38-27 43-52 6-31-4-62-26-79l-22 31c-78 36-520 46-626-8Z"/>
+  <path fill="url(#rim)" d="M296 726c14 15 40 20 72 27 133 29 491 30 582-27 13 23 10 48-10 61-64 42-522 46-621 4-25-11-33-32-23-65Z"/>
+  <path fill="url(#cream)" d="M341 824c121 29 438 27 566-2l-68 265c-6 22-19 35-42 43-63 21-270 24-341 2-28-8-42-24-49-48Z"/>
+  <path fill="#fb5b89" d="M361 903c31 10 68 15 105 19 27 3 28 40-1 39-37-3-66-8-93-15Zm21 78c26 7 60 13 92 17 27 4 28 40-2 40-31-3-56-8-80-15Zm504-78c-31 10-72 16-110 20-28 3-27 42 2 39 40-4 72-10 97-16Zm-20 78c-27 8-60 14-95 18-26 4-29 41 1 39 31-3 60-9 83-16Zm-459 104c64 44 361 44 432 1-8 28-22 39-48 47-70 20-264 21-334-1-27-8-42-22-50-47Z"/>
+  <path fill="#ffd29a" d="M368 724c3 21 15 41 37 42 19 1 32-11 42-29Z"/>
+
+  <!-- The diagonal entry and three terminals keep the Git badge legible. -->
+  <path fill="#ef4528" d="m640 870 90 91q15 16 0 33l-91 93q-17 18-34 0l-94-94q-16-16 0-33l93-92q17-16 36 2Z"/>
+  <path fill="none" stroke="white" stroke-width="17" d="m582 887 90 91m-54-54v108"/>
+  <g fill="white">
+    <circle cx="618" cy="923" r="21.5"/><circle cx="672" cy="978" r="21.5"/><circle cx="618" cy="1032" r="21.5"/>
+  </g>
+</svg>
