@@ -47,7 +47,16 @@ func SessionHandler(s ssh.Session) *tea.Program {
 		initialRepo = cmd[0]
 	}
 
-	auth := be.AccessLevelByPublicKey(ctx, initialRepo, s.PublicKey())
+	// The caller needs read access to the server's repositories in general,
+	// or to the repository the session opens. A repository they cannot read
+	// counts as one that does not exist, so the answer does not tell the two
+	// apart, and the UI opens the repository only when they can read it.
+	auth := be.BaseAccessLevelByPublicKey(ctx, s.PublicKey())
+	if initialRepo != "" {
+		if r, level := be.ReadableByPublicKey(ctx, initialRepo, s.PublicKey()); r != nil && level > auth {
+			auth = level
+		}
+	}
 	if auth < access.ReadOnlyAccess {
 		wish.Fatalln(s, proto.ErrUnauthorized)
 		return nil

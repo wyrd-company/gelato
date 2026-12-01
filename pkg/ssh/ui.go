@@ -13,6 +13,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/ui/components/footer"
 	"github.com/wyrd-company/gelato/pkg/ui/components/header"
 	"github.com/wyrd-company/gelato/pkg/ui/components/selector"
+	"github.com/wyrd-company/gelato/pkg/ui/components/tabs"
 	"github.com/wyrd-company/gelato/pkg/ui/pages/repo"
 	"github.com/wyrd-company/gelato/pkg/ui/pages/selection"
 )
@@ -225,6 +226,19 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ui.error = msg
 		ui.state = errorState
 		ui.showFooter = true
+		// A repository the caller can no longer read is gone from the
+		// repository page: going back from the error shows the list.
+		if errors.Is(msg, common.ErrMissingRepo) {
+			ui.activePage = selectionPage
+		}
+	case tabs.ActiveTabMsg:
+		// Loading a tab checks that the caller can still read the
+		// repository.
+		if ui.activePage == repoPage {
+			if r, ok := ui.common.Context().Value(common.RepoKey).(proto.Repository); ok && r != nil {
+				cmds = append(cmds, ui.checkRepoCmd(r.Name()))
+			}
+		}
 	case selector.SelectMsg:
 		switch msg.IdentifiableItem.(type) {
 		case selection.Item:
@@ -294,7 +308,20 @@ func (ui *UI) View() tea.View {
 	return v
 }
 
+// openRepo looks a repository up for the session's caller. A repository they
+// cannot read is reported as missing, the same as one that does not exist.
+// The repository it returns checks again each time a page opens it.
 func (ui *UI) openRepo(rn string) (proto.Repository, error) {
+	r, err := ui.readableRepo(rn)
+	if err != nil {
+		return nil, err
+	}
+	return &sessionRepo{Repository: r, ui: ui}, nil
+}
+
+// readableRepo looks a repository up for the session's caller, as openRepo
+// does, and returns it as the backend gives it.
+func (ui *UI) readableRepo(rn string) (proto.Repository, error) {
 	cfg := ui.common.Config()
 	if cfg == nil {
 		return nil, errors.New("config is nil")
@@ -302,17 +329,39 @@ func (ui *UI) openRepo(rn string) (proto.Repository, error) {
 
 	ctx := ui.common.Context()
 	be := ui.common.Backend()
-	repos, err := be.Repositories(ctx)
+	r, _ := be.ReadableByPublicKey(ctx, rn, ui.common.PublicKey())
+	if r == nil {
+		return nil, common.ErrMissingRepo
+	}
+	return r, nil
+}
+
+// checkRepoCmd checks that the session's caller can still read the
+// repository, and reports it missing when they cannot.
+func (ui *UI) checkRepoCmd(rn string) tea.Cmd {
+	return func() tea.Msg {
+		if _, err := ui.readableRepo(rn); err != nil {
+			return common.ErrorMsg(err)
+		}
+		return nil
+	}
+}
+
+// sessionRepo is a repository opened in the UI. The pages read it through
+// Open, which checks that the caller can still read it, so access removed
+// during a session applies the next time a page loads.
+type sessionRepo struct {
+	proto.Repository
+	ui *UI
+}
+
+// Open implements proto.Repository.
+func (r *sessionRepo) Open() (*git.Repository, error) {
+	current, err := r.ui.readableRepo(r.Name())
 	if err != nil {
-		ui.common.Logger.Debugf("ui: failed to list repos: %v", err)
 		return nil, err
 	}
-	for _, r := range repos {
-		if r.Name() == rn {
-			return r, nil
-		}
-	}
-	return nil, common.ErrMissingRepo
+	return current.Open()
 }
 
 func (ui *UI) setRepoCmd(rn string) tea.Cmd {

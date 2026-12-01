@@ -33,6 +33,13 @@ func (d *Backend) ReadableByPublicKey(ctx context.Context, name string, pk ssh.P
 	})
 }
 
+// BaseAccessLevelByPublicKey is the access level the holder of a public key
+// has before any repository is considered: their level for a repository that
+// does not exist.
+func (d *Backend) BaseAccessLevelByPublicKey(ctx context.Context, pk ssh.PublicKey) access.AccessLevel {
+	return d.AccessLevelByPublicKey(proto.WithRepositoryContext(ctx, nil), "", pk)
+}
+
 // readable looks the repository up, then decides the access level with the
 // repository it found in the context, so the decision is about that lookup.
 func (d *Backend) readable(ctx context.Context, name string, levelFor func(context.Context, string) access.AccessLevel) (proto.Repository, access.AccessLevel) {

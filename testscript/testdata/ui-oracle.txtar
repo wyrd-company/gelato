@@ -1,0 +1,52 @@
+# vi: set ft=conf
+
+# The terminal UI opened on a repository the caller cannot read behaves as
+# when it is opened on one that does not exist: it shows the repository
+# list.
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+soft repo create secret -p
+soft repo create open
+
+# a key that belongs to no account is anonymous
+uui '"    q"' secret
+cp stdout tui-secret.txt
+grep 'Repositories' tui-secret.txt
+grep 'open' tui-secret.txt
+! grep 'secret' tui-secret.txt
+! grep 'unauthorized' tui-secret.txt
+! stderr 'unauthorized'
+uui '"    q"' ghost
+cp stdout tui-ghost.txt
+grep 'Repositories' tui-ghost.txt
+! grep 'unauthorized' tui-ghost.txt
+! stderr 'unauthorized'
+
+# a signed-in user without access
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+uui '"    q"' secret
+cp stdout tui-secret2.txt
+grep 'Repositories' tui-secret2.txt
+! grep 'secret' tui-secret2.txt
+! grep 'unauthorized' tui-secret2.txt
+! stderr 'unauthorized'
+uui '"    q"' ghost
+cp stdout tui-ghost2.txt
+grep 'Repositories' tui-ghost2.txt
+! grep 'unauthorized' tui-ghost2.txt
+! stderr 'unauthorized'
+
+# a collaborator opens it
+soft repo collab add secret user1 read-only
+uui '"    q"' secret
+cp stdout tui-secret3.txt
+grep 'secret' tui-secret3.txt
+
+# stop the server; the last command must succeed so stderr is clean
+soft repo list
+[windows] stopserver
+[windows] ! stderr .
