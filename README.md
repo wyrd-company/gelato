@@ -51,6 +51,8 @@ remote_push:
 When `openbao.enabled` is true, plain SSH public keys and keyboard-interactive login are rejected. SSH user certificates signed by the cached OpenBao CA are required.
 The OpenBao public key URL must use HTTPS unless `allow_insecure_http` is explicitly enabled for a local demo or trusted private network.
 
+Gelato refuses DSA (`ssh-dss`) keys. When loading an account with an unreadable stored key, Gelato skips the key and logs the username and key ID so that supported keys and access tokens can still be used. An administrator can remove the stored key with `user remove-pubkey USERNAME --id KEY_ID`, using the values from the warning.
+
 ## Certificate Principals
 
 Gelato treats the OpenBao-signed SSH certificate as the identity token. The certificate `ValidPrincipals` field drives authorization.

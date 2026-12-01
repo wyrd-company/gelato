@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"sort"
 	"strings"
 
@@ -109,15 +110,31 @@ func UserCommand() *cobra.Command {
 		},
 	}
 
+	var keyID int64
 	userRemovePubkeyCommand := &cobra.Command{
-		Use:               "remove-pubkey USERNAME AUTHORIZED_KEY",
-		Short:             "Remove a public key from a user",
-		Args:              cobra.MinimumNArgs(2),
+		Use:   "remove-pubkey USERNAME [AUTHORIZED_KEY]",
+		Short: "Remove a public key from a user",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("id") {
+				return cobra.MinimumNArgs(2)(cmd, args)
+			}
+			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+				return err
+			}
+			if keyID <= 0 {
+				return errors.New("--id must be positive")
+			}
+			return nil
+		},
 		PersistentPreRunE: checkIfAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
 			username := args[0]
+			if cmd.Flags().Changed("id") {
+				return be.RemovePublicKeyByID(ctx, username, keyID)
+			}
+
 			pubkey := strings.Join(args[1:], " ")
 			pk, _, err := sshutils.ParseAuthorizedKey(pubkey)
 			if err != nil {
@@ -127,6 +144,7 @@ func UserCommand() *cobra.Command {
 			return be.RemovePublicKey(ctx, username, pk)
 		},
 	}
+	userRemovePubkeyCommand.Flags().Int64Var(&keyID, "id", 0, "remove the stored key with this ID")
 
 	userSetAdminCommand := &cobra.Command{
 		Use:               "set-admin USERNAME [true|false]",

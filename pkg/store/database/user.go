@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
@@ -127,27 +128,25 @@ func (*userStore) GetAllUsers(ctx context.Context, tx db.Handler) ([]models.User
 	return ms, err
 }
 
-// ListPublicKeysByUserID implements store.UserStore..
+type storedPublicKey struct {
+	ID        int64  `db:"id"`
+	Username  string `db:"username"`
+	PublicKey string `db:"public_key"`
+}
+
+// ListPublicKeysByUserID implements store.UserStore.
 func (*userStore) ListPublicKeysByUserID(ctx context.Context, tx db.Handler, id int64) ([]ssh.PublicKey, error) {
-	var aks []string
-	query := tx.Rebind(`SELECT public_key FROM public_keys
-			WHERE user_id = ?
+	var keys []storedPublicKey
+	query := tx.Rebind(`SELECT public_keys.id, users.username, public_keys.public_key
+			FROM public_keys
+			INNER JOIN users ON users.id = public_keys.user_id
+			WHERE public_keys.user_id = ?
 			ORDER BY public_keys.id ASC;`)
-	err := tx.SelectContext(ctx, &aks, query, id)
-	if err != nil {
+	if err := tx.SelectContext(ctx, &keys, query, id); err != nil {
 		return nil, err
 	}
 
-	pks := make([]ssh.PublicKey, len(aks))
-	for i, ak := range aks {
-		pk, _, err := sshutils.ParseAuthorizedKey(ak)
-		if err != nil {
-			return nil, err
-		}
-		pks[i] = pk
-	}
-
-	return pks, nil
+	return parseStoredPublicKeys(ctx, keys), nil
 }
 
 // ListPublicKeysByUsername implements store.UserStore.
@@ -157,26 +156,35 @@ func (*userStore) ListPublicKeysByUsername(ctx context.Context, tx db.Handler, u
 		return nil, err
 	}
 
-	var aks []string
-	query := tx.Rebind(`SELECT public_key FROM public_keys
+	var keys []storedPublicKey
+	query := tx.Rebind(`SELECT public_keys.id, users.username, public_keys.public_key
+			FROM public_keys
 			INNER JOIN users ON users.id = public_keys.user_id
 			WHERE users.username = ?
 			ORDER BY public_keys.id ASC;`)
-	err := tx.SelectContext(ctx, &aks, query, username)
-	if err != nil {
+	if err := tx.SelectContext(ctx, &keys, query, username); err != nil {
 		return nil, err
 	}
 
-	pks := make([]ssh.PublicKey, len(aks))
-	for i, ak := range aks {
-		pk, _, err := sshutils.ParseAuthorizedKey(ak)
-		if err != nil {
-			return nil, err
-		}
-		pks[i] = pk
-	}
+	return parseStoredPublicKeys(ctx, keys), nil
+}
 
-	return pks, nil
+func parseStoredPublicKeys(ctx context.Context, keys []storedPublicKey) []ssh.PublicKey {
+	logger := log.FromContext(ctx)
+	pks := make([]ssh.PublicKey, 0, len(keys))
+	for _, key := range keys {
+		pk, _, err := sshutils.ParseAuthorizedKey(key.PublicKey)
+		if err != nil {
+			keyType := "unknown"
+			if fields := strings.Fields(key.PublicKey); len(fields) >= 2 {
+				keyType = fields[0]
+			}
+			logger.Warn("skipping unreadable SSH public key", "username", key.Username, "key_id", key.ID, "key_type", keyType)
+			continue
+		}
+		pks = append(pks, pk)
+	}
+	return pks
 }
 
 // RemovePublicKeyByUsername implements store.UserStore.
@@ -191,6 +199,21 @@ func (*userStore) RemovePublicKeyByUsername(ctx context.Context, tx db.Handler, 
 			AND public_key = ?;`)
 	_, err := tx.ExecContext(ctx, query, username, sshutils.MarshalAuthorizedKey(pk))
 	return err
+}
+
+// RemovePublicKeyByID implements store.UserStore.
+func (*userStore) RemovePublicKeyByID(ctx context.Context, tx db.Handler, username string, id int64) error {
+	username = strings.ToLower(username)
+	if err := utils.ValidateUsername(username); err != nil {
+		return err
+	}
+
+	query := tx.Rebind(`DELETE FROM public_keys
+			WHERE user_id = (SELECT id FROM users WHERE username = ?)
+			AND id = ?
+			RETURNING id;`)
+	var removedID int64
+	return tx.GetContext(ctx, &removedID, query, username, id)
 }
 
 // SetAdminByUsername implements store.UserStore.

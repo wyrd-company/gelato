@@ -334,6 +334,15 @@ func (d *Backend) RemovePublicKey(ctx context.Context, username string, pk ssh.P
 	)
 }
 
+// RemovePublicKeyByID removes a stored key from a user without parsing the key.
+func (d *Backend) RemovePublicKeyByID(ctx context.Context, username string, id int64) error {
+	return db.WrapError(
+		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+			return d.store.RemovePublicKeyByID(ctx, tx, username, id)
+		}),
+	)
+}
+
 // ListPublicKeys lists the public keys of a user.
 func (d *Backend) ListPublicKeys(ctx context.Context, username string) ([]ssh.PublicKey, error) {
 	username = strings.ToLower(username)

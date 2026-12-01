@@ -21,6 +21,7 @@ type UserStore interface {
 	SetAdminByUsername(ctx context.Context, h db.Handler, username string, isAdmin bool) error
 	AddPublicKeyByUsername(ctx context.Context, h db.Handler, username string, pk ssh.PublicKey) error
 	RemovePublicKeyByUsername(ctx context.Context, h db.Handler, username string, pk ssh.PublicKey) error
+	RemovePublicKeyByID(ctx context.Context, h db.Handler, username string, id int64) error
 	ListPublicKeysByUserID(ctx context.Context, h db.Handler, id int64) ([]ssh.PublicKey, error)
 	ListPublicKeysByUsername(ctx context.Context, h db.Handler, username string) ([]ssh.PublicKey, error)
 	SetUserPassword(ctx context.Context, h db.Handler, userID int64, password string) error
