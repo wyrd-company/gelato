@@ -172,18 +172,21 @@ type RepoCreateRequest struct {
 	// sync with the remote. It applies only with `remote`.
 	Mirror bool `json:"mirror,omitempty"`
 
-	// LFS asks the import to fetch the remote's Git LFS objects, from the
-	// LFS endpoint under an `http` or `https` remote, or the `https` one for
-	// a `git` remote. An import with `lfs` and an `ssh` remote is refused.
-	// Without `lfs` or `lfsEndpoint`, neither the import nor a mirror's
-	// later syncs fetch Git LFS objects. Objects are fetched only while
-	// `lfs.enabled` is true; when it is false, the import records the
-	// endpoint and a mirror's syncs fetch the objects once it is true.
+	// LFS asks the import to fetch the remote's Git LFS objects. Without
+	// `lfsEndpoint`, they come from the LFS endpoint under an `http` or
+	// `https` remote, or the `https` one for a `git` remote, and an import
+	// with `lfs` and an `ssh` remote is refused. With `lfsEndpoint`, that
+	// endpoint is used instead, with any remote. Without `lfs` or
+	// `lfsEndpoint`, neither the import nor a mirror's later syncs fetch Git
+	// LFS objects. Objects are fetched only while `lfs.enabled` is true; when
+	// it is false, the import records the endpoint and a mirror's syncs fetch
+	// the objects once it is true.
 	LFS bool `json:"lfs,omitempty"`
 
 	// LFSEndpoint is an `http` or `https` URL to fetch the import's Git LFS
 	// objects from instead of the remote, with any remote, `ssh` included.
-	// Setting it asks for the objects as `lfs` does.
+	// It takes precedence over the endpoint `lfs` derives from the remote,
+	// and setting it asks for the objects whether or not `lfs` is set.
 	LFSEndpoint string `json:"lfsEndpoint,omitempty"`
 }
 

@@ -281,7 +281,7 @@ repo import REPOSITORY REMOTE [flags]
 | --- | --- | --- | --- |
 | `-d`, `--description` | string | none | Set the repository description. |
 | `-H`, `--hidden` | boolean | `false` | Hide the repository from the UI. |
-| `--lfs` | boolean | `false` | Fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; ssh remotes are refused), when LFS is enabled on the server. |
+| `--lfs` | boolean | `false` | Fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; an ssh remote is refused unless --lfs-endpoint is given, which takes precedence), when LFS is enabled on the server. |
 | `--lfs-endpoint` | string | none | Fetch Git LFS objects from this http or https repository URL instead of the remote, when LFS is enabled on the server. |
 | `-m`, `--mirror` | boolean | `false` | Mirror the repository. |
 | `-n`, `--name` | string | none | Set the project name. |
