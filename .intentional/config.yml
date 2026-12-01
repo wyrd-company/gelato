@@ -17,6 +17,10 @@ release-units:
     - adapter: go
       file: go.mod
       mode: none
+    - adapter: yaml
+      file: /docs/user/docs.yml
+      pointer: /products/gelato/version
+      mode: committed
     tags:
       primary:
         role: primary
@@ -34,6 +38,19 @@ release-units:
     - adapter: json
       file: package-lock.json
       pointer: /packages//version
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
+  gelato-docs:
+    path: docs/user
+    depends-on:
+    - gelato
+    projections:
+    - adapter: yaml
+      file: /docs/user/docs.yml
+      pointer: /products/gelato/docs-version
       mode: committed
     tags:
       primary:
