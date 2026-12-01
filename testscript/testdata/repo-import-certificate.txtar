@@ -10,8 +10,9 @@ env GELATO_OPENBAO_ENABLED=true
 env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
 env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
 exec soft serve &
-# wait for SSH server to start
+# wait for the SSH and HTTP servers to start
 ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
 
 # a certificate without an access principal cannot import
 ! nsoft repo import repo1 https://github.com/charmbracelet/wizard-tutorial.git
@@ -40,6 +41,35 @@ mkfile ./repo1-reader/READER.md 'reader'
 rgit -C repo1-reader add READER.md
 rgit -C repo1-reader commit -m 'reader'
 ! rgit -C repo1-reader push origin HEAD
+
+# a public repository on this server to import from
+csoft repo create fixture
+cgit clone ssh://localhost:$SSH_PORT/fixture fixture
+mkfile ./fixture/FIXTURE.md 'fixture'
+cgit -C fixture add FIXTURE.md
+cgit -C fixture commit -m 'fixture'
+cgit -C fixture push origin HEAD
+
+# a certificate with global read-write access imports under any name
+gwsoft repo import global-import http://localhost:$HTTP_PORT/fixture.git
+gwsoft repo tree global-import
+stdout 'FIXTURE.md'
+
+# a certificate with write access to writer-repo cannot import under another name
+! wsoft repo import other-import http://localhost:$HTTP_PORT/fixture.git
+stderr 'unauthorized'
+! csoft repo info other-import
+stderr 'repository not found'
+
+# but imports under the name its principal grants
+wsoft repo import writer-repo http://localhost:$HTTP_PORT/fixture.git
+wsoft repo tree writer-repo
+stdout 'FIXTURE.md'
+
+# the importers delete what they imported
+gwsoft repo delete global-import
+wsoft repo delete writer-repo
+csoft repo delete fixture
 
 # it lists, renames and deletes the imported repository
 csoft repo list
