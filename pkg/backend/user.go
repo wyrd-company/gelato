@@ -3,6 +3,8 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -324,13 +326,32 @@ func (d *Backend) DeleteUser(ctx context.Context, username string) error {
 		return err
 	}
 
-	return d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := d.store.DeleteUserByUsername(ctx, tx, username); err != nil {
-			return db.WrapError(err)
+	err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		id, err := d.store.LockUserByUsername(ctx, tx, username)
+		if err != nil {
+			return err
 		}
 
-		return d.DeleteUserRepositories(ctx, username)
+		// Refuse before the user delete can cascade to repository rows.
+		repos, err := d.store.GetUserRepos(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(repos) > 0 {
+			names := make([]string, len(repos))
+			for i, repo := range repos {
+				names[i] = repo.Name
+			}
+			sort.Strings(names)
+			return fmt.Errorf("%w (%s). Delete them first", proto.ErrUserOwnsRepos, strings.Join(names, ", "))
+		}
+
+		return d.store.DeleteUserByUsername(ctx, tx, username)
 	})
+	if errors.Is(err, db.ErrRecordNotFound) {
+		return proto.ErrUserNotFound
+	}
+	return db.WrapError(err)
 }
 
 // RemovePublicKey removes a public key from a user.

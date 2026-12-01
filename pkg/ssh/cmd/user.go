@@ -56,7 +56,7 @@ func UserCommand() *cobra.Command {
 
 	userDeleteCommand := &cobra.Command{
 		Use:   "delete USERNAME",
-		Short: "Delete a user",
+		Short: "Delete a user who owns no repositories",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

@@ -65,6 +65,24 @@ func (*userStore) CreateUser(ctx context.Context, tx db.Handler, username string
 	return nil
 }
 
+// LockUserByUsername finds the user ID for a transaction deleting the user.
+func (*userStore) LockUserByUsername(ctx context.Context, tx *db.Tx, username string) (int64, error) {
+	username = strings.ToLower(username)
+	if err := utils.ValidateUsername(username); err != nil {
+		return 0, err
+	}
+
+	query := `SELECT id FROM users WHERE username = ?`
+	// Postgres must serialize the ownership check with inserts that reference
+	// the user. SQLite refuses to write from a stale read transaction.
+	if tx.DriverName() == "postgres" {
+		query += " FOR UPDATE"
+	}
+	var id int64
+	err := tx.GetContext(ctx, &id, tx.Rebind(query), username)
+	return id, err
+}
+
 // DeleteUserByUsername implements store.UserStore.
 func (*userStore) DeleteUserByUsername(ctx context.Context, tx db.Handler, username string) error {
 	username = strings.ToLower(username)
