@@ -149,9 +149,6 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 		if !p.IsValid() {
 			return pointers, errInvalidOid
 		}
-		if op == lfs.OperationUpload && p.Size > t.cfg.LFS.ObjectLimit() {
-			return pointers, errTooLarge
-		}
 	}
 
 	for i := range pointers {
@@ -164,6 +161,11 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 		// and stored with that size. Anything else, such as a stored file
 		// with no record, is not served, and the next upload replaces it.
 		pointers[i].Present = state.Present && state.Record.Size == pointers[i].Size
+
+		// The size limit applies only to content still to be stored.
+		if op == lfs.OperationUpload && !pointers[i].Present && pointers[i].Size > t.cfg.LFS.ObjectLimit() {
+			return pointers, errTooLarge
+		}
 	}
 
 	return pointers, nil
@@ -219,11 +221,6 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	if !p.IsValid() {
 		return errInvalidOid
 	}
-	limit := t.cfg.LFS.ObjectLimit()
-	if size > limit {
-		return errTooLarge
-	}
-
 	state, err := t.lookup(oid)
 	if err != nil {
 		t.logger.Errorf("error looking up object: %v", err)
@@ -231,6 +228,12 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	}
 	if state.Present && state.Record.Size == size {
 		return nil
+	}
+
+	// The size limit applies only to content still to be stored.
+	limit := t.cfg.LFS.ObjectLimit()
+	if size > limit {
+		return errTooLarge
 	}
 
 	if _, err := lfsobject.Store(t.ctx, t.dbx, t.store, t.storage, t.repo.ID(), oid, size, limit, r); err != nil {

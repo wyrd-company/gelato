@@ -304,3 +304,32 @@ func TestLFSTransferUploadSizeLimit(t *testing.T) {
 		})
 	}
 }
+
+// TestLFSTransferUploadSizeLimitAcknowledgesStoredObjects checks, for a user
+// signed in with a plain key and a certificate identity, that an object
+// already stored is acknowledged after lfs.max_object_bytes is lowered below
+// its size: an upload batch answers noop and put-object succeeds. An object
+// that is not stored is still refused.
+func TestLFSTransferUploadSizeLimitAcknowledgesStoredObjects(t *testing.T) {
+	f := newTransferFixture(t)
+	for who, writer := range f.writers(t) {
+		t.Run(who, func(t *testing.T) {
+			config.FromContext(f.ctx).LFS.MaxObjectBytes = config.DefaultLFSMaxObjectBytes
+			stored := strings.Repeat(who[:1], 64)
+			other := strings.Repeat(who[:1]+"o", 32)
+			got := f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload, putData(stored))
+			wantAnswer(t, "put-object", got[0], 200, "")
+
+			config.FromContext(f.ctx).LFS.MaxObjectBytes = 16
+			got = f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload,
+				batchCmd(oidOf(stored), len(stored)),
+				putData(stored),
+				batchCmd(oidOf(other), len(other)),
+			)
+			wantAnswer(t, "upload batch, stored object", got[0], 200, oidOf(stored)+" 64 noop")
+			wantAnswer(t, "put-object, stored object", got[1], 200, "")
+			wantAnswer(t, "upload batch, object not stored", got[2], 403, "error: forbidden: object is larger than this server accepts")
+			f.assertStored(t, stored)
+		})
+	}
+}

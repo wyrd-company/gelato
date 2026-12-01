@@ -184,6 +184,23 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 						Message: "invalid object",
 					},
 				})
+				continue
+			}
+
+			state, err := lfsobject.Lookup(ctx, dbx, datastore, strg, repo.ID(), o.Oid)
+			if err != nil {
+				logger.Error("error getting object", "oid", o.Oid, "repo", name, "err", err)
+				renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
+					Message: "internal server error",
+				})
+				return
+			}
+
+			// An object already present with this size needs no transfer,
+			// whatever the size limit is now: no actions tell the client so.
+			// The limit applies only to content still to be stored.
+			if state.Present && state.Record.Size == o.Size {
+				objects = append(objects, &lfs.ObjectResponse{Pointer: o})
 			} else if o.Size > cfg.LFS.ObjectLimit() {
 				objects = append(objects, &lfs.ObjectResponse{
 					Pointer: o,

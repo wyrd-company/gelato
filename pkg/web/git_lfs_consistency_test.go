@@ -382,3 +382,30 @@ func TestLFSBasicUploadAtLargestLimit(t *testing.T) {
 	}
 	f.assertStored(t, content)
 }
+
+// TestLFSUploadSizeLimitAcknowledgesStoredObjects checks that an object
+// already stored is acknowledged after lfs.max_object_bytes is lowered below
+// its size: an upload batch asks for no transfer and reports no error, and
+// a basic upload of it succeeds. An object that is not stored is still
+// refused.
+func TestLFSUploadSizeLimitAcknowledgesStoredObjects(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	stored := strings.Repeat("s", 64)
+	if w := f.upload(f.writer, stored); w.Code != http.StatusOK {
+		t.Fatalf("upload: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	config.FromContext(f.ctx).LFS.MaxObjectBytes = 16
+
+	if got := f.batch(t, f.writer, lfs.OperationUpload, oidOf(stored), len(stored)); got.Error != nil || len(got.Actions) != 0 {
+		t.Errorf("upload batch, stored object: got actions %v and error %+v, want neither", got.Actions, got.Error)
+	}
+	if w := f.upload(f.writer, stored); w.Code != http.StatusOK {
+		t.Errorf("upload of the stored object: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	f.assertStored(t, stored)
+
+	other := strings.Repeat("o", 64)
+	if got := f.batch(t, f.writer, lfs.OperationUpload, oidOf(other), len(other)); got.Error == nil || got.Error.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("upload batch, object not stored: got actions %v and error %+v, want 413", got.Actions, got.Error)
+	}
+}
