@@ -85,9 +85,13 @@ func Lookup(ctx context.Context, h db.Handler, st store.Store, strg storage.Stor
 // zero. No more than that is read. Only then, in one short transaction, does
 // it record the object with the size received (replacing a record of another
 // size) and rename the staging file to the object's name, so a record never
-// exists for a file that is not in place. A failure removes the staging
-// file and leaves the object's name and record as they were. It returns the
-// number of bytes stored.
+// exists for a file that is not in place. It succeeds only once that
+// transaction commits, and returns the number of bytes stored.
+//
+// A failure before the rename removes the staging file and leaves the
+// object's name and record as they were. A failure to commit after the
+// rename leaves the verified file at the object's name with no record:
+// the object is not present, and storing it again repairs it.
 //
 // The error wraps ErrTooLarge or ErrMismatch when the content is refused.
 // Any other error is from content, storage or the database.
@@ -135,19 +139,34 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 	// The record is written first, so on SQLite the transaction holds the
 	// write lock from its first statement and concurrent uploads wait their
 	// turn instead of failing when a read would turn into a write.
-	err = dbx.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
-			return db.WrapError(err)
-		}
-		if err := strg.Rename(staging, ObjectName(oid)); err != nil {
-			return err
-		}
-		published = true
-		return nil
-	})
+	tx, err := dbx.BeginTxx(ctx, nil)
 	if err != nil {
+		return 0, db.WrapError(err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
+		return 0, db.WrapError(err)
+	}
+	if err := strg.Rename(staging, ObjectName(oid)); err != nil {
 		return 0, err
 	}
+	published = true
+
+	// Success needs the commit itself to succeed: a transaction the
+	// database already rolled back, as when the request is cancelled, has
+	// recorded nothing. The file then stays in place with no record. It
+	// is not present, and the next store of the object repairs it; it is
+	// not removed, as another store of the same object may have put it
+	// there and committed.
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("recording object: %w", db.WrapError(err))
+	}
+	committed = true
 	return n, nil
 }
 
