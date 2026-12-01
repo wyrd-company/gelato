@@ -255,7 +255,8 @@ func withAccess(next http.Handler) http.HandlerFunc {
 		//
 		// The LFS case comes first. "file" comes from the request path (see
 		// withParams), while "service" on an LFS route can only come from the
-		// query string, so an LFS request is authorized as LFS whatever
+		// query string (getServiceType reads nothing else, and never the
+		// request body), so an LFS request is authorized as LFS whatever
 		// service it names.
 		switch {
 		case strings.HasPrefix(file, "info/lfs"):
@@ -600,8 +601,12 @@ func sendFile(contentType string, w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, reqFile)
 }
 
+// getServiceType returns the Git service named by the request's "service"
+// query parameter, as in info/refs?service=git-upload-pack. It reads only the
+// URL: withAccess calls it before the access check, which must not parse a
+// request body.
 func getServiceType(r *http.Request) git.Service {
-	service := r.FormValue("service")
+	service := r.URL.Query().Get("service")
 	if !strings.HasPrefix(service, "git-") {
 		return ""
 	}

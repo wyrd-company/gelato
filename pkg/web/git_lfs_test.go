@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -647,5 +648,58 @@ func TestLFSBatchDownloadServesOnlyRecordedObjects(t *testing.T) {
 	w := lfsRequest(ctx, router, http.MethodGet, "/shared-name.git/info/lfs/objects/basic/"+oid, "token "+token, "", "")
 	if w.Code != http.StatusNotFound {
 		t.Errorf("basic download: got status %d, want 404: %s", w.Code, w.Body.String())
+	}
+}
+
+// trackingBody records whether anything read a request body.
+type trackingBody struct {
+	r    io.Reader
+	read bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	b.read = true
+	return b.r.Read(p)
+}
+
+// TestRequestBodyIsNotReadBeforeAccessCheck checks that a request the access
+// check refuses never has its body read, whatever its content type: the Git
+// service name comes from the query string only.
+func TestRequestBodyIsNotReadBeforeAccessCheck(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	_, err = be.CreateRepository(ctx, "private", owner, proto.RepositoryOptions{Private: true})
+	is.NoErr(err)
+	router := lfsTestRouter(ctx)
+
+	targets := []struct{ method, path string }{
+		{http.MethodPost, "/private.git/info/lfs/objects/batch"},
+		{http.MethodPut, "/private.git/info/lfs/objects/basic/" + strings.Repeat("a", 64)},
+		{http.MethodPost, "/private.git/info/lfs/objects/basic/verify"},
+		{http.MethodPost, "/private.git/info/lfs/locks"},
+		{http.MethodPost, "/private.git/info/lfs/locks/verify"},
+		{http.MethodPost, "/private.git/info/lfs/locks/1/unlock"},
+	}
+	bodies := []struct{ contentType, body string }{
+		{"application/x-www-form-urlencoded", "service=git-upload-pack"},
+		{"multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"service\"\r\n\r\ngit-upload-pack\r\n--b--\r\n"},
+	}
+	for _, target := range targets {
+		for _, b := range bodies {
+			body := &trackingBody{r: strings.NewReader(b.body)}
+			req := httptest.NewRequestWithContext(ctx, target.method, target.path, body)
+			req.Header.Set("Content-Type", b.contentType)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+				t.Errorf("%s %s (%s): got status %d, want a refusal (401 or 403)", target.method, target.path, b.contentType, w.Code)
+			}
+			if body.read {
+				t.Errorf("%s %s (%s): body read before the access check", target.method, target.path, b.contentType)
+			}
+		}
 	}
 }
