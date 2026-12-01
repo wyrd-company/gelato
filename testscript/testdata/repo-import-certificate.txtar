@@ -1,0 +1,54 @@
+# vi: set ft=conf
+
+# Certificate authentication: repositories created by importing a remote.
+# See wyrd-company/gelato#28.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a certificate without an access principal cannot import
+! nsoft repo import repo1 https://github.com/charmbracelet/wizard-tutorial.git
+stderr 'unauthorized'
+
+# an admin certificate imports a repository
+csoft repo import --private repo1 https://github.com/charmbracelet/wizard-tutorial.git
+csoft repo private repo1
+stdout 'true'
+csoft repo tree repo1
+stdout 'README.md'
+
+# it clones and pushes to the imported repository
+cgit clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/CERT.md 'certificate'
+cgit -C repo1 add CERT.md
+cgit -C repo1 commit -m 'certificate'
+cgit -C repo1 push origin HEAD
+csoft repo tree repo1
+stdout 'CERT.md'
+
+# a certificate with read access to repo1 clones it but cannot push
+rgit clone ssh://localhost:$SSH_PORT/repo1 repo1-reader
+exists repo1-reader/CERT.md
+mkfile ./repo1-reader/READER.md 'reader'
+rgit -C repo1-reader add READER.md
+rgit -C repo1-reader commit -m 'reader'
+! rgit -C repo1-reader push origin HEAD
+
+# it lists, renames and deletes the imported repository
+csoft repo list
+stdout 'repo1'
+csoft repo rename repo1 repo1-renamed
+csoft repo delete repo1-renamed
+csoft repo list
+! stdout .
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .
