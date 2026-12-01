@@ -271,3 +271,28 @@ func TestIsLocalhost(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateURLErrorsOmitResolverDetail checks that a validation error
+// shown to a webhook's repository admin carries only the typed error and a
+// fixed reason, not the resolver's or the URL parser's own message.
+func TestValidateURLErrorsOmitResolverDetail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires DNS")
+	}
+
+	err := ValidateURL("https://does-not-exist.invalid/hook")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("ValidateURL() error = %v, want ErrInvalidURL", err)
+	}
+	if got, want := err.Error(), "invalid URL: cannot resolve hostname"; got != want {
+		t.Errorf("ValidateURL() error = %q, want %q", got, want)
+	}
+
+	err = ValidateURL("http://a{b@example.com/hook")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("ValidateURL() error = %v, want ErrInvalidURL", err)
+	}
+	if got, want := err.Error(), "invalid URL: cannot parse URL"; got != want {
+		t.Errorf("ValidateURL() error = %q, want %q", got, want)
+	}
+}

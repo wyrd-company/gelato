@@ -148,7 +148,9 @@ func ValidateURL(rawURL string) error {
 
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidURL, err)
+		// The parser's message is not passed on: the typed error and a
+		// fixed reason are all the caller needs.
+		return fmt.Errorf("%w: cannot parse URL", ErrInvalidURL)
 	}
 
 	if u.Scheme != "http" && u.Scheme != "https" {
@@ -173,7 +175,10 @@ func ValidateURL(rawURL string) error {
 
 	ips, err := net.DefaultResolver.LookupIPAddr(context.Background(), hostname)
 	if err != nil {
-		return fmt.Errorf("%w: cannot resolve hostname: %v", ErrInvalidURL, err)
+		// The resolver's message names the server's DNS resolver, which is
+		// not the caller's to know. The fixed reason still tells them to
+		// check the hostname.
+		return fmt.Errorf("%w: cannot resolve hostname", ErrInvalidURL)
 	}
 
 	if slices.ContainsFunc(ips, func(addr net.IPAddr) bool {
