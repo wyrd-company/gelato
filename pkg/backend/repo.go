@@ -208,30 +208,74 @@ func claimRepoPath(rp string) error {
 	return nil
 }
 
+// errRemoteConfigured is returned when git's configuration already has
+// settings for the remote an import's clone creates.
+var errRemoteConfigured = errors.New("git configuration already has settings for the remote the clone creates")
+
 // checkCloneConfig checks the git configuration the clone will use, and
 // returns the environment the clone runs with (see RemoteGitEnv). Some of
 // that configuration applies only inside the new repository: includes
 // conditional on its path (includeIf "gitdir:...") or on its remote's URL
 // (includeIf "hasconfig:remote.*.url:..."), and the config file of
 // init.templateDir. So the claimed directory is first set up as git clone
-// sets it up, a bare repository made from the template with the remote's
-// URL recorded, and git's configuration is read there. The import is
-// refused if that configuration could follow HTTP redirects for the remote,
-// or if a url.<base>.insteadOf or pushInsteadOf rule in it would rewrite the
-// remote or the LFS endpoint: such a URL is refused rather than followed, so
-// the URL that was checked is the URL used. The directory is then emptied
-// for the clone.
+// sets it up: a bare repository made from the template, and the remote's
+// URL recorded under the name clone.defaultRemoteName gives it there
+// ("origin" by default). git's configuration is then read in it.
+//
+// The clone reads the remote's URLs from every configuration scope, system
+// and global first, and fetches from the first, and it applies the remote's
+// other settings. So the import is refused unless the URL recorded here is
+// the only setting git has for that remote. It is also refused if the
+// configuration could follow HTTP redirects for the remote or replace its
+// pinned address, or if a url.<base>.insteadOf or pushInsteadOf rule in it
+// would rewrite the remote or the LFS endpoint: such a URL is refused rather
+// than followed, so the URL that was checked is the URL used. The directory
+// is then emptied for the clone.
 func (d *Backend) checkCloneConfig(imp importSpec, v ssrf.ValidatedGitRemote) ([]string, error) {
-	for _, args := range [][]string{
-		{"init", "--bare", "--quiet", "--", imp.path},
-		{"-C", imp.path, "config", "--", "remote.origin.url", imp.remote},
-	} {
+	setUp := func(args ...string) error {
 		cmd := exec.CommandContext(d.ctx, "git", args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			d.logger.Error("failed to set up the repository to check its git configuration", "err", err, "path", imp.path,
 				"output", strings.TrimSpace(string(out)))
-			return nil, err
+			return proto.ErrImportFailed
 		}
+		return nil
+	}
+	if err := setUp("init", "--bare", "--quiet", "--", imp.path); err != nil {
+		return nil, err
+	}
+	names, err := gitConfigEntries(d.ctx, imp.path, `^clone\.defaultremotename$`)
+	if err != nil {
+		d.logger.Error("failed to read clone.defaultRemoteName", "err", err)
+		return nil, proto.ErrImportFailed
+	}
+	remoteName := "origin"
+	if len(names) > 0 {
+		if _, name, ok := strings.Cut(names[len(names)-1], "\n"); ok && name != "" {
+			remoteName = name
+		}
+	}
+	if err := setUp("-C", imp.path, "config", "--", "remote."+remoteName+".url", imp.remote); err != nil {
+		return nil, err
+	}
+
+	remoteSettings, err := gitConfigEntries(d.ctx, imp.path, `^remote\.`)
+	if err != nil {
+		d.logger.Error("failed to read the remote's git configuration", "err", err)
+		return nil, proto.ErrImportFailed
+	}
+	prefix := "remote." + remoteName + "."
+	var urlSeen bool
+	for _, entry := range remoteSettings {
+		key, value, _ := strings.Cut(entry, "\n")
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if key == prefix+"url" && value == imp.remote && !urlSeen {
+			urlSeen = true
+			continue
+		}
+		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, errRemoteConfigured)
 	}
 
 	env, err := RemoteGitEnv(d.ctx, d.cfg, imp.path, v)
@@ -240,13 +284,13 @@ func (d *Backend) checkCloneConfig(imp importSpec, v ssrf.ValidatedGitRemote) ([
 	}
 	if err != nil {
 		d.logger.Error("failed to prepare the git environment", "err", err)
-		return nil, err
+		return nil, proto.ErrImportFailed
 	}
 
 	rules, err := urlRewriteRules(d.ctx, imp.path)
 	if err != nil {
 		d.logger.Error("failed to read git url rewrite rules", "err", err)
-		return nil, err
+		return nil, proto.ErrImportFailed
 	}
 	used := []string{imp.remote}
 	if imp.lfsEndpoint != "" {
@@ -258,11 +302,13 @@ func (d *Backend) checkCloneConfig(imp importSpec, v ssrf.ValidatedGitRemote) ([
 
 	entries, err := os.ReadDir(imp.path)
 	if err != nil {
-		return nil, err
+		d.logger.Error("failed to empty the repository directory for the clone", "err", err, "path", imp.path)
+		return nil, proto.ErrImportFailed
 	}
 	for _, e := range entries {
 		if err := os.RemoveAll(filepath.Join(imp.path, e.Name())); err != nil {
-			return nil, err
+			d.logger.Error("failed to empty the repository directory for the clone", "err", err, "path", imp.path)
+			return nil, proto.ErrImportFailed
 		}
 	}
 	return env, nil

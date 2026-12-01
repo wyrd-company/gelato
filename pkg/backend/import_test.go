@@ -632,3 +632,81 @@ func TestImportRepositoryChecksTheCloneConfiguration(t *testing.T) {
 		t.Errorf("refused imports made %d connections, want 0", n)
 	}
 }
+
+// TestImportRepositoryChecksTheCloneRemote checks that an import's clone
+// fetches only from the checked remote. git clone names its remote by
+// clone.defaultRemoteName ("origin" by default), reads that remote's URLs
+// from every configuration scope and fetches from the first. So the import
+// is refused while git's configuration has settings of its own for that
+// remote, in the global configuration or in an include the remote's URL
+// selects, and nothing connects to the URL or proxy configured there. Settings for
+// "origin" do not matter when clone.defaultRemoteName names another remote.
+func TestImportRepositoryChecksTheCloneRemote(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	source := "ssh://git@" + srv.Addr + "/source.git"
+	elsewhere := "ssh://git@" + addr + "/x.git"
+	users := importers(t, be, true)
+
+	dir := t.TempDir()
+	write := func(t *testing.T, content string) string {
+		t.Helper()
+		f, err := os.CreateTemp(dir, "config-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close() //nolint:errcheck
+		if _, err := f.WriteString(content); err != nil {
+			t.Fatal(err)
+		}
+		return f.Name()
+	}
+	// git refuses a remote URL in a file a hasconfig include brings in, so
+	// the include sets another of the remote's settings.
+	included := write(t, "[remote \"origin\"]\n\tproxy = http://"+addr+"\n")
+
+	for i, tc := range []struct {
+		name, global, remoteName string
+		refused                  bool
+	}{
+		{"origin URL in global configuration", "[remote \"origin\"]\n\turl = " + elsewhere + "\n", "origin", true},
+		{"other origin setting in global configuration", "[remote \"origin\"]\n\tproxy = http://" + addr + "\n", "origin", true},
+		{"URL for the default remote name", "[clone]\n\tdefaultRemoteName = upstream\n[remote \"upstream\"]\n\turl = " + elsewhere + "\n", "upstream", true},
+		{"setting from an include the remote selects", "[includeIf \"hasconfig:remote.*.url:" + source + "\"]\n\tpath = " + included + "\n", "origin", true},
+		{"origin URL with another default remote name", "[clone]\n\tdefaultRemoteName = upstream\n[remote \"origin\"]\n\turl = " + elsewhere + "\n", "upstream", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", write(t, tc.global))
+			for kind, user := range users {
+				name := fmt.Sprintf("clone-remote-%d-%s", i, strings.ReplaceAll(kind, " ", "-"))
+				_, err := importWithin(t, 30*time.Second, be, name, user, source, proto.RepositoryOptions{})
+				if tc.refused {
+					if !errors.Is(err, proto.ErrInvalidRemote) || !errors.Is(err, errRemoteConfigured) {
+						t.Errorf("%s import: error = %v, want %v and %v", kind, err, proto.ErrInvalidRemote, errRemoteConfigured)
+					}
+					if _, err := os.Stat(be.repoPath(name)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("%s import left the repository directory behind: %v", kind, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s import: %v", kind, err)
+				}
+				if got := strings.TrimSpace(test.RunGit(t, be.repoPath(name), "config", "--local", "remote."+tc.remoteName+".url")); got != source {
+					t.Errorf("%s import: remote %s URL = %q, want %q", kind, tc.remoteName, got, source)
+				}
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("imports made %d connections to the configured URL or proxy, want 0", n)
+	}
+}
