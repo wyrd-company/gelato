@@ -232,19 +232,12 @@ func testMirrorSyncRunsOneAtATime(t *testing.T, mirror bool) {
 
 	// A stand-in for git logs when fetch and push start and end; fetch
 	// waits until the release file exists. Other commands run git.
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
 	dir := t.TempDir()
 	logFile, release := filepath.Join(dir, "log"), filepath.Join(dir, "release")
-	script := "#!/bin/sh\ncase \"$1\" in\n" +
-		"fetch) echo 'fetch start' >> '" + logFile + "'; while [ ! -e '" + release + "' ]; do sleep 0.05; done; echo 'fetch end' >> '" + logFile + "'; exit 0 ;;\n" +
-		"push) echo 'push start' >> '" + logFile + "'; exit 0 ;;\n" +
-		"esac\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil { //nolint:gosec
-		t.Fatal(err)
-	}
+	test.WriteGitWrapper(t, dir, "case \"$1\" in\n"+
+		"fetch) echo 'fetch start' >> '"+logFile+"'; while [ ! -e '"+release+"' ]; do sleep 0.05; done; echo 'fetch end' >> '"+logFile+"'; exit 0 ;;\n"+
+		"push) echo 'push start' >> '"+logFile+"'; exit 0 ;;\n"+
+		"esac")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	logged := func() []string {
 		content, _ := os.ReadFile(logFile)

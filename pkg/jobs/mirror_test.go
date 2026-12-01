@@ -246,16 +246,11 @@ func TestMirrorSyncStopsWhenGitIsTooOld(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
 	}
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
-
 	bin := t.TempDir()
-	fake := "#!/bin/sh\nif [ \"$1\" = version ] || [ \"$1\" = --version ]; then\n  echo 'git version 2.30.2'\n  exit 0\nfi\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil { //nolint:gosec
-		t.Fatal(err)
-	}
+	test.WriteGitWrapper(t, bin, `if [ "$1" = version ] || [ "$1" = --version ]; then
+  echo 'git version 2.30.2'
+  exit 0
+fi`)
 
 	// The child gets its own time limit, and the parent stops waiting for
 	// it, or for processes that still hold its output, soon after that.

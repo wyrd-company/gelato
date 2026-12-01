@@ -3,9 +3,7 @@ package test
 import (
 	"bufio"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,16 +51,8 @@ func RecordGitWithStatus(t testing.TB, status int, subcommands ...string) func()
 func RecordGitAnswering(t testing.TB, status int, output string, subcommands ...string) func() []GitCall {
 	t.Helper()
 
-	if runtime.GOOS == "windows" {
-		t.Skip("the git stand-in is a shell script")
-	}
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
 	bin, calls := t.TempDir(), t.TempDir()
-	script := `#!/bin/sh
-sub=
+	WriteGitWrapper(t, bin, `sub=
 next=
 skip=
 for a in "$@"; do
@@ -75,19 +65,14 @@ for a in "$@"; do
   esac
 done
 if [ "$sub" = remote ] && [ "$next" = update ]; then sub=remote-update; fi
-case ' ` + strings.Join(subcommands, " ") + ` ' in
+case ' `+strings.Join(subcommands, " ")+` ' in
 *" $sub "*)
-  f=$(mktemp '` + calls + `/call-XXXXXX')
+  f=$(mktemp '`+calls+`/call-XXXXXX')
   { printf 'dir %s\n' "$(pwd -P)"; for a in "$@"; do printf 'arg %s\n' "$a"; done; env | grep '^GIT_CONFIG_'; } > "$f"
   echo "git $sub: recorded, not run" >&2
-  cat '` + filepath.Join(bin, "output") + `'
-  exit ` + strconv.Itoa(status) + ` ;;
-esac
-exec '` + realGit + `' "$@"
-`
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil { //nolint:gosec
-		t.Fatal(err)
-	}
+  cat '`+filepath.Join(bin, "output")+`'
+  exit `+strconv.Itoa(status)+` ;;
+esac`)
 	if err := os.WriteFile(filepath.Join(bin, "output"), []byte(output), 0o600); err != nil {
 		t.Fatal(err)
 	}
