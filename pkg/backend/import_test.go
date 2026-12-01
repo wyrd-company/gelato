@@ -409,15 +409,15 @@ func TestImportRepositoryAllowedHostIsTheHostReached(t *testing.T) {
 
 	for kind, user := range importers(t, be, false) {
 		t.Run(kind, func(t *testing.T) {
-			for _, remote := range []string{
+			for i, remote := range []string{
 				"ssh://git@" + srv.Addr + "/source.git",
 				"ssh://allowed.invalid?@" + srv.Addr + "/source.git",
 				"ssh://git@allowed.invalid#@" + srv.Addr + "/source.git",
 			} {
-				repo, err := importWithin(t, 30*time.Second, be, "elsewhere", user, remote, proto.RepositoryOptions{})
+				name := fmt.Sprintf("elsewhere-%s-%d", strings.ReplaceAll(kind, " ", "-"), i)
+				repo, err := importWithin(t, 30*time.Second, be, name, user, remote, proto.RepositoryOptions{})
 				if err == nil {
 					t.Errorf("import from %q succeeded (%s), want it refused", remote, repo.Name())
-					_ = be.DeleteRepository(context.Background(), "elsewhere")
 					continue
 				}
 				if !errors.Is(err, proto.ErrInvalidRemote) {
