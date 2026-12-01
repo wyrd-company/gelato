@@ -1,7 +1,9 @@
 package ssrf
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -157,6 +159,46 @@ func TestValidateGitRemoteResolvesHostnames(t *testing.T) {
 	// A resolved hostname must be pinned, or git re-resolves it.
 	if len(v.Config) == 0 {
 		t.Error("resolved hostname was not pinned")
+	}
+}
+
+// TestValidateGitRemoteChecksEveryResolvedAddress checks that a remote that
+// names a host is accepted only when every address the name resolves to is
+// public, since git may connect to any of them, and that the remote is
+// pinned to a resolved address.
+func TestValidateGitRemoteChecksEveryResolvedAddress(t *testing.T) {
+	answers := map[string][]string{
+		"public.test":     {"1.1.1.1", "2606:4700:4700::1111"},
+		"private.test":    {"10.1.2.3"},
+		"link-local.test": {"169.254.169.254"},
+		"loopback6.test":  {"::1"},
+		"mapped.test":     {"::ffff:127.0.0.1"},
+		"mixed.test":      {"1.1.1.1", "169.254.169.254"},
+		"mixed-last.test": {"1.1.1.1", "2606:4700:4700::1111", "fd00::1"},
+	}
+	orig := lookupRemoteHost
+	lookupRemoteHost = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		var out []net.IPAddr
+		for _, a := range answers[host] {
+			out = append(out, net.IPAddr{IP: net.ParseIP(a)})
+		}
+		return out, nil
+	}
+	t.Cleanup(func() { lookupRemoteHost = orig })
+
+	for host := range answers {
+		for _, remote := range []string{"https://" + host + "/x.git", "git://" + host + "/x.git"} {
+			v, err := ValidateGitRemote(remote, GitRemotePolicy{})
+			if host == "public.test" {
+				if err != nil || len(v.Config) == 0 {
+					t.Errorf("ValidateGitRemote(%q) = %+v, %v; want it accepted and pinned", remote, v, err)
+				}
+				continue
+			}
+			if !errors.Is(err, ErrPrivateIP) {
+				t.Errorf("ValidateGitRemote(%q) error = %v, want %v", remote, err, ErrPrivateIP)
+			}
+		}
 	}
 }
 
