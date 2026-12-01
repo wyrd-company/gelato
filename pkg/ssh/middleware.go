@@ -10,7 +10,6 @@ import (
 	"charm.land/wish/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -159,44 +158,7 @@ func CommandMiddleware(sh ssh.Handler) ssh.Handler {
 
 		args := s.Command()
 		cliCommandCounter.WithLabelValues(cmd.CommandName(args)).Inc()
-		rootCmd := &cobra.Command{
-			Short:        "Gelato is a self-hostable Git server for the command line.",
-			SilenceUsage: true,
-		}
-		rootCmd.CompletionOptions.DisableDefaultCmd = true
-
-		rootCmd.SetUsageTemplate(cmd.UsageTemplate)
-		rootCmd.SetUsageFunc(cmd.UsageFunc)
-		rootCmd.AddCommand(
-			cmd.GitUploadPackCommand(),
-			cmd.GitUploadArchiveCommand(),
-			cmd.GitReceivePackCommand(),
-			cmd.RepoCommand(),
-			cmd.SettingsCommand(),
-			cmd.InfoCommand(),
-		)
-		if !cfg.OpenBao.Enabled {
-			rootCmd.AddCommand(
-				cmd.UserCommand(),
-				cmd.PubkeyCommand(),
-				cmd.SetUsernameCommand(),
-				cmd.JWTCommand(),
-				cmd.TokenCommand(),
-			)
-		}
-
-		if cfg.LFS.Enabled {
-			rootCmd.AddCommand(
-				cmd.GitLFSAuthenticateCommand(),
-			)
-
-			if cfg.LFS.SSHEnabled {
-				rootCmd.AddCommand(
-					cmd.GitLFSTransfer(),
-				)
-			}
-		}
-
+		rootCmd := cmd.RootCommand(cfg)
 		rootCmd.SetArgs(args)
 		if len(args) == 0 {
 			// otherwise it'll default to os.Args, which is not what we want.

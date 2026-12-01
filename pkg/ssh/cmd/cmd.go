@@ -61,6 +61,50 @@ Use "{{.SSHCommand}}{{.CommandPath}} [command] --help" for more information abou
 `
 )
 
+// RootCommand returns the command tree the SSH server runs for a session's
+// command, holding the commands that cfg enables.
+func RootCommand(cfg *config.Config) *cobra.Command {
+	rootCmd := &cobra.Command{
+		Short:        "Gelato is a self-hostable Git server for the command line.",
+		SilenceUsage: true,
+	}
+	rootCmd.CompletionOptions.DisableDefaultCmd = true
+
+	rootCmd.SetUsageTemplate(UsageTemplate)
+	rootCmd.SetUsageFunc(UsageFunc)
+	rootCmd.AddCommand(
+		GitUploadPackCommand(),
+		GitUploadArchiveCommand(),
+		GitReceivePackCommand(),
+		RepoCommand(),
+		SettingsCommand(),
+		InfoCommand(),
+	)
+	if !cfg.OpenBao.Enabled {
+		rootCmd.AddCommand(
+			UserCommand(),
+			PubkeyCommand(),
+			SetUsernameCommand(),
+			JWTCommand(),
+			TokenCommand(),
+		)
+	}
+
+	if cfg.LFS.Enabled {
+		rootCmd.AddCommand(
+			GitLFSAuthenticateCommand(),
+		)
+
+		if cfg.LFS.SSHEnabled {
+			rootCmd.AddCommand(
+				GitLFSTransfer(),
+			)
+		}
+	}
+
+	return rootCmd
+}
+
 // UsageFunc is a function that can be used as a cobra.Command's
 // UsageFunc to render the help output.
 func UsageFunc(c *cobra.Command) error {
