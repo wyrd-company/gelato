@@ -87,7 +87,7 @@ func collabAddCommand() *cobra.Command {
 		Short:             "Add a collaborator to a repo",
 		Long:              "Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write. You can give up to your own access level on the repository; server admins can give any level.",
 		Args:              cobra.RangeArgs(2, 3),
-		PersistentPreRunE: checkIfReadableAndCollab,
+		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -103,7 +103,7 @@ func collabAddCommand() *cobra.Command {
 
 			// A missing repository is reported before the level checks, so
 			// it gets the same answer whatever level is asked for.
-			if _, err := be.Repository(ctx, repo); err != nil {
+			if _, _, err := repoFromContext(ctx); err != nil {
 				return err
 			}
 
@@ -128,14 +128,14 @@ func collabRemoveCommand() *cobra.Command {
 		Args:              cobra.ExactArgs(2),
 		Short:             "Remove a collaborator from a repo",
 		Long:              "Remove a collaborator from a repo. You can remove collaborators up to your own access level on the repository; server admins can remove any collaborator.",
-		PersistentPreRunE: checkIfReadableAndCollab,
+		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
 			repo := utils.SanitizeRepo(args[0])
 			username := args[1]
 
-			if _, err := be.Repository(ctx, repo); err != nil {
+			if _, _, err := repoFromContext(ctx); err != nil {
 				return err
 			}
 
@@ -155,12 +155,16 @@ func collabListCommand() *cobra.Command {
 		Use:               "list REPOSITORY",
 		Short:             "List collaborators for a repo",
 		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfReadableAndCollab,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
-			repo := args[0]
-			collabs, err := be.Collaborators(ctx, repo)
+			rr, _, err := repoFromContext(ctx)
+			if err != nil {
+				return err
+			}
+
+			collabs, err := be.Collaborators(ctx, rr.Name())
 			if err != nil {
 				return err
 			}

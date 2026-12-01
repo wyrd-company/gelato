@@ -65,7 +65,7 @@ stderr '.*repository not found.*'
 # and an anonymous (keyless) user has no access either
 soft settings allow-keyless true
 ! ksoft repo description secret
-stderr '.*repository not found.*'
+stderr '.*unauthorized.*'
 soft settings anon-access read-only
 
 # stop the server

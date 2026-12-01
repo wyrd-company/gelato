@@ -48,6 +48,31 @@ cmp stderr invalidrepoerr.txt
 ! nsoft git-lfs-authenticate ghost download
 cmp stderr invalidrepoerr.txt
 
+# and from the repository commands
+! nsoft repo info secret
+stderr 'repository not found'
+cp stderr want.txt
+! nsoft repo info broken
+cmp stderr want.txt
+! nsoft repo info ghost
+cmp stderr want.txt
+! nsoft repo description secret new
+cmp stderr want.txt
+! nsoft repo description ghost new
+cmp stderr want.txt
+! nsoft repo delete secret
+cmp stderr want.txt
+! nsoft repo delete ghost
+cmp stderr want.txt
+! wsoft repo collab list secret
+cmp stderr want.txt
+! wsoft repo collab list ghost
+cmp stderr want.txt
+! wsoft repo rename secret writer-repo
+cmp stderr want.txt
+! wsoft repo rename ghost writer-repo
+cmp stderr want.txt
+
 # certificates with principals for other repositories
 ! rsoft git-upload-pack secret
 cmp stderr invalidrepoerr.txt
