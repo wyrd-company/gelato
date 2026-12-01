@@ -46,9 +46,12 @@ type CopyMsg struct {
 // SwitchTabMsg is a message to switch tabs.
 type SwitchTabMsg common.TabComponent
 
-// tabReadMsg reports that the check made before showing a tab passed.
+// tabReadMsg is the result of the check made before showing a tab: err is
+// nil when the tab may be shown.
 type tabReadMsg struct {
 	request, tab int
+	repo         proto.Repository
+	err          error
 }
 
 // Repo is a view for a git repository.
@@ -152,6 +155,8 @@ func (r *Repo) Init() tea.Cmd {
 	r.state = loadingState
 	r.activeTab = 0
 	r.pendingTab = -1
+	// The results of checks started before no longer apply.
+	r.tabRequest++
 	return tea.Batch(
 		r.tabs.Init(),
 		r.statusbar.Init(),
@@ -180,7 +185,14 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 	case tabs.ActiveTabMsg:
 		cmds = append(cmds, r.requestTab(int(msg)))
 	case tabReadMsg:
-		if msg.request == r.tabRequest && msg.tab == r.pendingTab {
+		// Only the latest check for this repository view counts.
+		if msg.request == r.tabRequest && msg.tab == r.pendingTab && msg.repo == r.selectedRepo {
+			if msg.err != nil {
+				// The tab stays hidden until the error is shown.
+				err := msg.err
+				cmds = append(cmds, func() tea.Msg { return common.ErrorMsg(err) })
+				break
+			}
 			r.pendingTab = -1
 			r.activeTab = msg.tab
 			t, _ := r.tabs.Update(tabs.SelectTabMsg(msg.tab))
@@ -458,12 +470,11 @@ func (r *Repo) requestTab(i int) tea.Cmd {
 	r.pendingTab = i
 	repo := r.selectedRepo
 	return tea.Batch(r.spinner.Tick, func() tea.Msg {
+		var err error
 		if repo != nil {
-			if _, err := repo.Open(); err != nil {
-				return common.ErrorMsg(err)
-			}
+			_, err = repo.Open()
 		}
-		return tabReadMsg{request: request, tab: i}
+		return tabReadMsg{request: request, tab: i, repo: repo, err: err}
 	})
 }
 

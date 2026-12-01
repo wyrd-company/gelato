@@ -194,10 +194,9 @@ func TestUIChecksAccessWhileSessionIsOpen(t *testing.T) {
 				t.Fatalf("reading the open repository: %v", err)
 			}
 			_, cmd := ui.Update(tabs.ActiveTabMsg(1))
-			for _, msg := range runCmd(cmd) {
-				if isMissingRepo(msg) {
-					t.Fatal("switching tab with access: repository reported missing")
-				}
+			pump(ui, cmd)
+			if ui.error != nil {
+				t.Fatalf("switching tab with access: %v", ui.error)
 			}
 
 			tt.revoke(t, u)
@@ -209,12 +208,9 @@ func TestUIChecksAccessWhileSessionIsOpen(t *testing.T) {
 
 			// Switching tab checks again.
 			_, cmd = ui.Update(tabs.ActiveTabMsg(2))
-			missing := false
-			for _, msg := range runCmd(cmd) {
-				missing = missing || isMissingRepo(msg)
-			}
-			if !missing {
-				t.Error("switching tab after access was removed: repository not reported missing")
+			pump(ui, cmd)
+			if !errors.Is(ui.error, common.ErrMissingRepo) {
+				t.Errorf("switching tab after access was removed: %v, want the repository reported missing", ui.error)
 			}
 
 			// Opening it again, from the list or by name, answers as for

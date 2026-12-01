@@ -278,3 +278,51 @@ func TestUITabKeysMoveFromTheTabWaitingForItsCheck(t *testing.T) {
 		t.Errorf("after two Shift+Tab presses, the UI shows:\n%s\nwant the Readme tab", view)
 	}
 }
+
+// A tab's check applies only to the repository view it was made for: when
+// it finishes after another repository was opened, it neither interrupts
+// that repository with its failure nor changes its tab.
+func TestUITabCheckForAnEarlierRepositoryIsIgnored(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// revoke, when set, removes the caller's access to secret, so
+		// that the earlier check fails.
+		revoke bool
+	}{
+		{"failing check", true},
+		{"passing check", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			u, ui := openForReader(t)
+
+			_, earlier := ui.Update(tabs.SelectTabMsg(2))
+			if tt.revoke {
+				if err := u.be.RemoveCollaborator(u.ownerCtx, "secret", "reader"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			late := runCmd(earlier)
+
+			// The caller goes back to the list and opens open.
+			ui.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+			pump(ui, ui.setRepoCmd("open"))
+			if view := render(ui); ui.activePage != repoPage || !strings.Contains(view, "the open repository") || !strings.Contains(view, readmeMarker) {
+				t.Fatalf("open is not shown:\n%s", view)
+			}
+
+			var cmds []tea.Cmd
+			for _, msg := range late {
+				_, cmd := ui.Update(msg)
+				cmds = append(cmds, cmd)
+			}
+			pump(ui, tea.Batch(cmds...))
+			view := render(ui)
+			if ui.error != nil || ui.activePage != repoPage {
+				t.Errorf("the earlier check interrupted open: error %v, page %d", ui.error, ui.activePage)
+			}
+			if !strings.Contains(view, "the open repository") || !strings.Contains(view, readmeMarker) || strings.Contains(view, commitMarker) {
+				t.Errorf("after the earlier check finished, the UI shows:\n%s\nwant open's Readme tab", view)
+			}
+		})
+	}
+}
