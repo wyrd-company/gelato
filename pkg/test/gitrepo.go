@@ -1,6 +1,7 @@
 package test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,14 @@ func RunGit(t testing.TB, dir string, args ...string) string {
 // does not exist, and returns the new commit's hash.
 func CommitToBareRepository(t testing.TB, path, file, content string) string {
 	t.Helper()
+	return CommitFilesToBareRepository(t, path, map[string]string{file: content})
+}
+
+// CommitFilesToBareRepository adds one commit that writes each file's
+// content on the main branch of the bare repository at path, creating the
+// repository if it does not exist, and returns the new commit's hash.
+func CommitFilesToBareRepository(t testing.TB, path string, files map[string]string) string {
+	t.Helper()
 
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -57,11 +66,13 @@ func CommitToBareRepository(t testing.TB, path, file, content string) string {
 		RunGit(t, work, "fetch", path, "refs/heads/main")
 		RunGit(t, work, "reset", "--hard", "FETCH_HEAD")
 	}
-	if err := os.WriteFile(filepath.Join(work, file), []byte(content), 0o644); err != nil { //nolint:gosec
-		t.Fatal(err)
+	for file, content := range files {
+		if err := os.WriteFile(filepath.Join(work, file), []byte(content), 0o644); err != nil { //nolint:gosec
+			t.Fatal(err)
+		}
+		RunGit(t, work, "add", file)
 	}
-	RunGit(t, work, "add", file)
-	RunGit(t, work, "commit", "-m", "write "+file)
+	RunGit(t, work, "commit", "-m", fmt.Sprintf("write %d files", len(files)))
 	RunGit(t, work, "push", path, "HEAD:refs/heads/main")
 	return strings.TrimSpace(RunGit(t, work, "rev-parse", "HEAD"))
 }

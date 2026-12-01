@@ -1,0 +1,192 @@
+package backend
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
+)
+
+// lfsObject is the content of one LFS object and its pointer.
+type lfsObject struct {
+	content string
+	pointer lfs.Pointer
+}
+
+func newLFSObject(content string) lfsObject {
+	sum := sha256.Sum256([]byte(content))
+	return lfsObject{content: content, pointer: lfs.Pointer{Oid: hex.EncodeToString(sum[:]), Size: int64(len(content))}}
+}
+
+// repositoryWithLFSPointers creates a repository whose main branch holds a
+// pointer file for each object.
+func repositoryWithLFSPointers(t *testing.T, be *Backend, name string, objects []lfsObject) proto.Repository {
+	t.Helper()
+
+	admin, err := be.CreateUser(context.Background(), name+"-owner", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := be.CreateRepository(context.Background(), name, admin, proto.RepositoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]string, len(objects))
+	for i, o := range objects {
+		files[fmt.Sprintf("object-%02d.bin", i)] = o.pointer.String()
+	}
+	test.CommitFilesToBareRepository(t, be.repoPath(name), files)
+	return repo
+}
+
+// fakeLFSClient answers download requests with the objects answer returns
+// for each requested pointer.
+type fakeLFSClient struct {
+	requested []lfs.Pointer
+	answer    func(requested lfs.Pointer) (lfs.Pointer, string)
+}
+
+func (c *fakeLFSClient) Download(_ context.Context, objects []lfs.Pointer, callback lfs.DownloadCallback) error {
+	c.requested = append(c.requested, objects...)
+	for _, p := range objects {
+		got, content := c.answer(p)
+		if err := callback(got, io.NopCloser(strings.NewReader(content)), nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *fakeLFSClient) Upload(context.Context, []lfs.Pointer, lfs.UploadCallback) error {
+	return errors.New("not supported")
+}
+
+// storedLFSFiles lists the files under the repository's LFS folder, relative
+// to it.
+func storedLFSFiles(t *testing.T, cfg *config.Config, repo proto.Repository) []string {
+	t.Helper()
+
+	root := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+	var files []string
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(root, path)
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return files
+}
+
+// lfsBatch is the number of objects StoreRepoMissingLFSObjects requests at
+// once; a full batch is what makes it ask.
+const lfsBatch = 20
+
+func lfsObjects(prefix string, n int) []lfsObject {
+	objects := make([]lfsObject, n)
+	for i := range objects {
+		objects[i] = newLFSObject(fmt.Sprintf("%s object %d\n", prefix, i))
+	}
+	return objects
+}
+
+// TestStoreRepoMissingLFSObjectsStoresRequestedObjects checks that objects
+// the LFS server returns as asked are stored under their IDs.
+func TestStoreRepoMissingLFSObjectsStoresRequestedObjects(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("good", lfsBatch)
+	repo := repositoryWithLFSPointers(t, be, "lfs-good", objects)
+	byOid := make(map[string]lfsObject, len(objects))
+	for _, o := range objects {
+		byOid[o.pointer.Oid] = o
+	}
+
+	client := &fakeLFSClient{answer: func(p lfs.Pointer) (lfs.Pointer, string) { return p, byOid[p.Oid].content }}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+		t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+	}
+	if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
+		t.Errorf("stored %d objects, want %d", got, len(objects))
+	}
+	for _, o := range objects {
+		if _, err := be.store.GetLFSObjectByOid(be.ctx, be.db, repo.ID(), o.pointer.Oid); err != nil {
+			t.Errorf("object %s not recorded: %v", o.pointer.Oid, err)
+		}
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsRefusesOtherObjects checks that an object
+// the LFS server returns is stored only when it is one that was asked for,
+// under its ID, with content that matches the ID. Anything else fails the
+// fetch and is not stored or recorded.
+func TestStoreRepoMissingLFSObjectsRefusesOtherObjects(t *testing.T) {
+	other := newLFSObject("an object nobody asked for\n")
+
+	for _, tc := range []struct {
+		name   string
+		answer func(objects map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string)
+	}{
+		{"ID that is not an object ID", func(map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+			return func(p lfs.Pointer) (lfs.Pointer, string) {
+				return lfs.Pointer{Oid: "not-an-object-id", Size: 4}, "data"
+			}
+		}},
+		{"path as an ID", func(map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+			return func(p lfs.Pointer) (lfs.Pointer, string) {
+				return lfs.Pointer{Oid: "../../../../repos/x", Size: 4}, "data"
+			}
+		}},
+		{"object that was not asked for", func(map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+			return func(lfs.Pointer) (lfs.Pointer, string) { return other.pointer, other.content }
+		}},
+		{"content that does not match the ID", func(map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+			return func(p lfs.Pointer) (lfs.Pointer, string) { return p, strings.Repeat("x", int(p.Size)) }
+		}},
+		{"size that does not match", func(objects map[string]lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+			return func(p lfs.Pointer) (lfs.Pointer, string) { return p, objects[p.Oid].content + "more" }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, cfg := newImportBackend(t)
+			objects := lfsObjects("asked", lfsBatch)
+			repo := repositoryWithLFSPointers(t, be, "lfs-other", objects)
+			byOid := make(map[string]lfsObject, len(objects))
+			for _, o := range objects {
+				byOid[o.pointer.Oid] = o
+			}
+
+			client := &fakeLFSClient{answer: tc.answer(byOid)}
+			if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err == nil {
+				t.Error("StoreRepoMissingLFSObjects() succeeded, want an error")
+			}
+			if len(client.requested) == 0 {
+				t.Fatal("no objects were requested")
+			}
+			if files := storedLFSFiles(t, cfg, repo); len(files) != 0 {
+				t.Errorf("stored %q, want nothing", files)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.DataPath, "repos", "x")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("file outside the LFS folder: %v", err)
+			}
+			objs, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(objs) != 0 {
+				t.Errorf("recorded %d objects, want none", len(objs))
+			}
+		})
+	}
+}
