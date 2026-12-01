@@ -4,13 +4,13 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 
 ## Why this exists
 
-- Give Refinery a self-hosted Git service its workers can push to and its dispatcher can provision repositories and branches on.
+- Host Git repositories on infrastructure you control and let other services administer them and react to repository changes.
 
 ## Outcomes
 
-- Refinery workers clone, fetch, and push with Git over SSH using the OpenBao identity Refinery already issues.
-- Refinery can manage repository structure over NATS using typed admin commands authenticated with an OpenBao SSH certificate and a request signature.
-- Integrations can subscribe to repository operations by repository path or by event type.
+- Clone, fetch, and push over SSH. With OpenBao authentication enabled, use an OpenBao-signed SSH certificate whose principals determine repository access.
+- Send signed repository administration requests over NATS and subscribe to repository events by repository path or event type.
+- Refresh mirrors from their source remotes on a schedule and optionally push local ref changes back to a configured remote.
 
 ## Glossary
 
