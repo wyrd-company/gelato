@@ -175,15 +175,36 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 // RemoveStaging removes the staging files of every repository's LFS storage
 // under dataPath, with their directories, and returns how many files it
 // removed. A server calls it at startup, before it serves any upload, so
-// the files it removes are left by a process that stopped mid-upload.
+// the files it removes are left by a process that stopped mid-upload. It
+// reads dataPath as a name, not a pattern, and does not follow a
+// repository directory or staging directory that is a symbolic link.
 func RemoveStaging(dataPath string) (int, error) {
-	dirs, err := filepath.Glob(filepath.Join(dataPath, "lfs", "*", "incomplete"))
+	root := filepath.Join(dataPath, "lfs")
+	repos, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
 	removed := 0
 	var errs []error
-	for _, dir := range dirs {
+	for _, repo := range repos {
+		if !repo.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, repo.Name(), "incomplete")
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			errs = append(errs, err)

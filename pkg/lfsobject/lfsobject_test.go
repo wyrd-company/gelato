@@ -46,3 +46,51 @@ func TestRemoveStaging(t *testing.T) {
 		t.Errorf("RemoveStaging() with no LFS storage = %d, %v; want 0, nil", removed, err)
 	}
 }
+
+// TestRemoveStagingTakesThePathLiterally checks that RemoveStaging reads
+// the data path as a name, not a pattern, and stays inside it: with
+// brackets and an asterisk in the path, the staging files go; a repository
+// directory or a staging directory that is a symbolic link to somewhere
+// else is left alone, with what it points to.
+func TestRemoveStagingTakesThePathLiterally(t *testing.T) {
+	dataPath := filepath.Join(t.TempDir(), "data [a] *")
+	outside := t.TempDir()
+	write := func(p string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write(filepath.Join(dataPath, "lfs", "1", "incomplete", "a"))
+	keptRepo := write(filepath.Join(outside, "repo", "incomplete", "b"))
+	keptStaging := write(filepath.Join(outside, "staging", "c"))
+	if err := os.Symlink(filepath.Join(outside, "repo"), filepath.Join(dataPath, "lfs", "2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataPath, "lfs", "3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "staging"), filepath.Join(dataPath, "lfs", "3", "incomplete")); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := RemoveStaging(dataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Errorf("removed %d files, want 1", removed)
+	}
+	if _, err := os.Stat(filepath.Join(dataPath, "lfs", "1", "incomplete")); !os.IsNotExist(err) {
+		t.Errorf("staging directory: %v, want it gone", err)
+	}
+	for _, p := range []string{keptRepo, keptStaging} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s outside the data path: %v, want it kept", p, err)
+		}
+	}
+}
