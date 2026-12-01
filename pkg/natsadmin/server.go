@@ -19,7 +19,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/events"
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/task"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -241,9 +240,6 @@ func (s *Server) repoCreate(ctx context.Context, data []byte) (interface{}, erro
 	if req.Remote != "" {
 		ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: req.Remote, Mirror: req.Mirror})
 		repo, err = s.be.ImportRepository(ctx, req.Repository, proto.UserFromContext(ctx), req.Remote, opts)
-		if errors.Is(err, task.ErrAlreadyStarted) {
-			err = errors.New("import already in progress")
-		}
 	} else {
 		repo, err = s.be.CreateRepository(ctx, req.Repository, proto.UserFromContext(ctx), opts)
 	}

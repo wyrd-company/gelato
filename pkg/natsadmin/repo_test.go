@@ -281,6 +281,42 @@ func TestRepoImportWithAdminCertificate(t *testing.T) {
 	}
 }
 
+// TestRepoImportFailureReturnsError checks that an import over NATS whose
+// clone fails returns an error response, so the admin subscriber goes on to
+// the next request.
+func TestRepoImportFailureReturnsError(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	h := newAdminHarness(t)
+	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
+
+	// Nothing listens on port 1 of the loopback address, so the clone fails
+	// at once.
+	resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
+		"repository": "broken",
+		"remote":     "ssh://127.0.0.1:1/x.git",
+	})
+	if resp.OK {
+		t.Fatal("repo.create with an unreachable remote succeeded, want an error")
+	}
+	if want := "import failed"; resp.Error != want {
+		t.Errorf("error = %q, want %q", resp.Error, want)
+	}
+	if _, err := h.be.Repository(h.ctx, "broken"); err == nil {
+		t.Error("failed import left a repository behind")
+	}
+
+	// The subscriber still serves the next request.
+	resp = h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
+		"repository": "after",
+	})
+	if !resp.OK {
+		t.Fatalf("repo.create after a failed import returned error %q, want success", resp.Error)
+	}
+}
+
 // serveSourceRepository serves a one-commit repository over Git's smart HTTP
 // protocol and returns its URL.
 func serveSourceRepository(t *testing.T) string {

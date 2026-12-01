@@ -1,12 +1,9 @@
 package cmd
 
 import (
-	"errors"
-
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/task"
 )
 
 // importCommand is the command for creating a new repository.
@@ -39,10 +36,6 @@ func importCommand() *cobra.Command {
 				LFS:         lfs,
 				LFSEndpoint: lfsEndpoint,
 			}); err != nil {
-				if errors.Is(err, task.ErrAlreadyStarted) {
-					return errors.New("import already in progress")
-				}
-
 				return err
 			}
 

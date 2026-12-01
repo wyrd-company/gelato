@@ -5,6 +5,9 @@
 
 [windows] skip 'uses OpenSSH certificates through ssh -i'
 
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
 # start soft serve with OpenBao certificate authentication
 env GELATO_OPENBAO_ENABLED=true
 env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
@@ -17,6 +20,13 @@ ensureserverrunning HTTP_PORT
 # a certificate without an access principal cannot import
 ! nsoft repo import repo1 https://github.com/charmbracelet/wizard-tutorial.git
 stderr 'unauthorized'
+
+# a failed import returns an error and leaves nothing behind; nothing
+# listens on port 1 of the loopback address
+! csoft repo import broken ssh://git@127.0.0.1:1/x.git
+stderr 'import failed'
+! csoft repo info broken
+stderr 'repository not found'
 
 # an admin certificate imports a repository
 csoft repo import --private repo1 https://github.com/charmbracelet/wizard-tutorial.git

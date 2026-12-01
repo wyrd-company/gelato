@@ -1,0 +1,29 @@
+# vi: set ft=conf
+
+# A failed import returns an error to the caller and leaves nothing behind.
+# The cause stays in the server log.
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=30
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# nothing listens on port 1 of the loopback address, so the clone fails
+! soft repo import broken ssh://git@127.0.0.1:1/x.git
+stderr 'import failed'
+! stderr 'Connection refused'
+! stderr 'port 1'
+
+# no repository is left behind, and the name can be used again
+! soft repo info broken
+stderr 'repository not found'
+soft repo create broken
+soft repo list
+stdout 'broken'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,7 +24,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/storage"
-	"github.com/wyrd-company/gelato/pkg/task"
 	"github.com/wyrd-company/gelato/pkg/utils"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
@@ -123,9 +124,11 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 }
 
 // ImportRepository imports a repository from remote.
-// XXX: This a expensive operation and should be run in a goroutine.
 //
 // Like CreateRepository, it refuses a request with no user, before cloning.
+// It returns once the import has finished or failed. A failed import returns
+// proto.ErrImportFailed and leaves nothing behind; the reason is in the
+// server log.
 func (d *Backend) ImportRepository(_ context.Context, name string, user proto.User, remote string, opts proto.RepositoryOptions) (proto.Repository, error) {
 	if user == nil {
 		return nil, proto.ErrUnauthorized
@@ -141,116 +144,177 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, err
 	}
 
-	rp := filepath.Join(d.repoPath(name))
-
-	tid := "import:" + name
-	if d.manager.Exists(tid) {
-		return nil, task.ErrAlreadyStarted
+	env, err := RemoteGitEnv(d.cfg)
+	if err != nil {
+		d.logger.Error("failed to prepare the ssh client", "err", err)
+		return nil, err
 	}
 
-	if _, err := os.Stat(rp); err == nil || os.IsExist(err) {
-		return nil, proto.ErrRepoExist
+	imp := importSpec{
+		name:      name,
+		path:      d.repoPath(name),
+		remote:    remote,
+		logRemote: redactRemote(remote),
+		env:       env,
+		opts:      opts,
 	}
 
-	done := make(chan error, 1)
-	repoc := make(chan proto.Repository, 1)
-	d.logger.Info("importing repository", "name", name, "remote", remote, "path", rp)
-	d.manager.Add(tid, func(ctx context.Context) (err error) {
-		ctx = proto.WithUserContext(ctx, user)
-
-		copts := git.CloneOptions{
-			Bare:   true,
-			Mirror: opts.Mirror,
-			Quiet:  true,
-			CommandOptions: git.CommandOptions{
-				Timeout: -1,
-				Context: ctx,
-			},
+	// LFS objects are fetched only when the import asks for them (--lfs or
+	// --lfs-endpoint), and then a failure to fetch them fails the import.
+	// The endpoint is read before anything is created, so a remote with no
+	// usable LFS endpoint (scp syntax, IPv6 literals) imports without LFS
+	// objects instead of being cloned and then removed.
+	switch {
+	case opts.LFSEndpoint != "":
+		if err := validateImportRemote(opts.LFSEndpoint); err != nil {
+			return nil, err
 		}
-		env, err := RemoteGitEnv(d.cfg)
+		imp.lfs, err = lfs.NewEndpoint(opts.LFSEndpoint)
 		if err != nil {
-			d.logger.Error("failed to prepare the ssh client", "err", err)
-			return err
+			return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
 		}
-		copts.Envs = env
+		imp.lfsEndpoint = opts.LFSEndpoint
+	case opts.LFS:
+		if ep, err := lfs.NewEndpoint(remote); err == nil {
+			imp.lfsEndpoint, imp.lfs = remote, ep
+		}
+	}
 
-		if err := git.Clone(remote, rp, copts); err != nil {
-			d.logger.Error("failed to clone repository", "err", err, "mirror", opts.Mirror, "remote", remote, "path", rp)
-			// Cleanup the mess!
-			if rerr := os.RemoveAll(rp); rerr != nil {
-				err = errors.Join(err, rerr)
+	// Claiming the directory is what stops two imports of one name from
+	// cloning into the same place: the second fails here.
+	if err := claimRepoPath(imp.path); err != nil {
+		return nil, err
+	}
+
+	d.logger.Info("importing repository", "name", name, "remote", imp.logRemote, "path", imp.path)
+
+	// The import runs on the backend's context rather than the caller's, so
+	// a dropped session does not leave a half-cloned repository behind.
+	ctx := proto.WithUserContext(d.ctx, user)
+	ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: remote, Mirror: opts.Mirror})
+	r, err := d.importRepository(ctx, user, imp)
+	if err != nil {
+		// The cause is logged where it happened. The caller gets a fixed
+		// message: the git error would say whether a host and port answered
+		// and what answered.
+		return nil, proto.ErrImportFailed
+	}
+
+	return r, nil
+}
+
+// claimRepoPath creates the directory for a new repository, failing with
+// proto.ErrRepoExist if anything already occupies it.
+func claimRepoPath(rp string) error {
+	if err := os.MkdirAll(filepath.Dir(rp), os.ModePerm); err != nil {
+		return err
+	}
+	if err := os.Mkdir(rp, os.ModePerm); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return proto.ErrRepoExist
+		}
+		return err
+	}
+	return nil
+}
+
+// redactRemote removes any password from a remote URL so it can be logged.
+// scp-style remotes have no password to remove and pass through unchanged.
+func redactRemote(remote string) string {
+	u, err := url.Parse(remote)
+	if err != nil || u.User == nil {
+		return remote
+	}
+	return u.Redacted()
+}
+
+// importSpec is a checked import, ready to run.
+type importSpec struct {
+	name, path        string
+	remote, logRemote string
+	// env is the environment the clone runs with; see RemoteGitEnv.
+	env []string
+	// lfsEndpoint and lfs are set only when LFS objects are to be fetched.
+	lfsEndpoint string
+	lfs         lfs.Endpoint
+	opts        proto.RepositoryOptions
+}
+
+// importRepository clones the remote into the claimed directory, records the
+// repository, and fetches LFS objects if asked to. On failure it removes
+// what it created.
+func (d *Backend) importRepository(ctx context.Context, user proto.User, imp importSpec) (_ proto.Repository, err error) {
+	copts := git.CloneOptions{
+		Bare:   true,
+		Mirror: imp.opts.Mirror,
+		Quiet:  true,
+		CommandOptions: git.CommandOptions{
+			Timeout: -1,
+			Context: ctx,
+			Envs:    imp.env,
+		},
+	}
+
+	if err := git.Clone(imp.remote, imp.path, copts); err != nil {
+		d.logger.Error("failed to clone repository", "err", err, "mirror", imp.opts.Mirror, "remote", imp.logRemote, "path", imp.path)
+		if rerr := os.RemoveAll(imp.path); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		return nil, err
+	}
+
+	r, err := d.CreateRepository(ctx, imp.name, user, imp.opts)
+	if err != nil {
+		d.logger.Error("failed to create repository", "err", err, "name", imp.name)
+		if rerr := os.RemoveAll(imp.path); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		return nil, err
+	}
+
+	defer func() {
+		if err != nil {
+			if rerr := d.DeleteRepository(ctx, imp.name); rerr != nil {
+				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
-
-			return err
 		}
-
-		ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: remote, Mirror: opts.Mirror})
-		r, err := d.CreateRepository(ctx, name, user, opts)
-		if err != nil {
-			d.logger.Error("failed to create repository", "err", err, "name", name)
-			return err
-		}
-
-		defer func() {
-			if err != nil {
-				if rerr := d.DeleteRepository(ctx, name); rerr != nil {
-					d.logger.Error("failed to delete repository", "err", rerr, "name", name)
-				}
-			}
-		}()
-
-		rr, err := r.Open()
-		if err != nil {
-			d.logger.Error("failed to open repository", "err", err, "path", rp)
-			return err
-		}
-
-		repoc <- r
-
-		rcfg, err := rr.Config()
-		if err != nil {
-			d.logger.Error("failed to get repository config", "err", err, "path", rp)
-			return err
-		}
-
-		endpoint := remote
-		if opts.LFSEndpoint != "" {
-			endpoint = opts.LFSEndpoint
-		}
-
-		rcfg.Section("lfs").SetOption("url", endpoint)
-
-		if err := rr.SetConfig(rcfg); err != nil {
-			d.logger.Error("failed to set repository config", "err", err, "path", rp)
-			return err
-		}
-
-		ep, err := lfs.NewEndpoint(endpoint)
-		if err != nil {
-			d.logger.Error("failed to create lfs endpoint", "err", err, "path", rp)
-			return err
-		}
-
-		client := lfs.NewClient(ep)
-		if client == nil {
-			d.logger.Warn("failed to create lfs client: unsupported endpoint", "endpoint", endpoint)
-			return nil
-		}
-
-		if err := StoreRepoMissingLFSObjects(ctx, r, d.db, d.store, client); err != nil {
-			d.logger.Error("failed to store missing lfs objects", "err", err, "path", rp)
-			return err
-		}
-
-		return nil
-	})
-
-	go func() {
-		d.logger.Info("running import", "name", name)
-		d.manager.Run(tid, done)
 	}()
 
-	return <-repoc, <-done
+	if imp.lfs == nil {
+		return r, nil
+	}
+
+	rr, err := r.Open()
+	if err != nil {
+		d.logger.Error("failed to open repository", "err", err, "path", imp.path)
+		return nil, err
+	}
+
+	rcfg, err := rr.Config()
+	if err != nil {
+		d.logger.Error("failed to get repository config", "err", err, "path", imp.path)
+		return nil, err
+	}
+
+	rcfg.Section("lfs").SetOption("url", imp.lfsEndpoint)
+
+	if err := rr.SetConfig(rcfg); err != nil {
+		d.logger.Error("failed to set repository config", "err", err, "path", imp.path)
+		return nil, err
+	}
+
+	client := lfs.NewClient(imp.lfs)
+	if client == nil {
+		d.logger.Warn("failed to create lfs client: unsupported endpoint", "endpoint", imp.lfsEndpoint)
+		return r, nil
+	}
+
+	if err := StoreRepoMissingLFSObjects(ctx, r, d.db, d.store, client); err != nil {
+		d.logger.Error("failed to store missing lfs objects", "err", err, "path", imp.path)
+		return nil, err
+	}
+
+	return r, nil
 }
 
 // DeleteRepository deletes a repository.

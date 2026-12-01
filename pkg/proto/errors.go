@@ -9,6 +9,10 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 	// ErrInvalidRemote is returned when a repository import remote is invalid.
 	ErrInvalidRemote = errors.New("remote must be a network URL")
+	// ErrImportFailed is returned when a repository import fails after its
+	// remote was accepted. It carries no detail: the cause is in the server
+	// log.
+	ErrImportFailed = errors.New("import failed")
 	// ErrFileNotFound is returned when the file is not found.
 	ErrFileNotFound = errors.New("file not found")
 	// ErrRepoNotFound is returned when a repository is not found.

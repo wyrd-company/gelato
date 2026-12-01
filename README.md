@@ -153,7 +153,7 @@ Create repository:
 }
 ```
 
-When `remote` is present, create is functionally an import. `mirror` imports as a mirror.
+When `remote` is present, create is functionally an import. `mirror` imports as a mirror. Git LFS objects are fetched only when the request sets `lfs` or `lfsEndpoint`. An import that fails responds with the error `import failed`; the cause is in the server log.
 
 Rename repository:
 
