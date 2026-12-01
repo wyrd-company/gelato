@@ -138,7 +138,7 @@ func TestGitRequestForNameUnderRepositoryMatchesMissing(t *testing.T) {
 func TestGitRequestForImpossibleNameIsNotFound(t *testing.T) {
 	ctx, _, _ := newLFSTestContext(t)
 	router := lfsTestRouter(ctx)
-	for _, name := range []string{"bad%00name", "bad%FFname"} {
+	for _, name := range []string{"bad%00name", "bad%C3name"} {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+name+"/info/refs?service=git-upload-pack", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)

@@ -189,7 +189,7 @@ func TestRepositoryWithoutDirectoryGrantsNoAccess(t *testing.T) {
 	}
 	s.checkNoAccess(t, "secret")
 
-	for _, name := range []string{"missing", "bad\x00name", "bad\xffname"} {
+	for _, name := range []string{"missing", "bad\x00name", "bad\xc3name"} {
 		if _, err := s.be.Repository(s.ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
 			t.Errorf("Repository(%q) = %v, want %v", name, err, proto.ErrRepoNotFound)
 		}
