@@ -204,11 +204,16 @@ func withAccess(next http.Handler) http.HandlerFunc {
 		logger := log.FromContext(ctx)
 		be := backend.FromContext(ctx)
 
-		// Store repository in context
-		// We're not checking for errors here because we want to allow
-		// repo creation on the fly.
+		// Store repository in context. A repository that does not exist is
+		// not an error here, so that a push can create it; one that cannot
+		// be read refuses the request.
 		repoName := mux.Vars(r)["repo"]
-		repo, _ := be.Repository(ctx, repoName)
+		repo, err := be.Repository(ctx, repoName)
+		if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
+			logger.Error("failed to read repository", "repo", repoName, "err", err)
+			renderInternalServerError(w, r)
+			return
+		}
 		ctx = proto.WithRepositoryContext(ctx, repo)
 		r = r.WithContext(ctx)
 

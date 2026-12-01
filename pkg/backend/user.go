@@ -66,10 +66,17 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 		return access.AdminAccess
 	}
 
-	// If the repository exists, check if the user is a collaborator.
+	// If the repository exists, check if the user is a collaborator. A
+	// repository that cannot be read grants no access: only one that does
+	// not exist is treated as missing.
 	r := proto.RepositoryFromContext(ctx)
 	if r == nil {
-		r, _ = d.Repository(ctx, repo)
+		var err error
+		r, err = d.Repository(ctx, repo)
+		if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
+			d.logger.Error("cannot read repository to decide access", "repo", repo, "err", err)
+			return access.NoAccess
+		}
 	}
 
 	if r != nil {
@@ -84,7 +91,11 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 		// setting can raise it only on a public repository: on a private
 		// repository the collaborator's level is final, so no-access means
 		// no access.
-		collabAccess, isCollab, _ := d.IsCollaborator(ctx, repo, username)
+		collabAccess, isCollab, err := d.IsCollaborator(ctx, repo, username)
+		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+			d.logger.Error("cannot read collaborator to decide access", "repo", repo, "username", username, "err", err)
+			return access.NoAccess
+		}
 		if isCollab {
 			if !r.IsPrivate() && anon > collabAccess {
 				return anon

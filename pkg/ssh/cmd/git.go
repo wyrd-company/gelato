@@ -185,8 +185,13 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Set repo in context
-	repo, _ := be.Repository(ctx, name)
+	// Set repo in context. A repository that does not exist may be created
+	// by a push; one that cannot be read refuses the request.
+	repo, err := be.Repository(ctx, name)
+	if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
+		logger.Error("failed to read repository", "repo", name, "err", err)
+		return git.ErrSystemMalfunction
+	}
 	ctx = proto.WithRepositoryContext(ctx, repo)
 
 	// Environment variables to pass down to git hooks.

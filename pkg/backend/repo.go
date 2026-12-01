@@ -461,10 +461,13 @@ func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository
 
 	rp := filepath.Join(d.repoPath(name))
 	if _, err := os.Stat(rp); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			d.logger.Errorf("failed to stat repository path: %v", err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, proto.ErrRepoNotFound
 		}
-		return nil, proto.ErrRepoNotFound
+		// The repository may exist: report the failure, not a missing
+		// repository.
+		d.logger.Errorf("failed to stat repository path: %v", err)
+		return nil, fmt.Errorf("repository %q: %w", name, err)
 	}
 
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
