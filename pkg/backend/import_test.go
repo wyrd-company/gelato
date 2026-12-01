@@ -739,7 +739,8 @@ func wantPins(t *testing.T, remote string) []ssrf.GitConfigEntry {
 
 // TestImportRepositoryPinsTheCheckedAddress checks that an import's clone
 // is given the address that was checked: for https and git:// remotes on a
-// made-up hostname, the git clone command receives every pin the check
+// made-up hostname, and for a database admin and a certificate admin, the
+// git clone into the import's own directory receives every pin the check
 // produced.
 func TestImportRepositoryPinsTheCheckedAddress(t *testing.T) {
 	resolveHostsTo(t, "1.1.1.1")
@@ -755,12 +756,18 @@ func TestImportRepositoryPinsTheCheckedAddress(t *testing.T) {
 			}
 			var clone *test.GitCall
 			for _, c := range calls() {
-				if slices.Contains(c.Args, remote) {
+				if slices.Contains(c.Args, be.repoPath(name)) {
+					if clone != nil {
+						t.Fatalf("%s import of %s ran more than one git clone into %s", kind, remote, be.repoPath(name))
+					}
 					clone = &c
 				}
 			}
 			if clone == nil {
-				t.Fatalf("%s import of %s ran no git clone", kind, remote)
+				t.Fatalf("%s import of %s ran no git clone into %s", kind, remote, be.repoPath(name))
+			}
+			if !slices.Contains(clone.Args, remote) {
+				t.Errorf("%s clone into %s is not from %s: %v", kind, be.repoPath(name), remote, clone.Args)
 			}
 			for _, pin := range wantPins(t, remote) {
 				if !clone.Has(pin.Key, pin.Value) {

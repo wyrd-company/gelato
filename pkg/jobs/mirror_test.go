@@ -352,8 +352,8 @@ func TestMirrorSyncChecksRedirectSettings(t *testing.T) {
 
 // TestMirrorSyncPinsTheCheckedAddress checks that a mirror sync is given the
 // address that was checked: for mirrors of https and git:// remotes on a
-// made-up hostname, each git command that fetches receives every pin the
-// check produced.
+// made-up hostname, the sync runs both git fetch and git remote update for
+// the mirror's remote, and each receives every pin the check produced.
 func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 	t.Cleanup(ssrf.SetLookupHostForTesting(func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
@@ -377,13 +377,21 @@ func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 
 	h.sync()
 
-	fetched := map[string]int{}
+	type command struct{ dir, name string }
+	ran := map[command]int{}
 	for _, c := range calls() {
 		remote, ok := mirrors[c.Dir]
 		if !ok {
 			continue
 		}
-		fetched[c.Dir]++
+		name := "fetch"
+		if slices.Equal(c.Args[:min(2, len(c.Args))], []string{"remote", "update"}) {
+			name = "remote update"
+		}
+		ran[command{c.Dir, name}]++
+		if !slices.Contains(c.Args, "origin") {
+			t.Errorf("git %v for %s does not name the remote", c.Args, remote)
+		}
 		v, err := ssrf.ValidateGitRemote(remote, ssrf.GitRemotePolicy{})
 		if err != nil || len(v.Config) == 0 {
 			t.Fatalf("no pin for %s: %v", remote, err)
@@ -395,8 +403,10 @@ func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 		}
 	}
 	for dir, remote := range mirrors {
-		if fetched[dir] == 0 {
-			t.Errorf("mirror of %s ran no git fetch", remote)
+		for _, name := range []string{"fetch", "remote update"} {
+			if n := ran[command{dir, name}]; n != 1 {
+				t.Errorf("mirror of %s ran git %s %d times, want once", remote, name, n)
+			}
 		}
 	}
 }
