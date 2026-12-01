@@ -184,6 +184,14 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 						Message: "invalid object",
 					},
 				})
+			} else if o.Size > cfg.LFS.ObjectLimit() {
+				objects = append(objects, &lfs.ObjectResponse{
+					Pointer: o,
+					Error: &lfs.ObjectError{
+						Code:    http.StatusRequestEntityTooLarge,
+						Message: errObjectTooLarge,
+					},
+				})
 			} else {
 				upload := &lfs.Link{
 					Href: fmt.Sprintf("%s/%s", baseHref, o.Oid),
@@ -352,9 +360,16 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	limit := cfg.LFS.ObjectLimit()
 	if state.Present && (r.ContentLength < 0 || r.ContentLength == state.Record.Size) {
-		io.Copy(io.Discard, r.Body) //nolint: errcheck
+		io.Copy(io.Discard, io.LimitReader(r.Body, limit)) //nolint: errcheck
 		renderStatus(http.StatusOK)(w, nil)
+		return
+	}
+	if r.ContentLength > limit {
+		renderJSON(w, http.StatusRequestEntityTooLarge, lfs.ErrorResponse{
+			Message: errObjectTooLarge,
+		})
 		return
 	}
 
@@ -363,8 +378,13 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 	// Content-Length, there are that many. The recorded size is the number
 	// of bytes received; see lfsobject.Store.
 	body := &uploadBody{r: r.Body}
-	_, err = lfsobject.Store(ctx, dbx, datastore, strg, repo.ID(), oid, r.ContentLength, 0, body)
+	_, err = lfsobject.Store(ctx, dbx, datastore, strg, repo.ID(), oid, r.ContentLength, limit, body)
 	switch {
+	case errors.Is(err, lfsobject.ErrTooLarge):
+		renderJSON(w, http.StatusRequestEntityTooLarge, lfs.ErrorResponse{
+			Message: errObjectTooLarge,
+		})
+		return
 	case body.err != nil || errors.Is(err, lfsobject.ErrMismatch):
 		logger.Error("object does not match its ID or size", "oid", oid, "err", errors.Join(body.err, err))
 		renderJSON(w, http.StatusUnprocessableEntity, lfs.ErrorResponse{
@@ -381,6 +401,10 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 
 	renderStatus(http.StatusOK)(w, nil)
 }
+
+// errObjectTooLarge is the message for an object larger than
+// lfs.max_object_bytes.
+const errObjectTooLarge = "object is larger than this server accepts"
 
 // uploadBody keeps the first error reading an upload's body, so an upload
 // that did not arrive whole can be told from a failure to write it.

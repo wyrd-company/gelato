@@ -47,6 +47,12 @@ remote_push:
   enabled: true
   timeout: "5m"
 
+lfs:
+  # The largest Git LFS object, in bytes, an upload over HTTP or SSH may
+  # store. The default is 1073741824 (1 GiB); with the postgres driver it can
+  # be at most 2147483647. Imports and mirror syncs are not limited by it.
+  max_object_bytes: 1073741824
+
 ssh:
   # How the server's ssh client checks host keys of ssh remotes it imports
   # from, syncs or pushes to: "accept-new" (default) records a host key on

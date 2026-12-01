@@ -164,6 +164,10 @@ lfs:
   enabled: {{ .LFS.Enabled }}
   # Enable Git SSH transfer.
   ssh_enabled: {{ .LFS.SSHEnabled }}
+  # The largest LFS object, in bytes, an upload over HTTP or SSH may store.
+  # 0 means the default, 1073741824 (1 GiB). With the postgres driver it can
+  # be at most 2147483647.
+  max_object_bytes: {{ .LFS.MaxObjectBytes }}
 
 # Cron job configuration
 jobs:

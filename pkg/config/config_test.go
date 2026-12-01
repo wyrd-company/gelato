@@ -321,3 +321,89 @@ func TestValidateRefusesMalformedAllowedHosts(t *testing.T) {
 		}
 	}
 }
+
+// TestLFSMaxObjectBytes checks the LFS object size limit: its default, a
+// value from the environment, zero (as a configuration file from before
+// the setting leaves it) taken as the default, a negative value refused, and
+// a value larger than the postgres database records refused with that
+// driver only.
+func TestLFSMaxObjectBytes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.LFS.MaxObjectBytes; got != 1<<30 {
+		t.Errorf("default = %d, want %d", got, 1<<30)
+	}
+
+	t.Setenv("GELATO_LFS_MAX_OBJECT_BYTES", "4096")
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromEnv.LFS.MaxObjectBytes; got != 4096 {
+		t.Errorf("from the environment = %d, want 4096", got)
+	}
+
+	zero := &Config{DataPath: t.TempDir()}
+	if err := zero.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := zero.LFS.MaxObjectBytes; got != DefaultLFSMaxObjectBytes {
+		t.Errorf("zero became %d, want the default %d", got, DefaultLFSMaxObjectBytes)
+	}
+
+	negative := DefaultConfig()
+	negative.DataPath = t.TempDir()
+	negative.LFS.MaxObjectBytes = -1
+	if err := negative.Validate(); err == nil {
+		t.Error("Validate() accepted a negative limit")
+	}
+
+	for driver, ok := range map[string]bool{"sqlite": true, "postgres": false} {
+		big := DefaultConfig()
+		big.DataPath = t.TempDir()
+		big.DB.Driver = driver
+		big.LFS.MaxObjectBytes = MaxPostgresLFSObjectBytes + 1
+		if err := big.Validate(); (err == nil) != ok {
+			t.Errorf("Validate() with %s and a limit of %d: %v, want accepted %t", driver, big.LFS.MaxObjectBytes, err, ok)
+		}
+	}
+}
+
+// TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile checks that the LFS
+// object size limit reaches a hook process through the environment and
+// survives a round trip through the written configuration file.
+func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.LFS.MaxObjectBytes = 12345
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromEnv.LFS.MaxObjectBytes; got != 12345 {
+		t.Errorf("limit from Environ() = %d, want 12345", got)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromFile.LFS.MaxObjectBytes; got != 12345 {
+		t.Errorf("limit from the configuration file = %d, want 12345", got)
+	}
+}

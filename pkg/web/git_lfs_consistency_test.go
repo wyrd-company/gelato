@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,4 +260,64 @@ func TestLFSBasicUploadRecordsOnlyStoredObjects(t *testing.T) {
 		t.Errorf("object recorded with size %d, but not stored", obj.Size)
 	}
 	f.assertNothingStaged(t)
+}
+
+// countingBody counts the bytes read from a request body.
+type countingBody struct {
+	r io.Reader
+	n int
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.n += n
+	return n, err
+}
+
+// TestLFSUploadSizeLimit checks lfs.max_object_bytes over HTTP: an upload
+// batch answers 413 for a larger object and offers an upload for one at the
+// limit, and a basic upload of a larger object answers 413 and stores
+// nothing, reading no more than one byte past the limit when the request
+// gives no Content-Length and nothing when it gives a larger one.
+func TestLFSUploadSizeLimit(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	const limit = 16
+	config.FromContext(f.ctx).LFS.MaxObjectBytes = limit
+	atLimit := strings.Repeat("a", limit)
+	tooLarge := strings.Repeat("b", 4*limit)
+
+	if got := f.batch(t, f.writer, lfs.OperationUpload, oidOf(tooLarge), len(tooLarge)); got.Error == nil ||
+		got.Error.Code != http.StatusRequestEntityTooLarge || len(got.Actions) != 0 {
+		t.Errorf("upload batch over the limit: got actions %v and error %+v, want 413", got.Actions, got.Error)
+	}
+	if got := f.batch(t, f.writer, lfs.OperationUpload, oidOf(atLimit), len(atLimit)); got.Error != nil || got.Actions[lfs.ActionUpload] == nil {
+		t.Errorf("upload batch at the limit: got actions %v and error %+v, want an upload", got.Actions, got.Error)
+	}
+
+	for _, contentLength := range []int64{int64(len(tooLarge)), -1} {
+		body := &countingBody{r: strings.NewReader(tooLarge)}
+		req := httptest.NewRequestWithContext(f.ctx, http.MethodPut, "/shared-name.git/info/lfs/objects/basic/"+oidOf(tooLarge), body)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Authorization", f.writer)
+		req.ContentLength = contentLength
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "larger than this server accepts") {
+			t.Errorf("Content-Length %d: got status %d, %q; want 413", contentLength, w.Code, w.Body.String())
+		}
+		want := 0
+		if contentLength < 0 {
+			want = limit + 1
+		}
+		if body.n > want {
+			t.Errorf("Content-Length %d: read %d bytes of the body, want at most %d", contentLength, body.n, want)
+		}
+		assertNoObject(f.ctx, t, f.repo, oidOf(tooLarge))
+		f.assertNothingStaged(t)
+	}
+
+	if w := f.upload(f.writer, atLimit); w.Code != http.StatusOK {
+		t.Errorf("upload at the limit: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	f.assertStored(t, atLimit)
 }

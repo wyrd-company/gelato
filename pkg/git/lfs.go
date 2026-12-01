@@ -48,6 +48,8 @@ var (
 	// server: an anonymous caller or a certificate identity. A lock belongs to
 	// a stored user.
 	errNoLockOwner = fmt.Errorf("%w: locks need a user account on this server", transfer.ErrForbidden)
+	// errTooLarge refuses an object larger than lfs.max_object_bytes.
+	errTooLarge = fmt.Errorf("%w: object is larger than this server accepts", transfer.ErrForbidden)
 )
 
 // authorize returns an error unless the caller has at least level access to
@@ -147,6 +149,9 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 		if !p.IsValid() {
 			return pointers, errInvalidOid
 		}
+		if op == lfs.OperationUpload && p.Size > t.cfg.LFS.ObjectLimit() {
+			return pointers, errTooLarge
+		}
 	}
 
 	for i := range pointers {
@@ -214,6 +219,10 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	if !p.IsValid() {
 		return errInvalidOid
 	}
+	limit := t.cfg.LFS.ObjectLimit()
+	if size > limit {
+		return errTooLarge
+	}
 
 	state, err := t.lookup(oid)
 	if err != nil {
@@ -224,7 +233,7 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 		return nil
 	}
 
-	if _, err := lfsobject.Store(t.ctx, t.dbx, t.store, t.storage, t.repo.ID(), oid, size, 0, r); err != nil {
+	if _, err := lfsobject.Store(t.ctx, t.dbx, t.store, t.storage, t.repo.ID(), oid, size, limit, r); err != nil {
 		if errors.Is(err, lfsobject.ErrMismatch) {
 			return fmt.Errorf("%w: %w", transfer.ErrCorruptData, err)
 		}

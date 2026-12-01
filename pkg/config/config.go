@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -167,7 +168,30 @@ type LFSConfig struct {
 	// SSHEnabled is whether or not Git LFS over SSH is enabled.
 	// This is only used if LFS is enabled.
 	SSHEnabled bool `env:"SSH_ENABLED" yaml:"ssh_enabled"`
+
+	// MaxObjectBytes is the largest LFS object, in bytes, the server
+	// accepts in an upload over HTTP or SSH. Zero means
+	// DefaultLFSMaxObjectBytes. It must be at most MaxPostgresLFSObjectBytes
+	// with the postgres driver.
+	MaxObjectBytes int64 `env:"MAX_OBJECT_BYTES" yaml:"max_object_bytes"`
 }
+
+// ObjectLimit returns the largest LFS object, in bytes, an upload may store:
+// MaxObjectBytes, or DefaultLFSMaxObjectBytes when it is not above zero.
+func (c LFSConfig) ObjectLimit() int64 {
+	if c.MaxObjectBytes > 0 {
+		return c.MaxObjectBytes
+	}
+	return DefaultLFSMaxObjectBytes
+}
+
+const (
+	// DefaultLFSMaxObjectBytes is the default lfs.max_object_bytes: 1 GiB.
+	DefaultLFSMaxObjectBytes int64 = 1 << 30
+	// MaxPostgresLFSObjectBytes is the largest object size the postgres
+	// database records.
+	MaxPostgresLFSObjectBytes int64 = math.MaxInt32
+)
 
 // JobsConfig is the configuration for cron jobs.
 type JobsConfig struct {
@@ -311,6 +335,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_DB_DATA_SOURCE=%s", c.DB.DataSource),
 		fmt.Sprintf("SOFT_SERVE_LFS_ENABLED=%t", c.LFS.Enabled),
 		fmt.Sprintf("SOFT_SERVE_LFS_SSH_ENABLED=%t", c.LFS.SSHEnabled),
+		fmt.Sprintf("SOFT_SERVE_LFS_MAX_OBJECT_BYTES=%d", c.LFS.MaxObjectBytes),
 		fmt.Sprintf("SOFT_SERVE_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ENABLED=%t", c.OpenBao.Enabled),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_PUBLIC_KEY_URL=%s", c.OpenBao.PublicKeyURL),
@@ -501,8 +526,9 @@ func DefaultConfig() *Config {
 				"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
 		},
 		LFS: LFSConfig{
-			Enabled:    true,
-			SSHEnabled: false,
+			Enabled:        true,
+			SSHEnabled:     false,
+			MaxObjectBytes: DefaultLFSMaxObjectBytes,
 		},
 		Jobs: JobsConfig{
 			MirrorPull: "@every 10m",
@@ -612,6 +638,16 @@ func (c *Config) Validate() error {
 	}
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
 		return fmt.Errorf("nats request_max_skew must be greater than zero")
+	}
+	// A configuration file from before this setting leaves it at zero.
+	if c.LFS.MaxObjectBytes == 0 {
+		c.LFS.MaxObjectBytes = DefaultLFSMaxObjectBytes
+	}
+	if c.LFS.MaxObjectBytes < 0 {
+		return fmt.Errorf("lfs.max_object_bytes must be greater than zero")
+	}
+	if strings.HasPrefix(c.DB.Driver, "postgres") && c.LFS.MaxObjectBytes > MaxPostgresLFSObjectBytes {
+		return fmt.Errorf("lfs.max_object_bytes must be at most %d with the postgres driver", MaxPostgresLFSObjectBytes)
 	}
 	if c.RemotePush.Enabled && c.RemotePush.Timeout <= 0 {
 		return fmt.Errorf("remote_push timeout must be greater than zero")

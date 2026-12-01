@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/lfs"
@@ -248,5 +249,58 @@ func TestLFSTransferUploadFailureKeepsSessionInStep(t *testing.T) {
 				f.assertNotStored(t, oidOf(data))
 			})
 		}
+	}
+}
+
+// countingStorage is LFS storage that counts the bytes its writes read.
+type countingStorage struct {
+	storage.Storage
+	n *int64
+}
+
+func (c countingStorage) Put(name string, r io.Reader) (int64, error) {
+	n, err := c.Storage.Put(name, r)
+	*c.n += n
+	return n, err
+}
+
+// TestLFSTransferUploadSizeLimit checks lfs.max_object_bytes over SSH, for a
+// user signed in with a plain key and a certificate identity: an upload
+// batch naming a larger object is refused, an upload declaring a larger size
+// is refused without storing anything, an upload sending more than it
+// declares stores no more than one byte past the declared size, and the
+// session stays in step after each.
+func TestLFSTransferUploadSizeLimit(t *testing.T) {
+	f := newTransferFixture(t)
+	const limit = 16
+	config.FromContext(f.ctx).LFS.MaxObjectBytes = limit
+	var written int64
+	newStorage := newLFSStorage
+	t.Cleanup(func() { newLFSStorage = newStorage })
+	newLFSStorage = func(root string) storage.Storage { return countingStorage{newStorage(root), &written} }
+
+	for who, writer := range f.writers(t) {
+		t.Run(who, func(t *testing.T) {
+			written = 0
+			atLimit := strings.Repeat(who[:1], limit)
+			tooLarge := strings.Repeat(who[:1], 4*limit)
+			declared := atLimit[:limit/2]
+			got := f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload,
+				batchCmd(oidOf(tooLarge), len(tooLarge)),
+				putData(tooLarge),
+				putObject(oidOf(declared), len(declared), tooLarge),
+				putData(atLimit),
+			)
+			wantAnswer(t, "upload batch", got[0], 403, "error: forbidden: object is larger than this server accepts")
+			wantAnswer(t, "put-object over the limit", got[1], 403, "error: forbidden: object is larger than this server accepts")
+			wantAnswer(t, "put-object sending more than declared", got[2], 400, "")
+			wantAnswer(t, "put-object at the limit", got[3], 200, "")
+			f.assertNotStored(t, oidOf(tooLarge))
+			f.assertNotStored(t, oidOf(declared))
+			f.assertStored(t, atLimit)
+			if want := int64(len(declared) + 1 + len(atLimit)); written > want {
+				t.Errorf("wrote %d bytes to storage, want at most %d", written, want)
+			}
+		})
 	}
 }
