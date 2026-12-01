@@ -44,7 +44,8 @@ ssh:
   # imports from, syncs or pushes to, against <data_path>/ssh/known_hosts.
   # "accept-new" records a host key on first contact and refuses a changed
   # one. "yes" refuses any host not already in known_hosts; use it with a
-  # known_hosts file you fill in yourself. The client never prompts.
+  # known_hosts file you fill in yourself. The system-wide known_hosts files
+  # are not read, and the client never prompts.
   client_strict_host_key_checking: "{{ .SSH.ClientStrictHostKeyChecking }}"
 
   # The ssh hosts repositories may be imported from, mirrored from or pushed

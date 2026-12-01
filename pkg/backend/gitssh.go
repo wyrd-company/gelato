@@ -94,7 +94,8 @@ func knownHostsPath(cfg *config.Config) string {
 }
 
 // gitSSHCommandEnv is the GIT_SSH_COMMAND entry for the server's ssh client:
-// its own known_hosts file under the data path, the configured host key
+// its own known_hosts file under the data path as the only file of trusted
+// host keys (the system-wide files are not read), the configured host key
 // policy, no prompts, and the client key.
 func gitSSHCommandEnv(cfg *config.Config) string {
 	// ssh splits an option value on whitespace even when the shell passed it
@@ -107,6 +108,7 @@ func gitSSHCommandEnv(cfg *config.Config) string {
 	// single-quoted.
 	return "GIT_SSH_COMMAND=ssh" +
 		" -o " + shellQuote(knownHostsOpt) +
+		" -o GlobalKnownHostsFile=/dev/null" +
 		" -o StrictHostKeyChecking=" + cfg.SSH.ClientStrictHostKeyChecking +
 		" -o BatchMode=yes" +
 		" -i " + shellQuote(sshEscape(cfg.SSH.ClientKeyPath))

@@ -31,7 +31,7 @@ func TestGitSSHCommandEnv(t *testing.T) {
 				},
 			},
 			want: `GIT_SSH_COMMAND=ssh -o 'UserKnownHostsFile="/data/ssh/known_hosts"'` +
-				` -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/data/ssh/client_ed25519'`,
+				` -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/data/ssh/client_ed25519'`,
 		},
 		{
 			name: "yes",
@@ -43,7 +43,7 @@ func TestGitSSHCommandEnv(t *testing.T) {
 				},
 			},
 			want: `GIT_SSH_COMMAND=ssh -o 'UserKnownHostsFile="/data/ssh/known_hosts"'` +
-				` -o StrictHostKeyChecking=yes -o BatchMode=yes -i '/data/ssh/client_ed25519'`,
+				` -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -i '/data/ssh/client_ed25519'`,
 		},
 		{
 			// ssh splits option values on whitespace whatever the shell
@@ -57,7 +57,7 @@ func TestGitSSHCommandEnv(t *testing.T) {
 				},
 			},
 			want: `GIT_SSH_COMMAND=ssh -o 'UserKnownHostsFile="/Users/me/Library/Application Support/gelato/ssh/known_hosts"'` +
-				` -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/Users/me/Library/Application Support/gelato/ssh/client_ed25519'`,
+				` -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/Users/me/Library/Application Support/gelato/ssh/client_ed25519'`,
 		},
 		{
 			// $ and backticks stay literal in the shell, ' survives the
@@ -71,7 +71,7 @@ func TestGitSSHCommandEnv(t *testing.T) {
 				},
 			},
 			want: `GIT_SSH_COMMAND=ssh -o 'UserKnownHostsFile="/it'\''s/$HOME/` + "`id`" + `/100%%/ssh/known_hosts"'` +
-				` -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/it'\''s/$HOME/` + "`id`" + `/100%%/key'`,
+				` -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=accept-new -o BatchMode=yes -i '/it'\''s/$HOME/` + "`id`" + `/100%%/key'`,
 		},
 	}
 
@@ -189,5 +189,51 @@ func TestRemoteGitEnvKeepsRedirectsOff(t *testing.T) {
 	test.RunGit(t, repo, "config", "http.https://1.1.1.1/.followRedirects", "false")
 	if _, err := RemoteGitEnv(context.Background(), cfg, repo, remote); err != nil {
 		t.Errorf("RemoteGitEnv() with a URL-specific false: %v", err)
+	}
+}
+
+// TestGitSSHCommandTrustsOnlyGelatoKnownHosts runs the ssh command git is
+// given, through the shell as git runs it, with -G, and checks that ssh reads
+// trusted host keys only from Gelato's own known_hosts file, with the
+// configured checking.
+func TestGitSSHCommandTrustsOnlyGelatoKnownHosts(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	for _, mode := range []string{config.StrictHostKeyCheckingYes, config.StrictHostKeyCheckingAcceptNew} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.DataPath = filepath.Join(t.TempDir(), "data path")
+			cfg.SSH.ClientStrictHostKeyChecking = mode
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			command := strings.TrimPrefix(gitSSHCommandEnv(cfg), "GIT_SSH_COMMAND=")
+			out, err := exec.CommandContext(context.Background(), "sh", "-c", command+" -G example.test").Output() //nolint:gosec
+			if err != nil {
+				t.Fatalf("ssh -G: %v", err)
+			}
+			got := map[string]string{}
+			for _, line := range strings.Split(string(out), "\n") {
+				if k, v, ok := strings.Cut(line, " "); ok {
+					got[k] = v
+				}
+			}
+			want := map[string]string{
+				"userknownhostsfile":   filepath.Join(cfg.DataPath, "ssh", "known_hosts"),
+				"globalknownhostsfile": "/dev/null",
+				"stricthostkeychecking": map[string]string{
+					config.StrictHostKeyCheckingYes:       "true",
+					config.StrictHostKeyCheckingAcceptNew: "accept-new",
+				}[mode],
+				"batchmode": "yes",
+			}
+			for k, v := range want {
+				if got[k] != v {
+					t.Errorf("ssh -G %s = %q, want %q", k, got[k], v)
+				}
+			}
+		})
 	}
 }

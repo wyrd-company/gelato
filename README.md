@@ -51,7 +51,8 @@ ssh:
   # How the server's ssh client checks host keys of ssh remotes it imports
   # from, syncs or pushes to: "accept-new" (default) records a host key on
   # first contact and refuses a changed one; "yes" accepts only hosts already
-  # in <data_path>/ssh/known_hosts.
+  # in <data_path>/ssh/known_hosts. The system-wide known_hosts files are
+  # not read.
   client_strict_host_key_checking: "accept-new"
   # The ssh hosts repositories may be imported from, mirrored from or pushed
   # to: hostnames, IP addresses or CIDR ranges, each with an optional port.
