@@ -10,38 +10,45 @@ then browses a repository's README, a file and its commit history.
 
 ## What it runs
 
-[`record.sh`](record.sh) does the whole run, from a clean checkout:
+[`record.sh`](record.sh) does the whole run, from a clean checkout, in Docker:
 
 1. It builds and starts the demo stack in [`docker-compose.yml`](../../docker-compose.yml)
-   as its own Compose project, `gelato-demo`, so it never touches a stack you
-   started yourself.
-2. It makes a throwaway admin key and has OpenBao sign it for `role:admin`.
-3. [`seed.sh`](seed.sh) runs in a container on the stack's network, added by
-   [`compose.yml`](compose.yml). It creates three synthetic repositories and
-   pushes their history with the admin certificate.
-4. VHS plays [`demo.tape`](demo.tape) in a shell that only sees a throwaway
-   user key, its SSH configuration and the server's host key.
-5. It removes the stack, its volumes and every key, on success or failure. The
-   image it built, `gelato-demo-gelato`, stays as build cache.
+   as its own Compose project, `gelato-demo`. [`compose.yml`](compose.yml)
+   publishes none of the stack's ports, so the run never clashes with a stack
+   you started yourself.
+2. It builds the recorder from [`Dockerfile`](Dockerfile) and runs
+   [`run.sh`](run.sh) in it. The recorder shares Gelato's network namespace,
+   so `localhost:23231` is Gelato, as in the README.
+3. `run.sh` makes a throwaway admin key and has OpenBao sign it for
+   `role:admin`. [`seed.sh`](seed.sh) creates three synthetic repositories
+   with it and pushes their history.
+4. VHS plays [`demo.tape`](demo.tape) and writes the GIF, owned by you.
+5. It removes the stack and its volumes, on success or failure. The keys only
+   ever exist inside the recorder, which is removed too. The images it built,
+   `gelato-demo-gelato` and `gelato-demo-recorder`, stay as build cache.
 
 Everything in the recording is synthetic: the people, the shop and its code,
-the keys, and OpenBao's dev-mode root token from `docker-compose.yml`. The
-shell does not read your SSH configuration, keys or agent.
+the keys, and OpenBao's dev-mode root token from `docker-compose.yml`. Every
+SSH connection reads only a throwaway `ssh_config`, never another SSH
+configuration, key or agent.
+
+## Pinned tools
+
+The recorder is built from the VHS image, pinned by digest, which brings VHS,
+ttyd, ffmpeg, Chromium and the DejaVu Sans Mono font. The Dockerfile adds
+exact Debian versions of OpenSSH and Git, and the OpenBao CLI from the same
+pinned image as the demo stack. Renovate updates all of them: the images
+through its Dockerfile manager, and the Debian packages through a custom
+manager in [`renovate.json`](../../renovate.json).
+
+A Debian package pin stops building when Debian replaces that version. Update
+it to the version Renovate proposes.
 
 ## What it needs
 
-- Docker with Compose, and network access to pull the images
-- The OpenBao CLI, `bao`
-- The OpenSSH client: `ssh`, `ssh-keygen` and `ssh-keyscan`
-- [VHS](https://github.com/charmbracelet/vhs), with `ttyd` and `ffmpeg`
-- The DejaVu Sans Mono font, so the GIF matches the committed one
-
-The stack publishes ports 4222, 8222, 8200, 9418 and 23231 to 23233 on this
-host. `record.sh` stops when one is taken, for example by a demo stack you
-started with `docker compose up`.
-
-Where Chromium's sandbox cannot start, such as in a container, VHS fails with
-`could not start browser`. Run `VHS_NO_SANDBOX=true task demo` there.
+- Docker with Compose 2.24 or later, and network access to pull the images.
+  The VHS image is about 3 GB.
+- Bash and Task
 
 ## Changing it
 

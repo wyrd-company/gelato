@@ -2,10 +2,10 @@
 # signs the key, and the certificate opens Gelato's terminal UI on a
 # repository.
 #
-# Run it through docs/demo/record.sh (`task demo`), which starts the demo
-# stack, seeds it and sets GELATO_DEMO_HOME, BAO_ADDR and BAO_TOKEN.
-# GELATO_DEMO_HOME holds the user's throwaway key, an ssh_config for it and the
-# server's host key.
+# Run it with `task demo`. docs/demo/run.sh plays it in the recorder container
+# after seeding the demo stack, with GELATO_DEMO_HOME, BAO_ADDR and BAO_TOKEN
+# set. GELATO_DEMO_HOME holds the user's throwaway key and an ssh_config that
+# trusts only the demo server's host key.
 
 Output docs/user/assets/demo.gif
 

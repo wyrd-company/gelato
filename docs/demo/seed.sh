@@ -1,21 +1,18 @@
 #!/bin/sh
 # Fills the demo server with synthetic repositories for the recording.
 #
-# docs/demo/record.sh runs this in the seed container of docs/demo/compose.yml,
-# on the demo stack's network. /keys holds a throwaway admin key and its
-# OpenBao-signed certificate. Everything here is made up: the people, the
-# shop and its code.
+# docs/demo/run.sh runs this in the recorder container, where localhost:23231
+# is Gelato. GELATO_DEMO_ADMIN_SSH_CONFIG signs in with a throwaway admin key
+# and its OpenBao-signed certificate. Everything here is made up: the people,
+# the shop and its code.
 set -eu
 
-apk add --no-cache --quiet git openssh-client
-
-ssh_command="ssh -i /keys/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes"
-ssh_command="$ssh_command -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+ssh_command="ssh -F $GELATO_DEMO_ADMIN_SSH_CONFIG -o BatchMode=yes"
 export GIT_SSH_COMMAND="$ssh_command"
-server=ssh://gelato:23231
+server=ssh://localhost:23231
 
 gelato() {
-	$ssh_command -p 23231 gelato "$@"
+	$ssh_command -p 23231 localhost "$@"
 }
 
 now=$(date +%s)

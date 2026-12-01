@@ -55,6 +55,17 @@
         "go install (?<depName>golang\\.org/x/vuln)/cmd/govulncheck@(?<currentValue>v[^\\s]+)"
       ],
       "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^docs/demo/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>deb) depName=(?<depName>\\S+)\\nARG [A-Z_]+=(?<currentValue>\\S+)"
+      ],
+      "registryUrlTemplate": "https://deb.debian.org/debian?suite=trixie&components=main&binaryArch=amd64",
+      "versioningTemplate": "deb"
     }
   ],
   "description": "Updates without release timestamps remain pending on the Dependency Dashboard under the strict three-day cooldown."

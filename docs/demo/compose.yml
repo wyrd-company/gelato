@@ -1,14 +1,30 @@
-# Adds the seed job to the demo stack in docker-compose.yml, for
+# Adds the recorder to the demo stack in docker-compose.yml, for
 # docs/demo/record.sh. Paths are relative to the repository root, the
 # directory of the first compose file.
 services:
-  seed:
-    image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  # The recorder reaches every service inside Docker, so the stack publishes
+  # no ports and cannot clash with a demo stack started by hand.
+  nats:
+    ports: !reset []
+  openbao:
+    ports: !reset []
+  gelato:
+    ports: !reset []
+
+  recorder:
+    build: docs/demo
+    image: gelato-demo-recorder
     profiles: [demo]
+    # Gelato's network namespace: localhost:23231 is Gelato, as in the README.
+    network_mode: service:gelato
     depends_on:
       gelato:
         condition: service_started
-    entrypoint: ["/bin/sh", "/demo/seed.sh"]
+    environment:
+      # The dev-mode root token from docker-compose.yml.
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: root
+      GELATO_DEMO_OWNER: ${GELATO_DEMO_OWNER:?the user and group that own the recording}
     volumes:
-      - ./docs/demo/seed.sh:/demo/seed.sh:ro
-      - ${GELATO_DEMO_KEYS:?the directory holding the admin key and certificate}:/keys:ro
+      - ./docs/demo:/demo:ro
+      - ./docs/user/assets:/recording/docs/user/assets
