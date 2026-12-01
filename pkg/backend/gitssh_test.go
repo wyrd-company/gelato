@@ -1,13 +1,18 @@
 package backend
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
 func TestGitSSHCommandEnv(t *testing.T) {
@@ -98,7 +103,7 @@ func TestRemoteGitEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env, err := RemoteGitEnv(cfg)
+	env, err := RemoteGitEnv(context.Background(), cfg, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +119,75 @@ func TestRemoteGitEnv(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Dir(knownHosts)); err != nil || !fi.IsDir() {
 		t.Errorf("known_hosts directory after RemoteGitEnv(): %v", err)
+	}
+}
+
+// effectiveRedirects asks git, run in dir with env, for the
+// http.followRedirects that applies to url.
+func effectiveRedirects(t *testing.T, dir string, env []string, url string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", "config", "--get-urlmatch", "http.followRedirects", url)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
+}
+
+// TestRemoteGitEnvKeepsRedirectsOff checks that git does not follow HTTP
+// redirects for a checked http remote: the environment overrides a plain
+// http.followRedirects setting, and an http remote is refused while git's
+// configuration holds an http.<url>.followRedirects setting other than
+// false, which git would prefer for a matching URL.
+func TestRemoteGitEnvKeepsRedirectsOff(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataPath = filepath.Join(t.TempDir(), "data")
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	remote, err := ssrf.ValidateGitRemote("https://1.1.1.1/x.git", ssrf.GitRemotePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := remote.URL + "/info/refs"
+
+	repo := filepath.Join(t.TempDir(), "repo.git")
+	test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+	test.RunGit(t, repo, "config", "http.followRedirects", "true")
+
+	// A plain setting in the repository is overridden.
+	env, err := RemoteGitEnv(context.Background(), cfg, repo, remote)
+	if err != nil {
+		t.Fatalf("RemoteGitEnv() with a plain setting: %v", err)
+	}
+	if got := effectiveRedirects(t, repo, env, request); got != "false" {
+		t.Errorf("effective http.followRedirects = %q, want false", got)
+	}
+
+	// A URL-specific setting beside it is what git would use for the remote.
+	for _, key := range []string{
+		"http.https://1.1.1.1/.followRedirects",
+		"http.https://1.1.1.1/x.git/info.followRedirects",
+		"http.https://*.example.com/.followRedirects",
+	} {
+		test.RunGit(t, repo, "config", key, "initial")
+		if key == "http.https://1.1.1.1/.followRedirects" {
+			if got := effectiveRedirects(t, repo, ssrf.GitEnv(remote), request); got != "initial" {
+				t.Fatalf("effective http.followRedirects with %s = %q, want initial (the setting git would use)", key, got)
+			}
+		}
+		if _, err := RemoteGitEnv(context.Background(), cfg, repo, remote); !errors.Is(err, errRedirectsAllowed) {
+			t.Errorf("RemoteGitEnv() with %s = initial: %v, want %v", key, err, errRedirectsAllowed)
+		}
+		test.RunGit(t, repo, "config", "--unset", key)
+	}
+
+	// One set to false is no obstacle.
+	test.RunGit(t, repo, "config", "http.https://1.1.1.1/.followRedirects", "false")
+	if _, err := RemoteGitEnv(context.Background(), cfg, repo, remote); err != nil {
+		t.Errorf("RemoteGitEnv() with a URL-specific false: %v", err)
 	}
 }

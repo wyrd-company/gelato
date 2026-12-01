@@ -233,7 +233,7 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	args := []string{"push", remote, refspec}
 
-	env, err := RemoteGitEnv(d.cfg, checked...)
+	env, err := RemoteGitEnv(ctx, d.cfg, r.Path, checked...)
 	if err != nil {
 		return err
 	}

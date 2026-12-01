@@ -142,9 +142,12 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, err
 	}
 
-	env, err := RemoteGitEnv(d.cfg, v)
+	env, err := RemoteGitEnv(d.ctx, d.cfg, d.cfg.DataPath, v)
+	if errors.Is(err, errRedirectsAllowed) {
+		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
+	}
 	if err != nil {
-		d.logger.Error("failed to prepare the ssh client", "err", err)
+		d.logger.Error("failed to prepare the git environment", "err", err)
 		return nil, err
 	}
 

@@ -52,6 +52,10 @@ type ValidatedGitRemote struct {
 	// host and port ssh connects to). Port is a plain decimal number; the
 	// transport's default port when the remote names none.
 	Host, Port string
+	// URL is, for an http or https remote, the remote without user
+	// information, query or fragment: the URL git's http.<url>.* settings
+	// are matched against.
+	URL string
 	// Config is the git configuration the check depends on, such as pinning
 	// a hostname to the address that was checked. Render it with GitEnv,
 	// which adds the settings every remote needs.
@@ -67,7 +71,10 @@ type ValidatedGitRemote struct {
 // Every git command that reaches a checked remote must run with it.
 func GitEnv(remotes ...ValidatedGitRemote) []string {
 	// With redirects off, a repository that has moved must be named by its
-	// new URL.
+	// new URL. This setting is read last, so it overrides the plain
+	// http.followRedirects of any other configuration. git still prefers an
+	// http.<url>.followRedirects setting that matches the URL; callers refuse
+	// http remotes while one is configured (see the backend's RemoteGitEnv).
 	entries := []GitConfigEntry{{Key: "http.followRedirects", Value: "false"}}
 	for _, r := range remotes {
 		entries = append(entries, r.Config...)
@@ -150,10 +157,13 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 		}
 		// Pin the checked address so git's own lookup cannot reach a
 		// different one.
+		plain := *u
+		plain.User, plain.RawQuery, plain.ForceQuery, plain.Fragment, plain.RawFragment = nil, "", false, "", ""
 		return ValidatedGitRemote{
 			Transport: GitTransportHTTP,
 			Host:      u.Hostname(),
 			Port:      port,
+			URL:       plain.String(),
 			Config:    curlResolvePin(u, addr),
 		}, nil
 

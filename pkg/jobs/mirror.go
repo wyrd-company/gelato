@@ -82,9 +82,9 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 					}
 
 					var updateErr error
-					syncEnv, err := backend.RemoteGitEnv(cfg, remotes...)
+					syncEnv, err := backend.RemoteGitEnv(ctx, cfg, r.Path, remotes...)
 					if err != nil {
-						logger.Error("error preparing the ssh client", "repo", name, "err", err)
+						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
 						return
 					}
 					for _, c := range cmds {

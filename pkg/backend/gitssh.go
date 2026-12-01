@@ -1,7 +1,11 @@
 package backend
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -16,11 +20,72 @@ import (
 //
 // It creates the directory that holds the ssh client's known_hosts file, so
 // that ssh can record a host key on first contact.
-func RemoteGitEnv(cfg *config.Config, remotes ...ssrf.ValidatedGitRemote) ([]string, error) {
+//
+// For http remotes it also checks that git, run in dir (the repository the
+// command runs in, or a directory outside any repository), will not follow
+// HTTP redirects for them: see checkRedirectsOff.
+func RemoteGitEnv(ctx context.Context, cfg *config.Config, dir string, remotes ...ssrf.ValidatedGitRemote) ([]string, error) {
 	if err := os.MkdirAll(filepath.Dir(knownHostsPath(cfg)), 0o700); err != nil {
 		return nil, err
 	}
-	return append(ssrf.GitEnv(remotes...), gitSSHCommandEnv(cfg)), nil
+	env := append(ssrf.GitEnv(remotes...), gitSSHCommandEnv(cfg))
+	if err := checkRedirectsOff(ctx, dir, env, remotes); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// errRedirectsAllowed is returned when git's configuration could follow HTTP
+// redirects for a checked remote.
+var errRedirectsAllowed = errors.New("git configuration may follow HTTP redirects: an http.<url>.followRedirects setting other than false is configured")
+
+// checkRedirectsOff makes sure git will not follow HTTP redirects for the
+// http remotes. The environment sets the plain http.followRedirects to
+// false, but git prefers an http.<url>.followRedirects setting whose URL
+// matches a request, and a longer path matches more closely. So while git's
+// own configuration, as read in dir, sets any http.<url>.followRedirects to
+// something other than false, http remotes are refused. Then each remote's
+// effective setting, as git config --get-urlmatch works it out for the
+// requests of a fetch or push, must be false.
+func checkRedirectsOff(ctx context.Context, dir string, env []string, remotes []ssrf.ValidatedGitRemote) error {
+	var urls []string
+	for _, r := range remotes {
+		if r.Transport == ssrf.GitTransportHTTP {
+			urls = append(urls, r.URL, r.URL+"/info/refs", r.URL+"/git-upload-pack", r.URL+"/git-receive-pack")
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+
+	list := exec.CommandContext(ctx, "git", "config", "--includes", "-z", "--get-regexp", `^http\..+\.followredirects$`)
+	list.Dir = dir
+	out, err := list.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || len(out) != 0 {
+			return fmt.Errorf("reading http.<url>.followRedirects settings: %w", err)
+		}
+	}
+	for _, entry := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		if _, value, _ := strings.Cut(entry, "\n"); !strings.EqualFold(strings.TrimSpace(value), "false") {
+			return errRedirectsAllowed
+		}
+	}
+
+	for _, u := range urls {
+		cmd := exec.CommandContext(ctx, "git", "config", "--get-urlmatch", "http.followRedirects", u)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != "false" {
+			return errRedirectsAllowed
+		}
+	}
+	return nil
 }
 
 // knownHostsPath is the server's own known_hosts file for its ssh client.
