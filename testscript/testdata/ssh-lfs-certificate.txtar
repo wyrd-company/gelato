@@ -26,10 +26,13 @@ rsoft git-lfs-transfer repo1 download
 stdout '000eversion=1\n000clocking\n0000'
 ! rsoft git-lfs-transfer repo1 upload
 cmp stderr errauth.txt
+# a repository the certificate cannot read answers like a missing one
 ! rsoft git-lfs-transfer repo1p download
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
+! rsoft git-lfs-transfer ghost download
+cmp stderr errrepo.txt
 ! nsoft git-lfs-transfer repo1 download
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
 
 # Object IDs that are not SHA-256 hex digests are refused before storage is
 # used: batch and get-object answer 400, verify-object answers 409.
@@ -92,6 +95,8 @@ stderr 'locks need a user account on this server'
 
 -- errauth.txt --
 Error: you are not authorized to do this
+-- errrepo.txt --
+Error: invalid repo
 -- download-bad-oid.pkt --
 000eversion 1
 0000000abatch

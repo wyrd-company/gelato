@@ -43,7 +43,7 @@ stderr 'unauthorized'
 ! usoft repo import anon-key-import https://example.com/remote.git
 stderr 'unauthorized'
 ! ugit -C work push ssh://localhost:$SSH_PORT/anon-key-push main
-stderr 'unauthorized'
+stderr 'you are not authorized'
 ! soft repo info anon-key
 stderr 'repository not found'
 ! soft repo info anon-key-push
