@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/test"
@@ -447,29 +448,22 @@ func lfsObjectPath(cfg *config.Config, repo proto.Repository, p lfs.Pointer) str
 	return filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10), "objects", filepath.FromSlash(p.RelativePath()))
 }
 
-// TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects checks that,
-// while an object is being downloaded, nothing is at the object's name: the
-// object becomes readable there only once its size and hash are checked.
-// The object here is recorded but missing from storage, the case in which
-// readers would serve whatever is at that name.
-func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
-	be, cfg := newImportBackend(t)
-	objects := lfsObjects("paused", 1)
-	o := objects[0]
-	repo := repositoryWithLFSPointers(t, be, "lfs-paused", objects)
-	if err := be.store.CreateLFSObject(be.ctx, be.db, repo.ID(), o.pointer.Oid, o.pointer.Size); err != nil {
-		t.Fatal(err)
-	}
+// pausedLFSDownload starts fetching repo's one object o from an LFS server
+// that sends the object's content only as the test supplies it. send passes
+// the next part of the content and returns once the fetch has read it;
+// finish ends the content and returns the fetch's result.
+func pausedLFSDownload(t *testing.T, be *Backend, repo proto.Repository, o lfsObject) (send func(string), finish func() error) {
+	t.Helper()
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
-	client := &fakeLFSClient{answer: answerWith(objects), body: func(lfs.Pointer) io.ReadCloser { return pr }}
+	client := &fakeLFSClient{answer: answerWith([]lfsObject{o}), body: func(lfs.Pointer) io.ReadCloser { return pr }}
 	done := make(chan error, 1)
 	go func() { done <- StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client) }()
 
 	// A pipe write returns once the reader has taken the bytes. The fetch
 	// must take them; if it ends or stalls first, the test fails.
-	write := func(b string) {
+	send = func(b string) {
 		t.Helper()
 		wrote := make(chan error, 1)
 		go func() { _, err := pw.Write([]byte(b)); wrote <- err }()
@@ -484,20 +478,116 @@ func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
 			t.Fatal("fetch did not read the object within 30s")
 		}
 	}
+	finish = func() error {
+		t.Helper()
+		_ = pw.Close()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(30 * time.Second):
+			t.Fatal("fetch did not end within 30s of the object's end")
+			return nil
+		}
+	}
+	return send, finish
+}
 
+// TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects checks that,
+// while an object is being downloaded, nothing is at the object's name: the
+// object becomes readable there only once its size and hash are checked.
+// The object here is recorded but missing from storage, the case in which
+// readers would serve whatever is at that name.
+func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("paused", 1)
+	o := objects[0]
+	repo := repositoryWithLFSPointers(t, be, "lfs-paused", objects)
+	if err := be.store.CreateLFSObject(be.ctx, be.db, repo.ID(), o.pointer.Oid, o.pointer.Size); err != nil {
+		t.Fatal(err)
+	}
+
+	send, finish := pausedLFSDownload(t, be, repo, o)
 	half := len(o.content) / 2
-	write(o.content[:half])
+	send(o.content[:half])
 	if _, err := os.Stat(lfsObjectPath(cfg, repo, o.pointer)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("object's name during the download: %v, want nothing there", err)
 	}
-	write(o.content[half:])
-	_ = pw.Close()
+	send(o.content[half:])
 
-	if err := <-done; err != nil {
+	if err := finish(); err != nil {
 		t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
 	}
 	got, err := os.ReadFile(lfsObjectPath(cfg, repo, o.pointer))
 	if err != nil || string(got) != o.content {
+		t.Errorf("stored object = %q, %v; want %q", got, err, o.content)
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsDownloadsOutsideTransaction checks that an
+// object is downloaded and verified with no database transaction open, and
+// that it is recorded and moved to its name together afterwards. While the
+// download is paused midway, another write to the database completes, no
+// connection to the test's PostgreSQL database is in a transaction, and the
+// object is neither recorded nor at its name.
+func TestStoreRepoMissingLFSObjectsDownloadsOutsideTransaction(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("boundary", 1)
+	o := objects[0]
+	repo := repositoryWithLFSPointers(t, be, "lfs-boundary", objects)
+	name := lfsObjectPath(cfg, repo, o.pointer)
+	recorded := func() bool {
+		t.Helper()
+		_, err := be.store.GetLFSObjectByOid(be.ctx, be.db, repo.ID(), o.pointer.Oid)
+		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+
+	send, finish := pausedLFSDownload(t, be, repo, o)
+	half := len(o.content) / 2
+	send(o.content[:half])
+
+	wrote := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(be.ctx, 10*time.Second)
+		defer cancel()
+		_, err := be.CreateUser(ctx, "writer", proto.UserOptions{})
+		wrote <- err
+	}()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Errorf("database write during the download: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Error("database write during the download did not finish within 15s")
+	}
+	if be.db.DriverName() == "postgres" {
+		var open int
+		if err := be.db.GetContext(be.ctx, &open, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND state LIKE 'idle in transaction%'`); err != nil {
+			t.Fatal(err)
+		}
+		if open != 0 {
+			t.Errorf("%d connections in a transaction during the download, want 0", open)
+		}
+	}
+	if recorded() {
+		t.Error("object recorded during the download")
+	}
+	if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("object's name during the download: %v, want nothing there", err)
+	}
+
+	send(o.content[half:])
+	if err := finish(); err != nil {
+		t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+	}
+	if !recorded() {
+		t.Error("object not recorded after the download")
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != o.content {
 		t.Errorf("stored object = %q, %v; want %q", got, err, o.content)
 	}
 }
