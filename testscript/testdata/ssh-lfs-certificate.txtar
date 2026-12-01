@@ -41,6 +41,29 @@ stdout -count=1 'status 409\n0001[0-9a-f]{4}invalid OID format\n0000'
 rsoft git-lfs-transfer repo1 download <download-bad-oid.pkt
 stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
 
+# Each command in a transfer session needs the caller's access to the
+# repository, whatever operation the session was opened for: a certificate
+# reader cannot store an object or take a lock.
+rsoft git-lfs-transfer repo1 download <write.pkt
+stdout -count=2 'status 403\n0001[0-9a-f]{4}error: forbidden: write access required\n0000'
+wsoft git-lfs-transfer repo1 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 noop\n'
+stdout 'status 404\n'
+! stdout 'lock [0-9]+\n'
+
+# A certificate writer stores objects. A lock belongs to a user account, which
+# a certificate identity does not have, so certificate locks are refused.
+wsoft git-lfs-transfer repo1 upload <write.pkt
+# put-object answers 200, right after the version answer
+stdout 'status 200\n00010000[0-9a-f]{4}status 200\n0000'
+stdout 'status 403\n0001[0-9a-f]{4}error: forbidden: locks need a user account on this server\n0000'
+csoft git-lfs-transfer repo1 upload <lock.pkt
+stdout 'status 403\n0001[0-9a-f]{4}error: forbidden: locks need a user account on this server\n0000'
+rsoft git-lfs-transfer repo1 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 download\n'
+stdout 'status 200\n[0-9a-f]{4}size=11\n0001[0-9a-f]{4}lfs object\n0000'
+! stdout 'lock [0-9]+\n'
+
 # a certificate writer pushes LFS objects over SSH
 mkdir ./repo1
 wgit -c init.defaultBranch=master -C repo1 init
@@ -60,6 +83,10 @@ exists repo1c/README.md
 cmp repo1c/foo.png repo1/foo.png
 cmp repo1c/bar.png repo1/bar.png
 
+# git-lfs reports the refused lock
+! wgit -C repo1 lfs lock foo.png
+stderr 'locks need a user account on this server'
+
 # stop the server
 [windows] stopserver
 
@@ -77,4 +104,27 @@ Error: you are not authorized to do this
 00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
 00000053verify-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 000bsize=2
+00000009quit
+-- write.pkt --
+000eversion 1
+00000050put-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+000csize=11
+0001000flfs object
+00000009lock
+001bpath=assets/locked.bin
+001erefname=refs/heads/master
+00000009quit
+-- check.pkt --
+000eversion 1
+0000000abatch
+0001004824c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11
+00000050get-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+0000000elist-lock
+00000009quit
+-- lock.pkt --
+000eversion 1
+00000009lock
+001bpath=assets/locked.bin
+001erefname=refs/heads/master
+0000000elist-lock
 00000009quit

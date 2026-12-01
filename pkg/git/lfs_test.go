@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/git-lfs-transfer/transfer"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 )
 
@@ -25,10 +26,11 @@ var malformedOids = []string{
 }
 
 // The SSH transfer backend refuses a malformed object ID before it uses the
-// store or storage. The backend is zero-valued, so any use of either panics,
-// and the test reports that panic instead of the expected error.
+// store or storage. The backend has no store or storage, so any use of
+// either panics, and the test reports that panic instead of the expected
+// error. The caller has admin access, so no access check refuses first.
 func TestLFSTransferRefusesMalformedOid(t *testing.T) {
-	var backend lfsTransfer
+	backend := lfsTransfer{access: access.AdminAccess}
 	for _, oid := range malformedOids {
 		t.Run(oid, func(t *testing.T) {
 			if err := noPanic(func() error { _, _, err := backend.Download(oid, nil); return err }); !errors.Is(err, errInvalidOid) {

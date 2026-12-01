@@ -13,6 +13,7 @@ import (
 
 	"charm.land/log/v2"
 	"github.com/charmbracelet/git-lfs-transfer/transfer"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
@@ -31,9 +32,36 @@ type lfsTransfer struct {
 	logger  *log.Logger
 	storage storage.Storage
 	repo    proto.Repository
+	// access is the caller's access level for repo. The processor runs any
+	// command the client sends, whatever operation the session was opened
+	// for, so each command checks the level it needs.
+	access access.AccessLevel
 }
 
 var _ transfer.Backend = &lfsTransfer{}
+
+var (
+	// errReadAccess refuses a command that reads objects or locks.
+	errReadAccess = fmt.Errorf("%w: read access required", transfer.ErrForbidden)
+	// errWriteAccess refuses a command that stores objects or changes locks.
+	errWriteAccess = fmt.Errorf("%w: write access required", transfer.ErrForbidden)
+	// errNoLockOwner refuses a lock to a caller with no user account on this
+	// server: an anonymous caller or a certificate identity. A lock belongs to
+	// a stored user.
+	errNoLockOwner = fmt.Errorf("%w: locks need a user account on this server", transfer.ErrForbidden)
+)
+
+// authorize returns an error unless the caller has at least level access to
+// the repository.
+func (t *lfsTransfer) authorize(level access.AccessLevel) error {
+	if t.access >= level {
+		return nil
+	}
+	if level >= access.ReadWriteAccess {
+		return errWriteAccess
+	}
+	return errReadAccess
+}
 
 // errInvalidOid is returned for an object ID that is not a SHA-256 hex
 // digest. Object IDs name storage paths, so no other ID reaches storage.
@@ -45,7 +73,8 @@ var errInvalidOid = fmt.Errorf("%w: %w", transfer.ErrParseError, lfs.ErrInvalidO
 
 // LFSTransfer is a Git LFS transfer service handler.
 // ctx is expected to have proto.User, *backend.Backend, *log.Logger,
-// *config.Config, *db.DB, and store.Store.
+// *config.Config, *db.DB, store.Store, and the caller's access.AccessLevel
+// for the repository. Without an access level every command is refused.
 // The first arg in cmd.Args should be the repo path.
 // The second arg in cmd.Args should be the LFS operation (download or upload).
 func LFSTransfer(ctx context.Context, cmd ServiceCommand) error {
@@ -89,13 +118,22 @@ func LFSTransfer(ctx context.Context, cmd ServiceCommand) error {
 		logger:  logger,
 		storage: storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID)),
 		repo:    repo,
+		access:  access.FromContext(ctx),
 	}, &lfsLogger{logger})
 
 	return processor.ProcessCommands(op)
 }
 
 // Batch implements transfer.Backend.
-func (t *lfsTransfer) Batch(_ string, pointers []transfer.BatchItem, _ transfer.Args) ([]transfer.BatchItem, error) {
+func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer.Args) ([]transfer.BatchItem, error) {
+	level := access.ReadOnlyAccess
+	if op == lfs.OperationUpload {
+		level = access.ReadWriteAccess
+	}
+	if err := t.authorize(level); err != nil {
+		return pointers, err
+	}
+
 	for i := range pointers {
 		p := transfer.Pointer{Oid: pointers[i].Oid, Size: pointers[i].Size}
 		if !p.IsValid() {
@@ -126,6 +164,10 @@ func (t *lfsTransfer) Batch(_ string, pointers []transfer.BatchItem, _ transfer.
 
 // Download implements transfer.Backend.
 func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int64, error) {
+	if err := t.authorize(access.ReadOnlyAccess); err != nil {
+		return nil, 0, err
+	}
+
 	p := transfer.Pointer{Oid: oid}
 	if !p.IsValid() {
 		return nil, 0, errInvalidOid
@@ -148,13 +190,19 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 
 // Upload implements transfer.Backend.
 func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Args) error {
-	p := transfer.Pointer{Oid: oid}
-	if !p.IsValid() {
-		return errInvalidOid
-	}
-
 	if r == nil {
 		return fmt.Errorf("no reader: %w", transfer.ErrMissingData)
+	}
+
+	if err := t.authorize(access.ReadWriteAccess); err != nil {
+		discard(r)
+		return err
+	}
+
+	p := transfer.Pointer{Oid: oid}
+	if !p.IsValid() {
+		discard(r)
+		return errInvalidOid
 	}
 
 	tempDir := "incomplete"
@@ -197,8 +245,18 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	return nil
 }
 
+// discard reads the rest of an upload the server refuses, so the session's
+// next packet is the client's next command and not the refused content.
+func discard(r io.Reader) {
+	_, _ = io.Copy(io.Discard, r)
+}
+
 // Verify implements transfer.Backend.
 func (t *lfsTransfer) Verify(oid string, size int64, _ transfer.Args) (transfer.Status, error) {
+	if err := t.authorize(access.ReadOnlyAccess); err != nil {
+		return nil, err
+	}
+
 	p := transfer.Pointer{Oid: oid}
 	if !p.IsValid() {
 		return transfer.NewStatus(transfer.StatusConflict, "invalid OID format"), nil
@@ -229,27 +287,42 @@ type lfsLockBackend struct {
 
 var _ transfer.LockBackend = (*lfsLockBackend)(nil)
 
-// LockBackend implements transfer.Backend.
+// LockBackend implements transfer.Backend. The processor calls the returned
+// backend without checking it, so it is never nil; a caller with no user
+// (anonymous) gets one that holds no locks.
 func (t *lfsTransfer) LockBackend(args transfer.Args) transfer.LockBackend {
-	user := proto.UserFromContext(t.ctx)
-	if user == nil {
-		t.logger.Errorf("no user in context while creating lock backend, repo %s", t.repo.Name())
-		return nil
-	}
+	return &lfsLockBackend{t, args, proto.UserFromContext(t.ctx)}
+}
 
-	return &lfsLockBackend{t, args, user}
+// ownerID returns the database ID of the caller, who owns the locks they
+// take. Anonymous callers and certificate identities have no user in the
+// database (a certificate identity's ID is negative), so they own no locks.
+func (l *lfsLockBackend) ownerID() (int64, bool) {
+	if l.user == nil || l.user.ID() <= 0 {
+		return 0, false
+	}
+	return l.user.ID(), true
 }
 
 // Create implements transfer.LockBackend.
 func (l *lfsLockBackend) Create(path string, refname string) (transfer.Lock, error) {
+	if err := l.authorize(access.ReadWriteAccess); err != nil {
+		return nil, err
+	}
+
+	userID, ok := l.ownerID()
+	if !ok {
+		return nil, errNoLockOwner
+	}
+
 	var lock LFSLock
 	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
-		if err := l.store.CreateLFSLockForUser(l.ctx, tx, l.repo.ID(), l.user.ID(), path, refname); err != nil {
+		if err := l.store.CreateLFSLockForUser(l.ctx, tx, l.repo.ID(), userID, path, refname); err != nil {
 			return db.WrapError(err)
 		}
 
 		var err error
-		lock.lock, err = l.store.GetLFSLockForUserPath(l.ctx, tx, l.repo.ID(), l.user.ID(), path)
+		lock.lock, err = l.store.GetLFSLockForUserPath(l.ctx, tx, l.repo.ID(), userID, path)
 		if err != nil {
 			return db.WrapError(err)
 		}
@@ -272,6 +345,15 @@ func (l *lfsLockBackend) Create(path string, refname string) (transfer.Lock, err
 
 // FromID implements transfer.LockBackend.
 func (l *lfsLockBackend) FromID(id string) (transfer.Lock, error) {
+	if err := l.authorize(access.ReadOnlyAccess); err != nil {
+		return nil, err
+	}
+
+	userID, ok := l.ownerID()
+	if !ok {
+		return nil, transfer.ErrNotFound
+	}
+
 	var lock LFSLock
 	iid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
@@ -280,7 +362,7 @@ func (l *lfsLockBackend) FromID(id string) (transfer.Lock, error) {
 
 	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
 		var err error
-		lock.lock, err = l.store.GetLFSLockForUserByID(l.ctx, tx, l.repo.ID(), l.user.ID(), iid)
+		lock.lock, err = l.store.GetLFSLockForUserByID(l.ctx, tx, l.repo.ID(), userID, iid)
 		if err != nil {
 			return db.WrapError(err)
 		}
@@ -302,11 +384,20 @@ func (l *lfsLockBackend) FromID(id string) (transfer.Lock, error) {
 
 // FromPath implements transfer.LockBackend.
 func (l *lfsLockBackend) FromPath(path string) (transfer.Lock, error) {
+	if err := l.authorize(access.ReadOnlyAccess); err != nil {
+		return nil, err
+	}
+
+	userID, ok := l.ownerID()
+	if !ok {
+		return nil, transfer.ErrNotFound
+	}
+
 	var lock LFSLock
 
 	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
 		var err error
-		lock.lock, err = l.store.GetLFSLockForUserPath(l.ctx, tx, l.repo.ID(), l.user.ID(), path)
+		lock.lock, err = l.store.GetLFSLockForUserPath(l.ctx, tx, l.repo.ID(), userID, path)
 		if err != nil {
 			return db.WrapError(err)
 		}
@@ -328,6 +419,10 @@ func (l *lfsLockBackend) FromPath(path string) (transfer.Lock, error) {
 
 // Range implements transfer.LockBackend.
 func (l *lfsLockBackend) Range(cursor string, limit int, fn func(transfer.Lock) error) (string, error) {
+	if err := l.authorize(access.ReadOnlyAccess); err != nil {
+		return "", err
+	}
+
 	var nextCursor string
 	var locks []*LFSLock
 
@@ -382,8 +477,18 @@ func (l *lfsLockBackend) Range(cursor string, limit int, fn func(transfer.Lock) 
 	return nextCursor, nil
 }
 
-// Unlock implements transfer.LockBackend.
+// Unlock implements transfer.LockBackend. A caller can only remove their
+// own lock, and only with write access, as over HTTP.
 func (l *lfsLockBackend) Unlock(lock transfer.Lock) error {
+	if err := l.authorize(access.ReadWriteAccess); err != nil {
+		return err
+	}
+
+	userID, ok := l.ownerID()
+	if !ok {
+		return transfer.ErrNotFound
+	}
+
 	id, err := strconv.ParseInt(lock.ID(), 10, 64)
 	if err != nil {
 		return err
@@ -391,7 +496,7 @@ func (l *lfsLockBackend) Unlock(lock transfer.Lock) error {
 
 	err = l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
 		return db.WrapError(
-			l.store.DeleteLFSLockForUserByID(l.ctx, tx, l.repo.ID(), l.user.ID(), id),
+			l.store.DeleteLFSLockForUserByID(l.ctx, tx, l.repo.ID(), userID, id),
 		)
 	})
 	if err != nil {

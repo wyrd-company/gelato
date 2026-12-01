@@ -320,6 +320,11 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 			args[1],
 		}
 
+		// A transfer session runs whatever commands the client sends, not
+		// only those of the operation it was opened for, so the transfer
+		// checks the caller's access for each command.
+		ctx = access.WithContext(ctx, accessLevel)
+
 		switch service {
 		case git.LFSTransferService:
 			lfsTransferCounter.WithLabelValues(name, operation).Inc()
