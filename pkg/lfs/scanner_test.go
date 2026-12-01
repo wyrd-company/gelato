@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,12 +42,14 @@ func TestSearchPointerBlobsStopsWhenCancelled(t *testing.T) {
 		close(done)
 	}()
 
-	// Take one pointer, then stop reading, as a caller that fails does.
+	// Take one pointer, then stop reading, as a caller that fails does, and
+	// cancel once the search is waiting to send the next one.
 	select {
 	case <-pointers:
 	case <-time.After(30 * time.Second):
 		t.Fatal("no pointer found")
 	}
+	waitForPointerSend(t)
 	cancel()
 
 	select {
@@ -53,4 +57,24 @@ func TestSearchPointerBlobsStopsWhenCancelled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the pointer search did not return after its context was cancelled")
 	}
+}
+
+// waitForPointerSend waits until the goroutine that sends found pointers is
+// blocked, waiting for a reader.
+func waitForPointerSend(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	buf := make([]byte, 1<<20)
+	for time.Now().Before(deadline) {
+		n := runtime.Stack(buf, true)
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			header, _, _ := strings.Cut(g, "\n")
+			if strings.Contains(g, "lfs.createPointerResultsFromCatFileBatch(") &&
+				(strings.Contains(header, "[chan send") || strings.Contains(header, "[select")) {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("the pointer search never waited to send a pointer")
 }
