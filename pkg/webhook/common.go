@@ -101,6 +101,19 @@ type Commit struct {
 	Timestamp time.Time `json:"timestamp" url:"timestamp"`
 }
 
+// sender returns the sender of an event that user caused: the user's ID and
+// username. A user authenticated with an OpenBao SSH certificate has a
+// negative ID. A caller with no stored user, such as the holder of a
+// configured admin key that belongs to no user, has an empty sender (ID 0 and
+// no username).
+func sender(user proto.User) User {
+	if user == nil {
+		return User{}
+	}
+
+	return User{ID: user.ID(), Username: user.Username()}
+}
+
 // repositoryOwner returns the owner of repo for an event payload. A
 // repository created by a user authenticated with an OpenBao SSH certificate
 // has no owning user, and its payload owner is left empty (ID 0).
