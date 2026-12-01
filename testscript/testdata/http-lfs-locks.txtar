@@ -1,0 +1,53 @@
+# vi: set ft=conf
+
+# Git LFS lock IDs are looked up within the repository in the request.
+
+# FIXME: don't skip windows
+[windows] skip 'curl makes github actions hang'
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# the admin and user1 each own a private repository
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+soft repo create admin-repo -p
+usoft repo create user1-repo -p
+
+# access tokens
+soft token create --expires-in '1h' 'locks'
+stdout 'ss_*'
+cp stdout tokenfile
+envfile TOKEN=tokenfile
+usoft token create 'locks'
+stdout 'ss_*'
+cp stdout utokenfile
+envfile UTOKEN=utokenfile
+
+# the admin locks a file in admin-repo
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"path":"assets/admin-only.bin","ref":{"name":"refs/heads/main"}}' http://$TOKEN@localhost:$HTTP_PORT/admin-repo.git/info/lfs/locks
+stdout '"id":"1","path":"assets/admin-only.bin"'
+
+# in user1-repo that lock ID reads as not found
+curl -H 'Accept: application/vnd.git-lfs+json' http://$UTOKEN@localhost:$HTTP_PORT/user1-repo.git/info/lfs/locks?id=1
+stdout '"message":"lock not found"'
+! stdout 'admin-only'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"force":false}' http://$UTOKEN@localhost:$HTTP_PORT/user1-repo.git/info/lfs/locks/1/unlock
+stdout '"message":"lock not found"'
+! stdout 'admin-only'
+
+# also for the server admin, with or without force
+curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@localhost:$HTTP_PORT/user1-repo.git/info/lfs/locks?id=1
+stdout '"message":"lock not found"'
+! stdout 'admin-only'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"force":true}' http://$TOKEN@localhost:$HTTP_PORT/user1-repo.git/info/lfs/locks/1/unlock
+stdout '"message":"lock not found"'
+! stdout 'admin-only'
+
+# in admin-repo the lock is found, still held
+curl -H 'Accept: application/vnd.git-lfs+json' http://$TOKEN@localhost:$HTTP_PORT/admin-repo.git/info/lfs/locks?id=1
+stdout '"id":"1","path":"assets/admin-only.bin".*"owner":\{"name":"admin"\}'
+
+# stop the server
+[windows] stopserver
