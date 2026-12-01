@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -199,5 +200,73 @@ func TestMirrorSyncOverSSH(t *testing.T) {
 				t.Errorf("refused sync made %d ssh connections, want 0", srv.Connections())
 			}
 		})
+	}
+}
+
+// oldGitChild marks the child process of TestMirrorSyncStopsWhenGitIsTooOld.
+const oldGitChild = "GELATO_TEST_MIRROR_OLD_GIT"
+
+// TestMirrorSyncStopsWhenGitIsTooOld checks that a mirror sync does nothing
+// when the installed git is too old to apply the checks on remotes. The git
+// version is read once per process, so the sync runs in a child process whose
+// git reports an old version.
+func TestMirrorSyncStopsWhenGitIsTooOld(t *testing.T) {
+	if os.Getenv(oldGitChild) == "1" {
+		mirrorSyncWithOldGit(t)
+		return
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nif [ \"$1\" = version ] || [ \"$1\" = --version ]; then\n  echo 'git version 2.30.2'\n  exit 0\nfi\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMirrorSyncStopsWhenGitIsTooOld$", "-test.v") //nolint:gosec
+	cmd.Env = append(os.Environ(), oldGitChild+"=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("mirror sync with an old git: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestMirrorSyncStopsWhenGitIsTooOld") {
+		t.Fatalf("child did not run the sync:\n%s", out)
+	}
+}
+
+// mirrorSyncWithOldGit runs one mirror sync of a mirror that would sync over
+// ssh if git were new enough, and checks that it made no connection.
+func mirrorSyncWithOldGit(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	h := newMirrorHarness(t)
+	if reason := h.be.ImportsDisabledReason(); reason == "" {
+		t.Fatal("imports are on with an old git, want them off")
+	}
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := h.mirror(t, "mirror", admin, [2]string{"origin", "ssh://git@" + srv.Addr + "/source.git"})
+
+	h.sync()
+
+	if n := srv.Connections(); n != 0 {
+		t.Errorf("mirror sync with an old git made %d ssh connections, want 0", n)
+	}
+	if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "refs/heads/main")); got != "" {
+		t.Errorf("mirror synced main (%s) with an old git", got)
 	}
 }
