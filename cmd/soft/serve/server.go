@@ -9,7 +9,7 @@ import (
 
 	"charm.land/log/v2"
 
-	"github.com/charmbracelet/ssh"
+	"charm.land/ssh"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/cron"

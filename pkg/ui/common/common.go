@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"charm.land/log/v2"
+	"charm.land/ssh"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/charmbracelet/ssh"
 	zone "github.com/lrstanley/bubblezone/v2"
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/backend"
