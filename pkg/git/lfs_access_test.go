@@ -25,12 +25,14 @@ import (
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	"golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 )
 
-// transferFixture is a migrated SQLite database with a public repository
-// owned by "owner", in a context wired the way the SSH server wires it.
+// transferFixture is a migrated database of its own, of the kind the
+// environment selects, with a public repository owned by "owner", in a
+// context wired the way the SSH server wires it.
 type transferFixture struct {
 	ctx   context.Context
 	be    *backend.Backend
@@ -48,17 +50,14 @@ func newTransferFixture(t *testing.T) *transferFixture {
 	dp := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.DataPath = dp
-	cfg.DB.Driver = "sqlite"
-	cfg.DB.DataSource = dp + "/test.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
 	cfg.LFS.Enabled = true
 	cfg.LFS.SSHEnabled = true
 	ctx = config.WithContext(ctx, cfg)
 
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dbx.Close() })
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
 		t.Fatal(err)
 	}

@@ -22,11 +22,12 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	"golang.org/x/crypto/ssh"
 )
 
-// mirrorHarness is a backend on a fresh SQLite database with the context the
-// mirror job runs in.
+// mirrorHarness is a backend on a database of its own, of the kind the
+// environment selects, with the context the mirror job runs in.
 type mirrorHarness struct {
 	ctx context.Context
 	cfg *config.Config
@@ -42,11 +43,7 @@ func newMirrorHarness(t *testing.T) *mirrorHarness {
 		t.Fatal(err)
 	}
 	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(io.Discard))
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dbx.Close() })
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
 		t.Fatal(err)
 	}

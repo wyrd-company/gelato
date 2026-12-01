@@ -2,41 +2,21 @@ package migrate
 
 import (
 	"context"
-	"fmt"
-	"math/rand"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 )
 
-// openMigrationTestDB opens an empty database the way the server would. It is
-// SQLite with foreign keys enforced, unless the environment selects Postgres
-// as it does for the testscripts (GELATO_DB_DRIVER=postgres and
-// GELATO_DB_DATA_SOURCE naming a server); then it is a new database on that
-// server, dropped when the test ends.
+// openMigrationTestDB opens an empty database of its own, of the kind the
+// environment selects, as the testscripts read it.
 func openMigrationTestDB(ctx context.Context, t *testing.T) *db.DB {
 	t.Helper()
-
-	cfg := migrationTestConfig(t)
-	t.Logf("database driver: %s", cfg.DB.Driver)
-	switch cfg.DB.Driver {
-	case "postgres":
-		return openPostgresTestDB(ctx, t, cfg.DB.DataSource)
-	default:
-		dsn := filepath.Join(t.TempDir(), "gelato.db") + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
-		dbx, err := db.Open(ctx, "sqlite", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = dbx.Close() })
-		return dbx
-	}
+	return testdb.Open(ctx, t, migrationTestConfig(t))
 }
 
 // migrationTestConfig is the configuration the environment selects, as the
@@ -50,38 +30,6 @@ func migrationTestConfig(t *testing.T) *config.Config {
 		t.Fatal(err)
 	}
 	return cfg
-}
-
-func openPostgresTestDB(ctx context.Context, t *testing.T, dsn string) *db.DB {
-	t.Helper()
-
-	admin, err := db.Open(ctx, "postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	name := fmt.Sprintf("gelato_migrate_test_%d", rand.New(rand.NewSource(time.Now().UnixNano())).Int63()) //nolint:gosec
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	dbx, err := db.Open(ctx, "postgres", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = dbx.Close()
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+name); err != nil {
-			t.Errorf("drop test database %s: %v", name, err)
-		}
-	})
-	return dbx
 }
 
 // migrateThrough runs the migrations up to and including version.

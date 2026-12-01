@@ -29,6 +29,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -62,6 +63,11 @@ func newAdminHarness(t *testing.T) *adminHarness {
 
 	cfg := config.DefaultConfig()
 	cfg.DataPath = t.TempDir()
+	// The environment selects the database, as it does for the testscripts;
+	// the settings below are the harness's own.
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
 	cfg.OpenBao.Enabled = true
 	cfg.OpenBao.PublicKeyURL = openbao.URL
 	cfg.OpenBao.AllowInsecureHTTP = true
@@ -73,12 +79,7 @@ func newAdminHarness(t *testing.T) *adminHarness {
 	ctx := config.WithContext(context.Background(), cfg)
 	ctx = log.WithContext(ctx, log.New(io.Discard))
 
-	// Open the database the way the server does, with foreign keys enforced.
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dbx.Close() })
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
 		t.Fatal(err)
 	}

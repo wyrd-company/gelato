@@ -2,12 +2,7 @@ package backend
 
 import (
 	"context"
-	"fmt"
-	"math/rand"
-	"net/url"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -16,6 +11,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 )
 
 // testServer is a backend over a migrated, empty database, with the context a
@@ -44,20 +40,7 @@ func newTestServer(t *testing.T) *testServer {
 	}
 	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(t.Output()))
 
-	t.Logf("database driver: %s", cfg.DB.Driver)
-	var dbx *db.DB
-	switch cfg.DB.Driver {
-	case "postgres":
-		dbx = openPostgresTestDB(ctx, t, cfg.DB.DataSource)
-	default:
-		dsn := filepath.Join(cfg.DataPath, "gelato.db") + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
-		var err error
-		dbx, err = db.Open(ctx, "sqlite", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = dbx.Close() })
-	}
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
 		t.Fatal(err)
 	}
@@ -86,36 +69,4 @@ func startTestServer(t *testing.T, cfg *config.Config, dbx *db.DB) *testServer {
 	}
 	ctx = proto.WithUserContext(ctx, admin)
 	return &testServer{be: be, cfg: cfg, db: dbx, ctx: ctx}
-}
-
-func openPostgresTestDB(ctx context.Context, t *testing.T, dsn string) *db.DB {
-	t.Helper()
-
-	admin, err := db.Open(ctx, "postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-
-	name := fmt.Sprintf("gelato_backend_test_%d", rand.New(rand.NewSource(time.Now().UnixNano())).Int63()) //nolint:gosec
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	dbx, err := db.Open(ctx, "postgres", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = dbx.Close()
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+name); err != nil {
-			t.Errorf("drop test database %s: %v", name, err)
-		}
-	})
-	return dbx
 }

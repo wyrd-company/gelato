@@ -21,11 +21,13 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	"golang.org/x/crypto/ssh"
 )
 
-// newImportBackend returns a backend on a fresh SQLite database in a
-// temporary data path, configured from the environment.
+// newImportBackend returns a backend on a database of its own, of the kind
+// the environment selects, in a temporary data path, configured from the
+// environment.
 func newImportBackend(t *testing.T) (*Backend, *config.Config) {
 	t.Helper()
 
@@ -37,11 +39,7 @@ func newImportBackend(t *testing.T) (*Backend, *config.Config) {
 		t.Fatal(err)
 	}
 	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(io.Discard))
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dbx.Close() })
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
 		t.Fatal(err)
 	}
