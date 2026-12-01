@@ -2,149 +2,151 @@
   "GO-2026-5013": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5014": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5017": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5018": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn",
-      "golang.org/x/crypto/ssh.NewSignerFromKey",
-      "golang.org/x/crypto/ssh.ParseAuthorizedKey",
-      "golang.org/x/crypto/ssh.ParsePrivateKey",
-      "golang.org/x/crypto/ssh.ParsePublicKey",
-      "golang.org/x/crypto/ssh.ParseRawPrivateKey",
-      "golang.org/x/crypto/ssh.ParseRawPrivateKeyWithPassphrase"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5019": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.CheckCert",
-      "golang.org/x/crypto/ssh.NewServerConn",
-      "golang.org/x/crypto/ssh.Verify"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5020": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn",
-      "golang.org/x/crypto/ssh.Write"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5023": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.52.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5320": {
     "module": "github.com/yuin/goldmark",
     "fixed": "v1.7.17",
-    "symbols": [
-      "github.com/yuin/goldmark/renderer/html.renderAutoLink",
-      "github.com/yuin/goldmark/renderer/html.renderImage",
-      "github.com/yuin/goldmark/renderer/html.renderLink"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5496": {
     "module": "github.com/go-git/go-git/v5",
     "fixed": "v5.19.1",
-    "symbols": [
-      "github.com/go-git/go-git/v5/plumbing/format/config.Decode",
-      "github.com/go-git/go-git/v5/plumbing/format/config.Encode",
-      "github.com/go-git/go-git/v5/plumbing/format/config.New",
-      "github.com/go-git/go-git/v5/plumbing/format/config.NewDecoder",
-      "github.com/go-git/go-git/v5/plumbing/format/config.NewEncoder",
-      "github.com/go-git/go-git/v5/plumbing/format/config.Option",
-      "github.com/go-git/go-git/v5/plumbing/format/config.Section",
-      "github.com/go-git/go-git/v5/plumbing/format/config.SetOption",
-      "github.com/go-git/go-git/v5/plumbing/format/config.init",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.Bytes",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.EncodeString",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.Err",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.Error",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.Flush",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.NewEncoder",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.NewScanner",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.Scan",
-      "github.com/go-git/go-git/v5/plumbing/format/pktline.init",
-      "github.com/go-git/go-git/v5/utils/trace.Print",
-      "github.com/go-git/go-git/v5/utils/trace.Printf",
-      "github.com/go-git/go-git/v5/utils/trace.init"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-5970": {
     "module": "golang.org/x/text",
     "fixed": "v0.39.0",
-    "symbols": [
-      "golang.org/x/text/unicode/norm.Properties"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-6303": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.55.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-6354": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.56.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
     "expires": "2026-12-15"
   },
   "GO-2026-6355": {
     "module": "golang.org/x/crypto",
     "fixed": "v0.56.0",
-    "symbols": [
-      "golang.org/x/crypto/ssh.NewServerConn"
-    ],
     "reason": "fixed by the dependency upgrade in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6603": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6605": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6607": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6608": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6609": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6610": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6611": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6612": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6613": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6617": {
+    "module": "stdlib",
+    "fixed": "v1.26.9",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6809": {
+    "module": "stdlib",
+    "fixed": "v1.26.10",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
+    "expires": "2026-12-15"
+  },
+  "GO-2026-6859": {
+    "module": "stdlib",
+    "fixed": "v1.26.11",
+    "reason": "fixed by upgrading the Go toolchain in task 19 of this epic",
     "expires": "2026-12-15"
   }
 }

@@ -17,6 +17,12 @@
         "digest"
       ],
       "minimumReleaseAge": "3 days"
+    },
+    {
+      "matchDepNames": [
+        "go-task/task"
+      ],
+      "extractVersion": "^v(?<version>.+)$"
     }
   ],
   "customManagers": [
@@ -29,6 +35,27 @@
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s+version: \"(?<currentValue>[^\"]+)\"",
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s+curl[^\\n]+\\n\\s+sh -s -- -b \"\\$RUNNER_TEMP/bin\" (?<currentValue>v[^\\s]+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci\\.yml$/"
+      ],
+      "matchStrings": [
+        "https://github.com/(?<depName>wyrd-company/intentional)/releases/download/(?<currentValue>[^/]+)/intentional-linux-x86_64\\.tar\\.gz[^\\n]*\\n\\s+-o [^\\n]*\\n\\s+echo '(?<currentDigest>[a-f0-9]{64})  intentional-linux-x86_64\\.tar\\.gz'"
+      ],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/dependency-audit\\.yml$/"
+      ],
+      "matchStrings": [
+        "go install (?<depName>golang\\.org/x/vuln)/cmd/govulncheck@(?<currentValue>v[^\\s]+)"
+      ],
+      "datasourceTemplate": "go"
     }
-  ]
+  ],
+  "description": "Updates without release timestamps remain pending on the Dependency Dashboard under the strict three-day cooldown."
 }

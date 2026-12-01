@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 exceptions = json.loads((Path(__file__).parent / 'govulncheck-exceptions.json').read_text())
-result = subprocess.run(['go', 'run', 'golang.org/x/vuln/cmd/govulncheck@v1.10.0', '-json', './...'], capture_output=True, text=True)
+result = subprocess.run(['govulncheck', '-json', './...'], capture_output=True, text=True)
 if result.returncode:
     sys.stderr.write(result.stderr)
     sys.exit(result.returncode)

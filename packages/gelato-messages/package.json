@@ -1,8 +1,8 @@
 {
   "name": "@wyrd-company/gelato-messages",
   "version": "0.0.0",
-  "type": "module",
   "description": "Strongly typed Gelato NATS admin and repository event messages.",
+  "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
