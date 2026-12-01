@@ -1,6 +1,13 @@
 package webhook
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
+)
 
 // EventPayload is a webhook event payload.
 type EventPayload interface {
@@ -92,4 +99,20 @@ type Commit struct {
 	Committer Author `json:"committer" url:"committer"`
 	// Timestamp is the commit timestamp.
 	Timestamp time.Time `json:"timestamp" url:"timestamp"`
+}
+
+// repositoryOwner returns the owner of repo for an event payload. A
+// repository created by a user authenticated with an OpenBao SSH certificate
+// has no owning user, and its payload owner is left empty (ID 0).
+func repositoryOwner(ctx context.Context, repo proto.Repository) (User, error) {
+	if repo.UserID() <= 0 {
+		return User{}, nil
+	}
+
+	owner, err := store.FromContext(ctx).GetUserByID(ctx, db.FromContext(ctx), repo.UserID())
+	if err != nil {
+		return User{}, db.WrapError(err)
+	}
+
+	return User{ID: owner.ID, Username: owner.Username}, nil
 }

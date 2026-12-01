@@ -4,9 +4,7 @@ import (
 	"context"
 
 	"github.com/wyrd-company/gelato/pkg/config"
-	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/store"
 )
 
 // RepositoryEvent is a repository payload.
@@ -66,16 +64,11 @@ func NewRepositoryEvent(ctx context.Context, user proto.User, repo proto.Reposit
 	payload.Repository.SSHURL = repoURL(cfg.SSH.PublicURL, repo.Name())
 	payload.Repository.GitURL = repoURL(cfg.Git.PublicURL, repo.Name())
 
-	// Find repo owner.
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
-	owner, err := datastore.GetUserByID(ctx, dbx, repo.UserID())
+	owner, err := repositoryOwner(ctx, repo)
 	if err != nil {
-		return RepositoryEvent{}, db.WrapError(err)
+		return RepositoryEvent{}, err
 	}
-
-	payload.Repository.Owner.ID = owner.ID
-	payload.Repository.Owner.Username = owner.Username
+	payload.Repository.Owner = owner
 	payload.Repository.DefaultBranch, _ = getDefaultBranch(repo)
 
 	return payload, nil

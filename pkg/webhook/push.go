@@ -7,9 +7,7 @@ import (
 	gitm "github.com/aymanbagabas/git-module"
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/config"
-	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/store"
 )
 
 // PushEvent is a push event.
@@ -57,16 +55,11 @@ func NewPushEvent(ctx context.Context, user proto.User, repo proto.Repository, r
 	payload.Repository.SSHURL = repoURL(cfg.SSH.PublicURL, repo.Name())
 	payload.Repository.GitURL = repoURL(cfg.Git.PublicURL, repo.Name())
 
-	// Find repo owner.
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
-	owner, err := datastore.GetUserByID(ctx, dbx, repo.UserID())
+	owner, err := repositoryOwner(ctx, repo)
 	if err != nil {
-		return PushEvent{}, db.WrapError(err)
+		return PushEvent{}, err
 	}
-
-	payload.Repository.Owner.ID = owner.ID
-	payload.Repository.Owner.Username = owner.Username
+	payload.Repository.Owner = owner
 
 	// Find commits.
 	r, err := repo.Open()

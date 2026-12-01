@@ -55,18 +55,15 @@ func NewCollaboratorEvent(ctx context.Context, user proto.User, repo proto.Repos
 		},
 	}
 
-	// Find repo owner.
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
-	owner, err := datastore.GetUserByID(ctx, dbx, repo.UserID())
+	owner, err := repositoryOwner(ctx, repo)
 	if err != nil {
-		return CollaboratorEvent{}, db.WrapError(err)
+		return CollaboratorEvent{}, err
 	}
-
-	payload.Repository.Owner.ID = owner.ID
-	payload.Repository.Owner.Username = owner.Username
+	payload.Repository.Owner = owner
 	payload.Repository.DefaultBranch, _ = getDefaultBranch(repo)
 
+	dbx := db.FromContext(ctx)
+	datastore := store.FromContext(ctx)
 	collab, err := datastore.GetCollabByUsernameAndRepo(ctx, dbx, collabUsername, repo.Name())
 	if err != nil {
 		return CollaboratorEvent{}, err
