@@ -524,7 +524,7 @@ settings allow-keyless [true|false]
 
 ## `settings anon-access`
 
-Set or get the default access level for anonymous users.
+Set or get the default access level for anonymous users: callers with no account, no certificate and no configured admin key. The level sets their Git access and lets them run the repository commands that only read. At any level, anonymous users cannot create a repository or change one or its settings by command.
 
 ```text
 settings anon-access [ACCESS_LEVEL]
