@@ -1,0 +1,80 @@
+# vi: set ft=conf
+
+# Git LFS over SSH for certificate identities.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication and LFS over SSH
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+env SOFT_SERVE_LFS_SSH_ENABLED=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# an admin certificate creates the repositories
+csoft repo create repo1
+csoft repo create repo1p -p
+
+# transfer sessions follow the certificate's access
+wsoft git-lfs-transfer repo1 download
+stdout '000eversion=1\n000clocking\n0000'
+wsoft git-lfs-transfer repo1 upload
+stdout '000eversion=1\n000clocking\n0000'
+rsoft git-lfs-transfer repo1 download
+stdout '000eversion=1\n000clocking\n0000'
+! rsoft git-lfs-transfer repo1 upload
+cmp stderr errauth.txt
+! rsoft git-lfs-transfer repo1p download
+cmp stderr errauth.txt
+! nsoft git-lfs-transfer repo1 download
+cmp stderr errauth.txt
+
+# Object IDs that are not SHA-256 hex digests are refused before storage is
+# used: batch and get-object answer 400, verify-object answers 409.
+wsoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+wsoft git-lfs-transfer repo1 upload <upload-bad-oid.pkt
+stdout -count=1 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+stdout -count=1 'status 409\n0001[0-9a-f]{4}invalid OID format\n0000'
+rsoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+
+# a certificate writer pushes LFS objects over SSH
+mkdir ./repo1
+wgit -c init.defaultBranch=master -C repo1 init
+mkfile ./repo1/README.md '# Project\nfoo'
+mkfile ./repo1/foo.png 'foo'
+mkfile ./repo1/bar.png 'bar'
+wgit -C repo1 remote add origin ssh://localhost:$SSH_PORT/repo1
+wgit -C repo1 lfs install --local
+wgit -C repo1 lfs track '*.png'
+wgit -C repo1 add -A
+wgit -C repo1 commit -m 'first'
+wgit -C repo1 push origin HEAD
+
+# a certificate reader clones them over SSH
+rgit clone ssh://localhost:$SSH_PORT/repo1 repo1c
+exists repo1c/README.md
+cmp repo1c/foo.png repo1/foo.png
+cmp repo1c/bar.png repo1/bar.png
+
+# stop the server
+[windows] stopserver
+
+-- errauth.txt --
+Error: you are not authorized to do this
+-- download-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000050get-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+00000009quit
+-- upload-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000053verify-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+000bsize=2
+00000009quit

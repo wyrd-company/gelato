@@ -297,9 +297,17 @@ func cmdLoginRefused(user string, keys ...ssh.Signer) func(ts *testscript.TestSc
 	}
 }
 
-// cmdSSH runs a command over SSH, logging in with the given methods.
+// cmdSSH runs a command over SSH, logging in with the given methods. A last
+// argument of the form <file sends that file from the script to the
+// command's standard input.
 func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript, neg bool, args []string) {
 	return func(ts *testscript.TestScript, neg bool, args []string) {
+		var stdin io.Reader
+		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "<") {
+			stdin = strings.NewReader(ts.ReadFile(strings.TrimPrefix(args[n-1], "<")))
+			args = args[:n-1]
+		}
+
 		cli, err := ssh.Dial(
 			"tcp",
 			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
@@ -316,6 +324,7 @@ func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript,
 		ts.Check(err)
 		defer sess.Close()
 
+		sess.Stdin = stdin
 		sess.Stdout = ts.Stdout()
 		sess.Stderr = ts.Stderr()
 

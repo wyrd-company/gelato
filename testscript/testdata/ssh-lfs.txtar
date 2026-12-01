@@ -1,8 +1,6 @@
 # vi: set ft=conf
 
-[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt
-
-skip 'breaks with git-lfs 3.5.1'
+[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt download-bad-oid.pkt upload-bad-oid.pkt
 
 # enable ssh lfs transfer
 env SOFT_SERVE_LFS_SSH_ENABLED=true
@@ -44,6 +42,16 @@ cmp stderr errauth.txt
 ! usoft git-lfs-transfer repo1p upload
 cmp stderr errauth.txt
 
+# Object IDs that are not SHA-256 hex digests are refused before storage is
+# used: batch and get-object answer 400, verify-object answers 409.
+soft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+soft git-lfs-transfer repo1 upload <upload-bad-oid.pkt
+stdout -count=1 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+stdout -count=1 'status 409\n0001[0-9a-f]{4}invalid OID format\n0000'
+usoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+
 # push & create repo with some files, commits, tags...
 mkdir ./repo1
 git -c init.defaultBranch=master -C repo1 init
@@ -62,8 +70,8 @@ git -C repo1 push origin HEAD --tags
 # clone repo with ssh lfs-transfer
 git clone ssh://localhost:$SSH_PORT/repo1 repo1c
 exists repo1c/README.md
-exists repo1c/foo.png
-exists repo1c/bar.png
+cmp repo1c/foo.png repo1/foo.png
+cmp repo1c/bar.png repo1/bar.png
 
 # stop the server
 [windows] stopserver
@@ -76,3 +84,16 @@ Error: accepts 2 arg(s), received 1
 Error: invalid request
 -- errauth.txt --
 Error: you are not authorized to do this
+-- download-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000050get-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+00000009quit
+-- upload-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000053verify-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+000bsize=2
+00000009quit
