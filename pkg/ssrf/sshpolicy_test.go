@@ -23,9 +23,13 @@ func TestAllowedHostsMatch(t *testing.T) {
 		port    string
 		wantErr error
 	}{
-		// Hostnames match by name, case-insensitively, trailing dot ignored.
+		// Hostnames match by name as written, case-insensitively. A trailing
+		// dot is part of the name: it makes the name fully qualified.
 		{"hostname match", []string{"git.internal.example"}, "git.internal.example", "", nil},
-		{"hostname case", []string{"Git.Internal.Example"}, "git.internal.example.", "", nil},
+		{"hostname case", []string{"Git.Internal.Example"}, "git.internal.example", "", nil},
+		{"trailing dot on the remote only", []string{"git.internal.example"}, "git.internal.example.", "", ErrSSHHostNotAllowed},
+		{"trailing dot on the entry only", []string{"git.internal.example."}, "git.internal.example", "", ErrSSHHostNotAllowed},
+		{"trailing dot on both", []string{"git.internal.example."}, "Git.Internal.Example.", "", nil},
 		{"hostname mismatch", []string{"git.internal.example"}, "other.example", "", ErrSSHHostNotAllowed},
 		{"hostname subdomain is not a match", []string{"internal.example"}, "git.internal.example", "", ErrSSHHostNotAllowed},
 
@@ -124,6 +128,8 @@ func TestValidateGitRemotePolicy(t *testing.T) {
 		// With allowed hosts configured, the host must be one of them, for
 		// everyone.
 		{"ssh url allowed by name", "ssh://git@git.internal.example/x.git", listed, nil},
+		{"ssh url with a trailing dot", "ssh://git@git.internal.example./x.git", listed, ErrSSHHostNotAllowed},
+		{"scp with a trailing dot", "git@git.internal.example.:x.git", listed, ErrSSHHostNotAllowed},
 		{"ssh url allowed by cidr", "ssh://git@10.2.3.4/x.git", listed, nil},
 		{"ssh url denied", "ssh://git@evil.example/x.git", listed, ErrSSHHostNotAllowed},
 		{"ssh url denied for admin too", "ssh://git@evil.example/x.git", listedAdmin, ErrSSHHostNotAllowed},

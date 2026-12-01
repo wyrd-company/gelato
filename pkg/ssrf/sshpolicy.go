@@ -155,10 +155,12 @@ func containsAddr(hosts []allowedHost, addr netip.Addr) bool {
 	return false
 }
 
-// canonicalHostname lower-cases a hostname and drops a trailing dot, so the
-// same name written two ways compares equal.
+// canonicalHostname lower-cases a hostname. A trailing dot is kept: the
+// resolver takes a name ending in a dot as fully qualified and skips its
+// search domains, so with and without the dot a name can reach different
+// hosts.
 func canonicalHostname(host string) string {
-	return strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.ToLower(host)
 }
 
 // splitAllowedHostPort splits an allowed-host entry into its host and
