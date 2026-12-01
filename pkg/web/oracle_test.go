@@ -105,6 +105,14 @@ type oracleRequest struct {
 
 const oracleOID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+// The files the dumb HTTP requests below ask for, relative to a Git
+// directory.
+const (
+	oracleLooseObject = "objects/ab/cdef0123456789abcdef0123456789abcdef01"
+	oraclePack        = "objects/pack/pack-0123456789abcdef0123456789abcdef01234567.pack"
+	oraclePackIndex   = "objects/pack/pack-0123456789abcdef0123456789abcdef01234567.idx"
+)
+
 var oracleRequests = []oracleRequest{
 	{http.MethodGet, "/%s.git/info/refs?service=git-upload-pack", "", ""},
 	{http.MethodGet, "/%s.git/info/refs?service=git-receive-pack", "", ""},
@@ -118,6 +126,11 @@ var oracleRequests = []oracleRequest{
 	{http.MethodGet, "/%s.git/objects/info/packs", "", ""},
 	{http.MethodGet, "/%s.git/objects/info/packs?service=git-receive-pack", "", ""},
 	{http.MethodGet, "/%s.git/objects/info/packs?go-get=1", "", ""},
+	{http.MethodGet, "/%s.git/objects/info/alternates", "", ""},
+	{http.MethodGet, "/%s.git/objects/info/http-alternates", "", ""},
+	{http.MethodGet, "/%s.git/" + oracleLooseObject, "", ""},
+	{http.MethodGet, "/%s.git/" + oraclePack, "", ""},
+	{http.MethodGet, "/%s.git/" + oraclePackIndex, "", ""},
 	{http.MethodPost, "/%s.git/info/lfs/objects/batch", lfs.MediaType, `{"operation":"download","objects":[]}`},
 	{http.MethodPost, "/%s.git/info/lfs/objects/batch?service=git-receive-pack", lfs.MediaType, `{"operation":"upload","objects":[]}`},
 	{http.MethodGet, "/%s.git/info/lfs/objects/basic/" + oracleOID, "", ""},
@@ -131,6 +144,18 @@ var oracleRequests = []oracleRequest{
 	{http.MethodGet, "/%s?go-get=1", "", ""},
 	{http.MethodGet, "/%s/sub/pkg?go-get=1", "", ""},
 	{http.MethodGet, "/%s", "", ""},
+}
+
+// oracleRequestFor returns the request in oracleRequests with method and path.
+func oracleRequestFor(t *testing.T, method, path string) oracleRequest {
+	t.Helper()
+	for _, q := range oracleRequests {
+		if q.method == method && q.path == path {
+			return q
+		}
+	}
+	t.Fatalf("no request %s %s", method, path)
+	return oracleRequest{}
 }
 
 // creates reports whether the request may create a missing repository.
@@ -274,7 +299,7 @@ func TestUnreadableRepositoryAnswers(t *testing.T) {
 	stranger, err := f.be.User(f.ctx, "stranger")
 	is.NoErr(err)
 	fetch := oracleRequests[0]
-	batch := oracleRequests[12]
+	batch := oracleRequestFor(t, http.MethodPost, "/%s.git/info/lfs/objects/batch")
 
 	a := f.do(t, fetch, "secret", "")
 	is.Equal(a.code, http.StatusUnauthorized)

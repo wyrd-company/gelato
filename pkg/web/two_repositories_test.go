@@ -1,13 +1,19 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
 )
 
@@ -31,6 +37,19 @@ func TestHTTPActsOnTheRepositoryDecidedFor(t *testing.T) {
 	second, err := be.Repository(ctx, "shared.git.git.git")
 	is.NoErr(err)
 	is.Equal(second.Name(), "shared.git")
+
+	// The private repository's Git directory holds every file a dumb HTTP
+	// request below asks for, so that serving it would answer 200.
+	secondDir := filepath.Join(config.FromContext(ctx).DataPath, "repos", "shared.git.git")
+	for _, file := range []string{
+		"HEAD", "objects/info/packs", "objects/info/alternates", "objects/info/http-alternates",
+		oracleLooseObject, oraclePack, oraclePackIndex,
+	} {
+		p := filepath.Join(secondDir, filepath.FromSlash(file))
+		is.NoErr(os.MkdirAll(filepath.Dir(p), 0o755))
+		is.NoErr(os.WriteFile(p, []byte("second repository\n"), 0o644))
+	}
+
 	reader, err := be.CreateUser(ctx, "reader", proto.UserOptions{})
 	is.NoErr(err)
 	is.NoErr(be.AddCollaborator(proto.WithUserContext(ctx, owner), "shared", "reader", access.ReadWriteAccess))
@@ -47,6 +66,28 @@ func TestHTTPActsOnTheRepositoryDecidedFor(t *testing.T) {
 		}
 		q.path = strings.Replace(q.path, "/%s.git/", "/%s/", 1)
 		requests = append(requests, q)
+	}
+
+	// They reach every route the router registers for Git and LFS.
+	router := mux.NewRouter()
+	GitController(ctx, router)
+	reached := map[string]bool{}
+	for _, q := range requests {
+		var match mux.RouteMatch
+		if router.Match(httptest.NewRequestWithContext(ctx, q.method, fmt.Sprintf(q.path, "shared.git.git"), nil), &match) && match.Route != nil {
+			template, _ := match.Route.GetPathTemplate()
+			reached[template] = true
+		}
+	}
+	for _, route := range gitRoutes {
+		// The text file route, registered before it, serves
+		// objects/info/packs, so this route is never reached.
+		if route.path == "/objects/info/packs" {
+			continue
+		}
+		if template := "/{repo:.*}" + route.path; !reached[template] {
+			t.Errorf("no request reaches the route %s", template)
+		}
 	}
 
 	for _, caller := range []struct {
