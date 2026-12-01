@@ -2,11 +2,9 @@ package backend
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -222,16 +220,13 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	args := []string{"push", remote, refspec}
 
-	knownHosts := filepath.Join(d.cfg.DataPath, "ssh", "known_hosts")
-	if err := os.MkdirAll(filepath.Dir(knownHosts), 0o700); err != nil {
+	env, err := RemoteGitEnv(d.cfg)
+	if err != nil {
 		return err
 	}
 
 	cmd := git.NewCommand(args...).WithContext(ctx).WithTimeout(d.cfg.RemotePush.Timeout)
-	cmd.AddEnvs(fmt.Sprintf(`GIT_SSH_COMMAND=ssh -o UserKnownHostsFile="%s" -o StrictHostKeyChecking=accept-new -i "%s"`,
-		knownHosts,
-		d.cfg.SSH.ClientKeyPath,
-	))
+	cmd.AddEnvs(env...)
 	if _, err := cmd.RunInDir(r.Path); err != nil {
 		return err
 	}

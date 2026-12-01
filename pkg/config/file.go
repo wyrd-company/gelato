@@ -40,6 +40,13 @@ ssh:
   # authenticate the server to make git requests to ssh remotes.
   client_key_path: {{ .SSH.ClientKeyPath }}
 
+  # How the server's ssh client checks the host keys of ssh remotes it
+  # imports from, syncs or pushes to, against <data_path>/ssh/known_hosts.
+  # "accept-new" records a host key on first contact and refuses a changed
+  # one. "yes" refuses any host not already in known_hosts; use it with a
+  # known_hosts file you fill in yourself. The client never prompts.
+  client_strict_host_key_checking: "{{ .SSH.ClientStrictHostKeyChecking }}"
+
   # The maximum number of seconds a connection can take.
   # A value of 0 means no timeout.
   max_timeout: {{ .SSH.MaxTimeout }}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -168,17 +167,12 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 				Context: ctx,
 			},
 		}
-		knownHosts := filepath.Join(d.cfg.DataPath, "ssh", "known_hosts")
-		if err := os.MkdirAll(filepath.Dir(knownHosts), 0o700); err != nil {
-			d.logger.Error("failed to prepare known_hosts directory", "err", err, "path", knownHosts)
+		env, err := RemoteGitEnv(d.cfg)
+		if err != nil {
+			d.logger.Error("failed to prepare the ssh client", "err", err)
 			return err
 		}
-		copts.Envs = []string{
-			fmt.Sprintf(`GIT_SSH_COMMAND=ssh -o UserKnownHostsFile="%s" -o StrictHostKeyChecking=accept-new -i "%s"`,
-				knownHosts,
-				d.cfg.SSH.ClientKeyPath,
-			),
-		}
+		copts.Envs = env
 
 		if err := git.Clone(remote, rp, copts); err != nil {
 			d.logger.Error("failed to clone repository", "err", err, "mirror", opts.Mirror, "remote", remote, "path", rp)

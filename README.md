@@ -46,6 +46,13 @@ nats:
 remote_push:
   enabled: true
   timeout: "5m"
+
+ssh:
+  # How the server's ssh client checks host keys of ssh remotes it imports
+  # from, syncs or pushes to: "accept-new" (default) records a host key on
+  # first contact and refuses a changed one; "yes" accepts only hosts already
+  # in <data_path>/ssh/known_hosts.
+  client_strict_host_key_checking: "accept-new"
 ```
 
 When `openbao.enabled` is true, plain SSH public keys and keyboard-interactive login are rejected. SSH user certificates signed by the cached OpenBao CA are required.
