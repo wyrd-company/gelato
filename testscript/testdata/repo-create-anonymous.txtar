@@ -4,8 +4,6 @@
 # write. A repository is created by a user: a database user or a certificate.
 # See wyrd-company/gelato#28.
 
-[windows] skip 'uses a keyless SSH login and OpenSSH certificates'
-
 # start soft serve
 exec soft serve &
 # wait for the SSH and HTTP servers to start
