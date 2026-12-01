@@ -23,6 +23,18 @@
         "go-task/task"
       ],
       "extractVersion": "^v(?<version>.+)$"
+    },
+    {
+      "description": "The demo recorder installs these Debian packages from a dated snapshot that no datasource tracks.",
+      "matchFileNames": [
+        "docs/demo/Dockerfile"
+      ],
+      "matchDatasources": [
+        "deb"
+      ],
+      "prBodyNotes": [
+        "Also move `DEBIAN_SNAPSHOT` in `docs/demo/Dockerfile` to a snapshot.debian.org timestamp that has this version. The recorder build fails until it does. Then run `task demo`."
+      ]
     }
   ],
   "customManagers": [

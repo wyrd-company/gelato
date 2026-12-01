@@ -37,12 +37,20 @@ configuration, key or agent.
 The recorder is built from the VHS image, pinned by digest, which brings VHS,
 ttyd, ffmpeg, Chromium and the DejaVu Sans Mono font. The Dockerfile adds
 exact Debian versions of OpenSSH and Git, and the OpenBao CLI from the same
-pinned image as the demo stack. Renovate updates all of them: the images
-through its Dockerfile manager, and the Debian packages through a custom
-manager in [`renovate.json`](../../renovate.json).
+pinned image as the demo stack.
 
-A Debian package pin stops building when Debian replaces that version. Update
-it to the version Renovate proposes.
+APT reads only the Debian trixie archives as they were at `DEBIAN_SNAPSHOT`
+on [snapshot.debian.org](https://snapshot.debian.org), never the live
+archive. The two packages and every package they pull in are therefore the
+same on every build.
+
+Renovate updates the images through its Dockerfile manager, and proposes new
+OpenSSH and Git versions through a custom manager in
+[`renovate.json`](../../renovate.json). No datasource lists Debian snapshots,
+so the snapshot moves by hand, in the same change as the package versions:
+set `DEBIAN_SNAPSHOT` to a timestamp that has them. Renovate's pull request
+says so, and the recorder build fails with "Version ... was not found" until
+the snapshot has them.
 
 ## What it needs
 
