@@ -25,6 +25,19 @@
       "extractVersion": "^v(?<version>.+)$"
     },
     {
+      "description": "Glamour requires chroma/v2 for syntax highlighting.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/alecthomas/chroma/v2"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "The demo recorder installs these Debian packages from a dated snapshot that no datasource tracks.",
       "matchFileNames": [
         "docs/demo/Dockerfile"
