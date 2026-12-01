@@ -241,6 +241,9 @@ func gitDaemonPin(remote, host, port string, addr netip.Addr) []GitConfigEntry {
 	return []GitConfigEntry{{Key: "url." + pinned + ".insteadOf", Value: prefix}}
 }
 
+// lookupRemoteHost resolves a remote's hostname. Tests replace it.
+var lookupRemoteHost = net.DefaultResolver.LookupIPAddr
+
 // validateRemoteHost checks that a remote host is on a public address and
 // returns the address to pin.
 func validateRemoteHost(host string) (netip.Addr, error) {
@@ -269,7 +272,7 @@ func validateRemoteHost(host string) (netip.Addr, error) {
 	// The resolver's message names the server's DNS resolver, which is not
 	// the caller's to know. The fixed reason still tells them to check the
 	// hostname.
-	ips, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	ips, err := lookupRemoteHost(context.Background(), host)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("%w: cannot resolve hostname", ErrInvalidURL)
 	}

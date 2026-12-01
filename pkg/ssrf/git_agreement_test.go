@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"net/netip"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -295,36 +295,49 @@ func TestValidateGitRemoteAgreesWithGit(t *testing.T) {
 }
 
 // TestGitDaemonPinIsUsedByGit checks that git connects a git:// remote that
-// names a host to the address the check pinned, not to an address of its
-// own lookup.
+// names a host to the address the check resolved and pinned: the remote is
+// checked by ValidateGitRemote, and its own result is given to git.
 func TestGitDaemonPinIsUsedByGit(t *testing.T) {
 	probe := newGitTargetProbe(t)
 	checkProbeControls(t, probe)
 
 	for _, tc := range []struct {
-		remote, host, port, addr, wantHost, wantPort string
+		remote, addr, wantPort string
 	}{
-		{"git://example.test/repo.git", "example.test", "9418", "93.184.216.34", "93.184.216.34", "9418"},
-		{"git://example.test:9419/repo.git", "example.test", "9419", "93.184.216.34", "93.184.216.34", "9419"},
-		{"git://example.test/repo.git", "example.test", "9418", "2606:4700::1111", "2606:4700::1111", "9418"},
+		{"git://example.test/repo.git", "93.184.216.34", "9418"},
+		{"git://example.test:9419/repo.git", "93.184.216.34", "9419"},
+		{"git://example.test/repo.git", "2606:4700::1111", "9418"},
 	} {
 		t.Run(tc.remote+" "+tc.addr, func(t *testing.T) {
-			pin := gitDaemonPin(tc.remote, tc.host, tc.port, netip.MustParseAddr(tc.addr))
-			if len(pin) != 1 {
-				t.Fatalf("gitDaemonPin() = %v, want one entry", pin)
+			orig := lookupRemoteHost
+			lookupRemoteHost = func(_ context.Context, host string) ([]net.IPAddr, error) {
+				if host != "example.test" {
+					return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+				}
+				return []net.IPAddr{{IP: net.ParseIP(tc.addr)}}, nil
 			}
-			env := GitEnv(ValidatedGitRemote{Transport: GitTransportGit, Config: pin})
-			r := probe.target(t, tc.remote, env...)
+			t.Cleanup(func() { lookupRemoteHost = orig })
+
+			v, err := ValidateGitRemote(tc.remote, GitRemotePolicy{})
+			if err != nil {
+				t.Fatalf("ValidateGitRemote(%q) = %v", tc.remote, err)
+			}
+			r := probe.target(t, tc.remote, GitEnv(v)...)
 			if r.outcome != probeConnected {
 				t.Fatalf("git did not connect: %s", r.detail)
 			}
-			if r.host != tc.wantHost || r.port != tc.wantPort {
-				t.Errorf("git connects to %s port %s, want %s port %s", r.host, r.port, tc.wantHost, tc.wantPort)
+			if r.host != tc.addr || r.port != tc.wantPort {
+				t.Errorf("git connects to %s port %s, want %s port %s", r.host, r.port, tc.addr, tc.wantPort)
 			}
 		})
 	}
 
-	if pin := gitDaemonPin("git://1.1.1.1/repo.git", "1.1.1.1", "9418", netip.MustParseAddr("1.1.1.1")); len(pin) != 0 {
-		t.Errorf("an IP literal got a pin: %v", pin)
+	// An IP literal is the address that was checked, so it needs no pin.
+	v, err := ValidateGitRemote("git://1.1.1.1/repo.git", GitRemotePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Config) != 0 {
+		t.Errorf("an IP literal got a pin: %v", v.Config)
 	}
 }
