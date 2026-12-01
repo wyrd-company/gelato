@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"os"
 	"strconv"
@@ -50,6 +51,14 @@ func TestStoredDSAKeyDoesNotBlockUserLookup(t *testing.T) {
 	legacy, err := os.ReadFile("testdata/dsa.pub")
 	if err != nil {
 		t.Fatal(err)
+	}
+	legacyFields := strings.Fields(string(legacy))
+	if len(legacyFields) != 2 {
+		t.Fatal("expected a key type and base64 body in the DSA fixture")
+	}
+	legacyBytes, err := base64.StdEncoding.DecodeString(legacyFields[1])
+	if err != nil || len(legacyBytes) == 0 {
+		t.Fatal("invalid base64 body in the DSA fixture")
 	}
 	var keyID int64
 	if err := dbx.GetContext(ctx, &keyID, dbx.Rebind(`
@@ -111,6 +120,9 @@ func TestStoredDSAKeyDoesNotBlockUserLookup(t *testing.T) {
 		if !strings.Contains(logs.String(), field) {
 			t.Errorf("expected %q in the warning log", field)
 		}
+	}
+	if strings.Contains(logs.String(), legacyFields[1]) || bytes.Contains(logs.Bytes(), legacyBytes) {
+		t.Error("warning log contains DSA key material")
 	}
 
 	t.Run("remove by ID", func(t *testing.T) {
