@@ -1,0 +1,21 @@
+# vi: set ft=conf
+
+# With anonymous access set to admin-access, user commands still require
+# server-admin access, for registered users and keyless clients alike.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create developer --key "$USER1_AUTHORIZED_KEY"
+soft settings allow-keyless true
+soft settings anon-access admin-access
+
+! ksoft user list
+stderr '^Error: unauthorized$'
+! usoft user list
+stderr '^Error: unauthorized$'
+! usoft user set-admin developer true
+stderr '^Error: unauthorized$'
+
+[windows] stopserver
+[windows] ! stderr .

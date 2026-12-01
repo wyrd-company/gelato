@@ -131,6 +131,8 @@ func TestScript(t *testing.T) {
 	_, certNone := mkcert("certnone", "user:certnone")
 	certGlobalWriterKey, certGlobalWriter := mkcert("certglobalwriter", "user:certglobalwriter", "access-level:write")
 	_, certGlobalReader := mkcert("certglobalreader", "user:certglobalreader", "access-level:read")
+	// Repository admin principals, without the server-admin role.
+	_, certRepoAdmin := mkcert("certrepoadmin", "user:certrepoadmin", "repo:false:admin", "repo:read-write:admin")
 
 	// keyless logs in with keyboard-interactive and no key, which the server
 	// accepts as anonymous when allow-keyless is on.
@@ -172,6 +174,7 @@ func TestScript(t *testing.T) {
 			"gwsoft":                 cmdSoft("certglobalwriter", certGlobalWriter),
 			"gwgit":                  cmdGit(certGlobalWriterKey),
 			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
+			"rasoft":                 cmdSoft("certrepoadmin", certRepoAdmin),
 			"ksoft":                  cmdSSH("keyless", keyless),
 			"login-refused-soft":     cmdLoginRefused("admin", admin1.Signer()),
 		},
