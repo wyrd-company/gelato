@@ -38,9 +38,7 @@ func certificateIdentity(name string, principals ...string) *certauth.Identity {
 	})
 }
 
-// A collaborator's own level decides their access to a private repository;
-// the anonymous access setting still raises it on a public one.
-func TestCollaboratorLevelIsFinalOnPrivateRepository(t *testing.T) {
+func TestCollaboratorAccessLevel(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		private bool
@@ -53,8 +51,12 @@ func TestCollaboratorLevelIsFinalOnPrivateRepository(t *testing.T) {
 		{"private, read-only collaborator, anonymous read-write", true, access.ReadWriteAccess, access.ReadOnlyAccess, access.ReadOnlyAccess},
 		{"private, read-write collaborator, anonymous read-only", true, access.ReadOnlyAccess, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"private, no-access collaborator, anonymous no-access", true, access.NoAccess, access.NoAccess, access.NoAccess},
-		{"public, no-access collaborator, anonymous read-only", false, access.ReadOnlyAccess, access.NoAccess, access.ReadOnlyAccess},
-		{"public, read-only collaborator, anonymous read-write", false, access.ReadWriteAccess, access.ReadOnlyAccess, access.ReadWriteAccess},
+		{"public, no-access collaborator, anonymous read-only", false, access.ReadOnlyAccess, access.NoAccess, access.NoAccess},
+		{"public, read-only collaborator, anonymous read-write", false, access.ReadWriteAccess, access.ReadOnlyAccess, access.ReadOnlyAccess},
+		{"public, no-access collaborator, anonymous read-write", false, access.ReadWriteAccess, access.NoAccess, access.NoAccess},
+		{"public, read-only collaborator, anonymous admin", false, access.AdminAccess, access.ReadOnlyAccess, access.ReadOnlyAccess},
+		{"public, no-access collaborator, anonymous admin", false, access.AdminAccess, access.NoAccess, access.NoAccess},
+		{"public, read-write collaborator, anonymous read-only", false, access.ReadOnlyAccess, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"public, no-access collaborator, anonymous no-access", false, access.NoAccess, access.NoAccess, access.NoAccess},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,7 +76,53 @@ func TestCollaboratorLevelIsFinalOnPrivateRepository(t *testing.T) {
 			if got := s.be.AccessLevel(s.ctx, "repo", "collab"); got != tt.want {
 				t.Errorf("AccessLevel(collab) = %s, want %s", got, tt.want)
 			}
+			if !tt.private {
+				if got := s.be.AccessLevelForUser(s.ctx, "repo", nil); got != tt.anon {
+					t.Errorf("AccessLevelForUser(anonymous) = %s, want %s", got, tt.anon)
+				}
+			}
 		})
+	}
+}
+
+func TestCertificateRepositoryAccessLevel(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "team/repo", proto.RepositoryOptions{})
+	s.createTestRepo(t, "team/other", proto.RepositoryOptions{})
+	if err := s.be.SetAnonAccess(s.ctx, access.ReadOnlyAccess); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name       string
+		principals []string
+		want       access.AccessLevel
+		wantOther  access.AccessLevel
+	}{
+		{"global write", []string{"access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
+		{"global write and repository read", []string{"access-level:write", "repo:team/repo:read"}, access.ReadWriteAccess, access.ReadWriteAccess},
+		{"global write and repository none", []string{"access-level:write", "repo:team/repo:none"}, access.NoAccess, access.ReadWriteAccess},
+		{"repository no-access and global write", []string{"repo:team/repo:no-access", "access-level:write"}, access.NoAccess, access.ReadWriteAccess},
+		{"repository none and other repository write", []string{"repo:team/repo:none", "repo:team/other:write"}, access.NoAccess, access.ReadWriteAccess},
+		{"repository none and repository write", []string{"repo:team/repo:none", "repo:team/repo:write"}, access.ReadWriteAccess, access.NoAccess},
+		{"repository write and repository none", []string{"repo:team/repo:write", "repo:team/repo:none"}, access.ReadWriteAccess, access.NoAccess},
+		{"global write, repository none and repository read", []string{"access-level:write", "repo:team/repo:none", "repo:team/repo:read"}, access.ReadOnlyAccess, access.ReadWriteAccess},
+		{"server admin role and repository none", []string{"role:admin", "repo:team/repo:none"}, access.AdminAccess, access.AdminAccess},
+		{"global admin and repository none", []string{"access-level:admin", "repo:team/repo:none"}, access.AdminAccess, access.AdminAccess},
+		{"repository none and anonymous read", []string{"repo:team/repo:none"}, access.NoAccess, access.NoAccess},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			identity := certificateIdentity("cert-user", tt.principals...)
+			if got := s.be.AccessLevelForUser(s.ctx, "team/repo", identity); got != tt.want {
+				t.Errorf("AccessLevelForUser(team/repo) = %s, want %s", got, tt.want)
+			}
+			if got := s.be.AccessLevelForUser(s.ctx, "team/other", identity); got != tt.wantOther {
+				t.Errorf("AccessLevelForUser(team/other) = %s, want %s", got, tt.wantOther)
+			}
+		})
+	}
+	if got := s.be.AccessLevelForUser(s.ctx, "team/repo", nil); got != access.ReadOnlyAccess {
+		t.Errorf("AccessLevelForUser(anonymous) = %s, want %s", got, access.ReadOnlyAccess)
 	}
 }
 

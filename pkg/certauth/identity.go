@@ -86,16 +86,22 @@ func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 		return access.AdminAccess
 	}
 
-	level := access.NoAccess
+	globalLevel := access.NoAccess
+	repoLevel := access.NoAccess
+	hasRepoNone := false
 	for _, principal := range i.principals {
-		if parsed, ok := globalAccessPrincipal(principal); ok && parsed > level {
-			level = parsed
+		if level, ok := globalAccessPrincipal(principal); ok {
+			globalLevel = max(globalLevel, level)
 		}
-		if parsed, ok := repoAccessPrincipal(principal, repo); ok && parsed > level {
-			level = parsed
+		if level, ok := repoAccessPrincipal(principal, repo); ok {
+			repoLevel = max(repoLevel, level)
+			hasRepoNone = hasRepoNone || level == access.NoAccess
 		}
 	}
-	return level
+	if hasRepoNone {
+		return repoLevel
+	}
+	return max(globalLevel, repoLevel)
 }
 
 func usernameFromCertificate(cert *ssh.Certificate) string {

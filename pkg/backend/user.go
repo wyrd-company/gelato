@@ -87,19 +87,12 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 			}
 		}
 
-		// A collaborator has their own access level. The anonymous access
-		// setting can raise it only on a public repository: on a private
-		// repository the collaborator's level is final, so no-access means
-		// no access.
 		collabAccess, isCollab, err := d.IsCollaborator(ctx, repo, username)
 		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 			d.logger.Error("cannot read collaborator to decide access", "repo", repo, "username", username, "err", err)
 			return access.NoAccess
 		}
 		if isCollab {
-			if !r.IsPrivate() && anon > collabAccess {
-				return anon
-			}
 			return collabAccess
 		}
 

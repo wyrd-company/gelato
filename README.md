@@ -64,9 +64,23 @@ Supported principals:
 - `role:admin` or `admin`: full server and repository administration
 - `access-level:read` or `access-level:read-only`: read access
 - `access-level:write`, `access-level:rw`, or `access-level:read-write`: read/write access
-- `access-level:admin` or `access-level:admin-access`: admin access
+- `access-level:admin` or `access-level:admin-access`: full server and repository administration
 - `repo:<repository>:read`, `repo:<repository>:write`, or `repo:<repository>:admin`: repository-specific access
+- `repo:<repository>:none` or `repo:<repository>:no-access`: use only repository-specific grants for that repository
 - `user:<name>`, `username:<name>`, or `email:<name>`: display/logging identity
+
+Gelato applies the first matching row for the requested repository. Principal order does not matter.
+
+| Certificate principals | Access level |
+| --- | --- |
+| A server administrator principal | Admin, including when the certificate lists `none` for the repository |
+| A `none` grant for this repository and one or more access grants for the same repository | The highest access level granted for this repository |
+| A `none` grant for this repository with no other grants for it | No access |
+| Other combinations | The highest global or matching repository access level, or no access if there are no applicable grants |
+
+Certificate access comes from the certificate's principals. For database accounts, Gelato uses the collaborator's assigned level on both public and private repositories. Server administrators and repository owners have admin access.
+
+An explicit level on a public repository limits the signed-in account. Separate anonymous Git access still follows the server's anonymous setting over HTTP, the Git daemon, or SSH with a different key when plain keys are allowed.
 
 Traditional user, public key, JWT, and token SSH management commands are hidden when OpenBao auth is enabled.
 
