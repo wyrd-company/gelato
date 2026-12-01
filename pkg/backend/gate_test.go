@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/wyrd-company/gelato/git"
@@ -12,8 +13,9 @@ import (
 
 // TestImportsDisabledWithOldGit checks that when the installed git is too old
 // to apply the checks on remotes, or its version cannot be read, imports and
-// remote pushes are refused before any remote is touched, and that a new
-// enough git leaves them on.
+// remote pushes are refused before any remote is touched, for a database
+// admin and a certificate admin alike, and that a new enough git leaves them
+// on.
 func TestImportsDisabledWithOldGit(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -36,10 +38,6 @@ func TestImportsDisabledWithOldGit(t *testing.T) {
 
 			be, _ := newImportBackend(t)
 			ctx := context.Background()
-			admin, err := be.CreateUser(ctx, "gate-admin", proto.UserOptions{Admin: true})
-			if err != nil {
-				t.Fatal(err)
-			}
 
 			if got := be.ImportsDisabledReason() != ""; got != tt.disabled {
 				t.Fatalf("imports disabled = %t, want %t", got, tt.disabled)
@@ -48,24 +46,27 @@ func TestImportsDisabledWithOldGit(t *testing.T) {
 				return
 			}
 
-			_, err = be.ImportRepository(ctx, "gated", admin, "https://1.1.1.1/x.git", proto.RepositoryOptions{})
-			if !errors.Is(err, proto.ErrImportsDisabled) {
-				t.Errorf("import error = %v, want %v", err, proto.ErrImportsDisabled)
-			}
-			// The reason is for the operator, not the user.
-			if err != nil && err.Error() != proto.ErrImportsDisabled.Error() {
-				t.Errorf("import error = %q, want %q", err, proto.ErrImportsDisabled)
-			}
-			if _, err := be.Repository(ctx, "gated"); !errors.Is(err, proto.ErrRepoNotFound) {
-				t.Errorf("repository after a refused import: %v, want %v", err, proto.ErrRepoNotFound)
-			}
+			for kind, admin := range importers(t, be, true) {
+				slug := strings.ReplaceAll(kind, " ", "-")
+				_, err := be.ImportRepository(ctx, "gated-"+slug, admin, "https://1.1.1.1/x.git", proto.RepositoryOptions{})
+				if !errors.Is(err, proto.ErrImportsDisabled) {
+					t.Errorf("%s import error = %v, want %v", kind, err, proto.ErrImportsDisabled)
+				}
+				// The reason is for the operator, not the user.
+				if err != nil && err.Error() != proto.ErrImportsDisabled.Error() {
+					t.Errorf("%s import error = %q, want %q", kind, err, proto.ErrImportsDisabled)
+				}
+				if _, err := be.Repository(ctx, "gated-"+slug); !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Errorf("repository after a refused %s import: %v, want %v", kind, err, proto.ErrRepoNotFound)
+				}
 
-			if _, err := be.CreateRepository(ctx, "pushed", admin, proto.RepositoryOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			err = be.PushUpdatedRef(ctx, "pushed", hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: zeroHash})
-			if !errors.Is(err, proto.ErrImportsDisabled) {
-				t.Errorf("remote push error = %v, want %v", err, proto.ErrImportsDisabled)
+				if _, err := be.CreateRepository(ctx, "pushed-"+slug, admin, proto.RepositoryOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				err = be.PushUpdatedRef(ctx, "pushed-"+slug, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: zeroHash})
+				if !errors.Is(err, proto.ErrImportsDisabled) {
+					t.Errorf("%s remote push error = %v, want %v", kind, err, proto.ErrImportsDisabled)
+				}
 			}
 		})
 	}

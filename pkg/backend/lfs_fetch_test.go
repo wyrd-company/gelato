@@ -133,81 +133,87 @@ func withLFSClients(t *testing.T, build func(lfs.Endpoint) lfs.Client) *[]string
 	return &endpoints
 }
 
-// TestImportRepositoryLFSOption checks that an import fetches LFS objects
-// only when it asks for them, and then fetches every one over HTTPS from the
-// endpoint it names, including a last batch of fewer than a full batch. An
-// import that asks for them from an ssh endpoint is refused before cloning.
+// TestImportRepositoryLFSOption checks that an import, by a database admin
+// or a certificate admin, fetches LFS objects only when it asks for them,
+// and then fetches every one over HTTPS from the endpoint it names,
+// including a last batch of fewer than a full batch. An import that asks for
+// them from an ssh endpoint is refused before cloning.
 func TestImportRepositoryLFSOption(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
 	}
 
-	for _, n := range []int{3, lfsBatch + 1} {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			be, cfg := newImportBackend(t)
-			if !cfg.LFS.Enabled {
-				t.Fatal("LFS is off, want it on")
-			}
-			objects := lfsObjects("import", n)
-			build, sent, _ := serveLFS(t, objects)
-			endpoints := withLFSClients(t, build)
+	for _, kind := range []string{"database user", "certificate"} {
+		for _, n := range []int{3, lfsBatch + 1} {
+			t.Run(kind+" "+strconv.Itoa(n), func(t *testing.T) {
+				testImportRepositoryLFSOption(t, kind, n)
+			})
+		}
+	}
+}
 
-			clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
-			root := t.TempDir()
-			test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(objects))
-			srv := test.ServeGitOverSSH(t, root, clientKey)
-			remote := "ssh://git@" + srv.Addr + "/source.git"
+// testImportRepositoryLFSOption runs TestImportRepositoryLFSOption for an
+// admin of the given kind (see importers) and n objects.
+func testImportRepositoryLFSOption(t *testing.T, kind string, n int) {
+	be, cfg := newImportBackend(t)
+	if !cfg.LFS.Enabled {
+		t.Fatal("LFS is off, want it on")
+	}
+	objects := lfsObjects("import", n)
+	build, sent, _ := serveLFS(t, objects)
+	endpoints := withLFSClients(t, build)
 
-			admin, err := be.CreateUser(context.Background(), "lfs-admin", proto.UserOptions{Admin: true})
-			if err != nil {
-				t.Fatal(err)
-			}
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(objects))
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	remote := "ssh://git@" + srv.Addr + "/source.git"
 
-			// Without the option, nothing is fetched and no endpoint is
-			// recorded.
-			plain, err := importWithin(t, 30*time.Second, be, "plain", admin, remote, proto.RepositoryOptions{})
-			if err != nil {
-				t.Fatalf("import without LFS: %v", err)
-			}
-			if len(*endpoints) != 0 || sent() != 0 {
-				t.Errorf("import without LFS built clients for %v and fetched %d objects, want none", *endpoints, sent())
-			}
-			if files := storedLFSFiles(t, cfg, plain); len(files) != 0 {
-				t.Errorf("import without LFS stored %d objects, want none", len(files))
-			}
+	admin := importers(t, be, true)[kind]
 
-			// With an https endpoint, every object is fetched from it.
-			endpoint := "https://1.1.1.1/source.git"
-			withEndpoint, err := importWithin(t, 30*time.Second, be, "with-endpoint", admin, remote, proto.RepositoryOptions{LFSEndpoint: endpoint})
-			if err != nil {
-				t.Fatalf("import with an LFS endpoint: %v", err)
-			}
-			if want := "https://1.1.1.1/source.git/info/lfs"; len(*endpoints) != 1 || (*endpoints)[0] != want {
-				t.Errorf("clients built for %v, want [%s]", *endpoints, want)
-			}
-			if got := sent(); got != n {
-				t.Errorf("fetched %d objects, want %d", got, n)
-			}
-			if got := len(storedLFSFiles(t, cfg, withEndpoint)); got != n {
-				t.Errorf("stored %d objects, want %d", got, n)
-			}
+	// Without the option, nothing is fetched and no endpoint is
+	// recorded.
+	plain, err := importWithin(t, 30*time.Second, be, "plain", admin, remote, proto.RepositoryOptions{})
+	if err != nil {
+		t.Fatalf("import without LFS: %v", err)
+	}
+	if len(*endpoints) != 0 || sent() != 0 {
+		t.Errorf("import without LFS built clients for %v and fetched %d objects, want none", *endpoints, sent())
+	}
+	if files := storedLFSFiles(t, cfg, plain); len(files) != 0 {
+		t.Errorf("import without LFS stored %d objects, want none", len(files))
+	}
 
-			// An ssh remote, or an ssh endpoint, gives no endpoint the
-			// server can fetch from: the import is refused before cloning.
-			before := srv.Connections()
-			for _, opts := range []proto.RepositoryOptions{
-				{LFS: true},
-				{LFSEndpoint: remote},
-			} {
-				_, err := importWithin(t, 30*time.Second, be, "ssh-lfs", admin, remote, opts)
-				if !errors.Is(err, proto.ErrUnsupportedLFSEndpoint) {
-					t.Errorf("import with %+v: error = %v, want %v", opts, err, proto.ErrUnsupportedLFSEndpoint)
-				}
-			}
-			if srv.Connections() != before {
-				t.Error("refused imports connected to the remote")
-			}
-		})
+	// With an https endpoint, every object is fetched from it.
+	endpoint := "https://1.1.1.1/source.git"
+	withEndpoint, err := importWithin(t, 30*time.Second, be, "with-endpoint", admin, remote, proto.RepositoryOptions{LFSEndpoint: endpoint})
+	if err != nil {
+		t.Fatalf("import with an LFS endpoint: %v", err)
+	}
+	if want := "https://1.1.1.1/source.git/info/lfs"; len(*endpoints) != 1 || (*endpoints)[0] != want {
+		t.Errorf("clients built for %v, want [%s]", *endpoints, want)
+	}
+	if got := sent(); got != n {
+		t.Errorf("fetched %d objects, want %d", got, n)
+	}
+	if got := len(storedLFSFiles(t, cfg, withEndpoint)); got != n {
+		t.Errorf("stored %d objects, want %d", got, n)
+	}
+
+	// An ssh remote, or an ssh endpoint, gives no endpoint the
+	// server can fetch from: the import is refused before cloning.
+	before := srv.Connections()
+	for _, opts := range []proto.RepositoryOptions{
+		{LFS: true},
+		{LFSEndpoint: remote},
+	} {
+		_, err := importWithin(t, 30*time.Second, be, "ssh-lfs", admin, remote, opts)
+		if !errors.Is(err, proto.ErrUnsupportedLFSEndpoint) {
+			t.Errorf("import with %+v: error = %v, want %v", opts, err, proto.ErrUnsupportedLFSEndpoint)
+		}
+	}
+	if srv.Connections() != before {
+		t.Error("refused imports connected to the remote")
 	}
 }
 
@@ -335,11 +341,11 @@ func countRows(t *testing.T, be *Backend, table string) int {
 	return n
 }
 
-// TestImportRepositoryLFSFailureLeavesNothing checks that an import whose
-// LFS fetch fails after some objects were stored, or that the LFS server
-// answers without every object, fails and leaves no repository, no LFS
-// records and nothing in LFS storage, and that the name can be imported
-// again.
+// TestImportRepositoryLFSFailureLeavesNothing checks that an import, by a
+// database admin or a certificate admin, whose LFS fetch fails after some
+// objects were stored, or that the LFS server answers without every object,
+// fails and leaves no repository, no LFS records and nothing in LFS
+// storage, and that the name can be imported again.
 func TestImportRepositoryLFSFailureLeavesNothing(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -354,54 +360,60 @@ func TestImportRepositoryLFSFailureLeavesNothing(t *testing.T) {
 			c.omit = map[string]bool{objects[2].pointer.Oid: true}
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			be, cfg := newImportBackend(t)
-			objects := lfsObjects("late", 3)
-			client, _ := withFakeLFSClient(t, objects)
-			tc.breakIt(client, objects)
+		for _, kind := range []string{"database user", "certificate"} {
+			t.Run(kind+" "+tc.name, func(t *testing.T) {
+				testImportLFSFailureLeavesNothing(t, kind, tc.breakIt)
+			})
+		}
+	}
+}
 
-			clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
-			root := t.TempDir()
-			test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(objects))
-			srv := test.ServeGitOverSSH(t, root, clientKey)
-			remote := "ssh://git@" + srv.Addr + "/source.git"
-			opts := proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"}
+// testImportLFSFailureLeavesNothing runs
+// TestImportRepositoryLFSFailureLeavesNothing for an admin of the given kind
+// (see importers), with the LFS client broken by breakIt.
+func testImportLFSFailureLeavesNothing(t *testing.T, kind string, breakIt func(c *fakeLFSClient, objects []lfsObject)) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("late", 3)
+	client, _ := withFakeLFSClient(t, objects)
+	breakIt(client, objects)
 
-			admin, err := be.CreateUser(context.Background(), "late-admin", proto.UserOptions{Admin: true})
-			if err != nil {
-				t.Fatal(err)
-			}
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(objects))
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	remote := "ssh://git@" + srv.Addr + "/source.git"
+	opts := proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"}
 
-			_, err = importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
-			if err == nil || err.Error() != "import failed" {
-				t.Fatalf("import error = %v, want %q", err, "import failed")
-			}
-			if _, err := be.Repository(context.Background(), "late"); !errors.Is(err, proto.ErrRepoNotFound) {
-				t.Errorf("repository after the failed import: %v, want %v", err, proto.ErrRepoNotFound)
-			}
-			if n := countRows(t, be, "repos"); n != 0 {
-				t.Errorf("%d repository rows after the failed import, want 0", n)
-			}
-			if n := countRows(t, be, "lfs_objects"); n != 0 {
-				t.Errorf("%d LFS object rows after the failed import, want 0", n)
-			}
-			if left := lfsLeftovers(t, cfg.DataPath); len(left) != 0 {
-				t.Errorf("LFS storage after the failed import holds %q, want nothing", left)
-			}
-			if _, err := os.Stat(be.repoPath("late")); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("repository directory after the failed import: %v, want it absent", err)
-			}
+	admin := importers(t, be, true)[kind]
 
-			// The name can be imported again.
-			client.failAfter, client.omit = 0, nil
-			repo, err := importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
-			if err != nil {
-				t.Fatalf("second import: %v", err)
-			}
-			if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
-				t.Errorf("second import stored %d objects, want %d", got, len(objects))
-			}
-		})
+	_, err := importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
+	if err == nil || err.Error() != "import failed" {
+		t.Fatalf("import error = %v, want %q", err, "import failed")
+	}
+	if _, err := be.Repository(context.Background(), "late"); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Errorf("repository after the failed import: %v, want %v", err, proto.ErrRepoNotFound)
+	}
+	if n := countRows(t, be, "repos"); n != 0 {
+		t.Errorf("%d repository rows after the failed import, want 0", n)
+	}
+	if n := countRows(t, be, "lfs_objects"); n != 0 {
+		t.Errorf("%d LFS object rows after the failed import, want 0", n)
+	}
+	if left := lfsLeftovers(t, cfg.DataPath); len(left) != 0 {
+		t.Errorf("LFS storage after the failed import holds %q, want nothing", left)
+	}
+	if _, err := os.Stat(be.repoPath("late")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("repository directory after the failed import: %v, want it absent", err)
+	}
+
+	// The name can be imported again.
+	client.failAfter, client.omit = 0, nil
+	repo, err := importWithin(t, 30*time.Second, be, "late", admin, remote, opts)
+	if err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
+		t.Errorf("second import stored %d objects, want %d", got, len(objects))
 	}
 }
 
