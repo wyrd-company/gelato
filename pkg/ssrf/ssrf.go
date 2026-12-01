@@ -42,7 +42,11 @@ func NewSecureClient() *http.Client {
 				if ip == nil {
 					ips, err := net.LookupIP(host) //nolint
 					if err != nil {
-						return nil, fmt.Errorf("DNS resolution failed for host %s: %v", host, err)
+						// The resolver's message names the server's DNS
+						// resolver. Webhook deliveries record this error
+						// where repository admins read it, so only the host
+						// is named.
+						return nil, fmt.Errorf("DNS resolution failed for host %s", host)
 					}
 					if len(ips) == 0 {
 						return nil, fmt.Errorf("no IP addresses found for host: %s", host)

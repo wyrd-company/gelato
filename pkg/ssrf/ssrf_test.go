@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -294,5 +295,29 @@ func TestValidateURLErrorsOmitResolverDetail(t *testing.T) {
 	}
 	if got, want := err.Error(), "invalid URL: cannot parse URL"; got != want {
 		t.Errorf("ValidateURL() error = %q, want %q", got, want)
+	}
+}
+
+// TestNewSecureClientErrorsOmitResolverDetail checks that a request to a host
+// that does not resolve fails with an error naming the host, not the
+// resolver's own message. Webhook deliveries record this error, and
+// repository admins read it.
+func TestNewSecureClientErrorsOmitResolverDetail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires DNS")
+	}
+
+	resp, err := NewSecureClient().Get("http://does-not-exist.invalid/hook") //nolint:noctx
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("request to a host that does not resolve succeeded")
+	}
+	if !strings.Contains(err.Error(), "DNS resolution failed for host does-not-exist.invalid") {
+		t.Errorf("error = %q, want it to name the host", err)
+	}
+	for _, detail := range []string{"lookup", " on ", ":53", "no such host"} {
+		if strings.Contains(err.Error(), detail) {
+			t.Errorf("error %q contains the resolver's message (%q)", err, detail)
+		}
 	}
 }
