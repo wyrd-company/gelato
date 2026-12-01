@@ -127,7 +127,7 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 				return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, withoutUserInfo(urlAuthority(remote)))
 			}
 		} else if !scpIsPlain(remote) {
-			return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, target.hostAndPort)
+			return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, withoutUserInfo(target.hostAndPort))
 		}
 
 		switch target.transport {

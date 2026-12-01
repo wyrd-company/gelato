@@ -287,12 +287,14 @@ func TestRemoteErrorsOmitUserInformation(t *testing.T) {
 		t.Errorf("rewrite refusal = %v, want a fixed message", err)
 	}
 	for _, remote := range []string{
-		"ssh://user:secret-word@allowed.example?@other.test/x.git",
-		"ssh://user:secret-word@allowed.example/x.git",
+		"ssh://alice:secret-word@allowed.example?@other.test/x.git",
+		"ssh://alice:secret-word@allowed.example/x.git",
+		"[alice:secret-word@allowed.example]x:repo",
+		"[alice!secret-word@allowed.example]:repo",
 	} {
 		_, err := validateImportRemote(remote, ssrf.GitRemotePolicy{AllowAnySSHHost: true})
-		if err == nil || strings.Contains(err.Error(), "secret-word") {
-			t.Errorf("validateImportRemote(%q) = %v, want an error without the password", remote, err)
+		if err == nil || strings.Contains(err.Error(), "secret-word") || strings.Contains(err.Error(), "alice") {
+			t.Errorf("validateImportRemote(%q) = %v, want an error without the user information", remote, err)
 		}
 	}
 }
