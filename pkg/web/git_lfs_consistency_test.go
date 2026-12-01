@@ -192,6 +192,13 @@ func TestLFSBasicUploadRepairsObjects(t *testing.T) {
 			if w := f.verify(f.writer, oid, size); w.Code != http.StatusOK {
 				t.Errorf("verify after the upload: got status %d, want 200: %q", w.Code, w.Body.String())
 			}
+
+			// Positive control: once repaired, the object is present, and a
+			// repeat upload succeeds and leaves it as it is.
+			if w := f.upload(f.writer, data); w.Code != http.StatusOK {
+				t.Errorf("repeat upload: got status %d, want 200: %s", w.Code, w.Body.String())
+			}
+			f.assertStored(t, data)
 			if w := f.download(f.reader, oid); w.Code != http.StatusOK || w.Body.String() != data {
 				t.Errorf("basic download after the upload: got status %d, %q; want 200 %q", w.Code, w.Body.String(), data)
 			}
@@ -199,9 +206,12 @@ func TestLFSBasicUploadRepairsObjects(t *testing.T) {
 	}
 }
 
-// TestLFSBasicUploadSkipsPresentObjects checks that uploading an object that
-// is already present succeeds and leaves it as it was.
-func TestLFSBasicUploadSkipsPresentObjects(t *testing.T) {
+// TestLFSBasicUploadSkipsOnlyMatchingPresentObjects checks that a basic
+// upload skips an object already present only when the request's
+// Content-Length is the recorded size: a repeat upload of the same content
+// succeeds, and an upload of other content under the object's ID, with
+// another length, is checked and refused, leaving the object as it was.
+func TestLFSBasicUploadSkipsOnlyMatchingPresentObjects(t *testing.T) {
 	f := newLFSRepoFixture(t)
 	data := "present object\n"
 	for i := range 2 {
@@ -210,6 +220,13 @@ func TestLFSBasicUploadSkipsPresentObjects(t *testing.T) {
 		}
 		f.assertStored(t, data)
 	}
+
+	other := data + "with more\n"
+	w := basicUpload(f.ctx, f.router, "/shared-name.git/info/lfs/objects/basic/"+oidOf(data), f.writer, other)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("upload of other content: got status %d, want 422: %s", w.Code, w.Body.String())
+	}
+	f.assertStored(t, data)
 }
 
 // TestLFSBasicVerifyAnswersEveryCase checks that basic verify answers with an
