@@ -77,6 +77,8 @@ Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror
 
 A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's. A refused sync or push is skipped and logged.
 
+These checks need git 2.33 or newer on the server. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
+
 ## Certificate Principals
 
 Gelato treats the OpenBao-signed SSH certificate as the identity token. The certificate `ValidPrincipals` field drives authorization.

@@ -13,6 +13,10 @@ var (
 	// remote was accepted. It carries no detail: the cause is in the server
 	// log.
 	ErrImportFailed = errors.New("import failed")
+	// ErrImportsDisabled is returned when the server has turned imports off,
+	// which it does when the installed git is too old to apply the checks on
+	// remotes. The reason is in the server log.
+	ErrImportsDisabled = errors.New("imports are disabled on this server")
 	// ErrFileNotFound is returned when the file is not found.
 	ErrFileNotFound = errors.New("file not found")
 	// ErrRepoNotFound is returned when a repository is not found.

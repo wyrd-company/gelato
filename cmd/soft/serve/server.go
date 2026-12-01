@@ -107,6 +107,12 @@ func NewServer(ctx context.Context) (*Server, error) {
 		})
 	}
 
+	// The backend checks this on first use; report it at startup so the
+	// operator does not learn of it from the first failed import.
+	if reason := be.ImportsDisabledReason(); reason != "" {
+		logger.Error("imports, mirror syncs and remote pushes are disabled", "reason", reason)
+	}
+
 	return srv, nil
 }
 

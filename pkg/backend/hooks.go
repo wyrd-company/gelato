@@ -198,6 +198,10 @@ func (d *Backend) PushUpdatedRef(ctx context.Context, repo string, arg hooks.Hoo
 }
 
 func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg hooks.HookArg) error {
+	if reason := d.ImportsDisabledReason(); reason != "" {
+		return fmt.Errorf("remote push: %w: %s", proto.ErrImportsDisabled, reason)
+	}
+
 	r, err := repo.Open()
 	if err != nil {
 		return err
