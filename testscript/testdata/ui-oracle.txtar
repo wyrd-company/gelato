@@ -59,7 +59,11 @@ grep 'Commits' tui-secret5.txt
 # a name whose cleanup reaches another repository does not open it: beside
 # secret, a private repository is stored as secret.git
 soft repo create tmp -p -d '"the second repository"'
-soft repo rename tmp secret.git.git.git
+# the repository commands refuse to store such a name, even for an admin,
+# so the test stores it
+! soft repo rename tmp secret.git.git.git
+stderr 'unauthorized'
+renamerepo tmp secret.git.git.git
 soft repo list
 stdout '^secret\.git$'
 uui '"    q"' secret.git.git

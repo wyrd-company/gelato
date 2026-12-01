@@ -22,11 +22,16 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/keygen"
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/spf13/cobra"
+	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
+	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
 	"golang.org/x/crypto/ssh"
 )
@@ -175,6 +180,7 @@ func TestScript(t *testing.T) {
 			"new-webhook":            cmdNewWebhook,
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
+			"renamerepo":             cmdRenameRepo,
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
@@ -543,6 +549,38 @@ func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Defer(server.Close)
 	ts.Setenv("GELATO_TEST_WEBHOOK_PORT", strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
 	ts.Setenv(args[0], server.URL+"/webhook")
+}
+
+// cmdRenameRepo renames a repository in the server's database and data
+// directory directly, as data written before the repository commands checked
+// the new name can hold: it can store a name the repository commands refuse,
+// such as one ending in .git. The server may be running.
+// Usage: renamerepo OLD NEW
+func cmdRenameRepo(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 2 {
+		ts.Fatalf("usage: renamerepo OLD NEW")
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
+	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+		cfg.DB.Driver = v
+	}
+	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+		cfg.DB.DataSource = v
+	}
+	ts.Check(cfg.Validate())
+
+	ctx := config.WithContext(context.Background(), cfg)
+	ctx = log.WithContext(ctx, log.New(io.Discard))
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	ts.Check(err)
+	defer dbx.Close() //nolint:errcheck
+	ds := database.New(ctx, dbx)
+	ctx = store.WithContext(db.WithContext(ctx, dbx), ds)
+	be := backend.New(ctx, cfg, dbx, ds)
+	admin, err := be.User(ctx, "admin")
+	ts.Check(err)
+	ts.Check(be.RenameRepository(proto.WithUserContext(ctx, admin), args[0], args[1]))
 }
 
 func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {

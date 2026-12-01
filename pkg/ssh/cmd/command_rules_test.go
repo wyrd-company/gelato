@@ -146,3 +146,48 @@ func TestRepositoryCommandsKeepTheirAccessRules(t *testing.T) {
 		}
 	}
 }
+
+// Renaming a repository follows the rule for creating one at the new name:
+// for every caller who may change the repository, the rename is refused
+// exactly when creating a repository under the new name is.
+func TestRenameDestinationFollowsTheCreateRule(t *testing.T) {
+	for _, caller := range []struct {
+		name  string
+		setup func(*testing.T, *collabHarness) context.Context
+	}{
+		{"configured admin key of an account that is not an admin", func(t *testing.T, h *collabHarness) context.Context {
+			ctx := configuredKeyCtx(t, h, "keyholder")
+			h.addCollab(t, "keyholder", access.ReadWriteAccess)
+			return ctx
+		}},
+		{"read-write collaborator", collaboratorCaller(access.ReadWriteAccess)},
+		{"database admin account", func(t *testing.T, h *collabHarness) context.Context {
+			ctx, _ := withKey(t, h.userCtx(t, "root", true))
+			return ctx
+		}},
+		{"certificate with a write principal", certificateCaller("repo:"+collabTestRepo+":write", "repo:fresh:write")},
+	} {
+		for _, dest := range []string{"fresh", "public", "secret", "fresh.git.git", "fresh.git.git.git"} {
+			t.Run(caller.name+"/"+dest, func(t *testing.T) {
+				// Each command runs on its own server, so that neither
+				// sees what the other did.
+				decide := func(args ...string) error {
+					h := newCollabHarness(t, true)
+					for name, private := range map[string]bool{"public": false, "secret": true} {
+						if _, err := h.be.CreateRepository(h.ownerCtx, name, proto.UserFromContext(h.ownerCtx), proto.RepositoryOptions{Private: private}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					ctx := caller.setup(t, h)
+					_, _, err := runRepoOutput(ctx, args...)
+					return err
+				}
+				createErr := decide("create", dest)
+				renameErr := decide("rename", collabTestRepo, dest)
+				if errors.Is(createErr, proto.ErrUnauthorized) != errors.Is(renameErr, proto.ErrUnauthorized) {
+					t.Errorf("create %s: %v; rename to it: %v; want both refused or both not", dest, createErr, renameErr)
+				}
+			})
+		}
+	}
+}

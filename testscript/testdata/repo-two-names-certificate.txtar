@@ -32,7 +32,11 @@ git -C second add -A
 git -C second commit -m 'second'
 git -C second tag v1
 git -C second push origin HEAD --tags
-soft repo rename second shared.git.git.git
+# the repository commands refuse to store such a name, even for an admin,
+# so the test stores it
+! soft repo rename second shared.git.git.git
+stderr 'unauthorized'
+renamerepo second shared.git.git.git
 soft repo list
 stdout '^shared$'
 stdout '^shared\.git$'
