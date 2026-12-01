@@ -461,7 +461,7 @@ func TestLFSCertificateTokenIsAuthorizedByRoute(t *testing.T) {
 	// The token is valid, and names no database user.
 	probe := httptest.NewRequestWithContext(proto.WithRepositoryContext(ctx, repo), http.MethodGet, "/", nil)
 	probe.Header.Set("Authorization", authorization)
-	user, err := authenticate(probe)
+	user, err := authenticate(probe, repo.Name())
 	is.True(user == nil)
 	is.True(errors.Is(err, proto.ErrUserNotFound))
 

@@ -164,6 +164,29 @@ func GitLFSTransfer() *cobra.Command {
 	return cmd
 }
 
+// gitDenyRead is the answer for a caller who may not read the repository,
+// whether it is private, missing or cannot be read: "not authorized" for an
+// anonymous caller and "invalid repo" for a signed-in one.
+func gitDenyRead(user proto.User) error {
+	if user == nil {
+		return git.ErrNotAuthed
+	}
+	return git.ErrInvalidRepo
+}
+
+// gitAccess checks that the caller may use a Git service that needs level
+// need on repo, which is nil when the caller may not read it (see
+// backend.Readable). A caller who may read but lacks need is not authorized.
+func gitAccess(user proto.User, repo proto.Repository, have, need access.AccessLevel) error {
+	if repo == nil {
+		return gitDenyRead(user)
+	}
+	if have < need {
+		return git.ErrNotAuthed
+	}
+	return nil
+}
+
 func gitRunE(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	cfg := config.FromContext(ctx)
@@ -176,22 +199,17 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 	pk := sshutils.PublicKeyFromContext(ctx)
 	ak := sshutils.MarshalAuthorizedKey(pk)
 	user := proto.UserFromContext(ctx)
-	accessLevel := be.AccessLevelForUser(ctx, name, user)
 	// git bare repositories should end in ".git"
 	// https://git-scm.com/docs/gitrepository-layout
 	repoDir := name + ".git"
 	reposDir := filepath.Join(cfg.DataPath, "repos")
 	if err := git.EnsureWithin(reposDir, repoDir); err != nil {
-		return err
+		return gitDenyRead(user)
 	}
 
-	// Set repo in context. A repository that does not exist may be created
-	// by a push; one that cannot be read refuses the request.
-	repo, err := be.Repository(ctx, name)
-	if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
-		logger.Error("failed to read repository", "repo", name, "err", err)
-		return git.ErrSystemMalfunction
-	}
+	// Set repo in context. It is nil unless the caller may read it; a push
+	// may create a missing one.
+	repo, accessLevel := be.Readable(ctx, name, user)
 	ctx = proto.WithRepositoryContext(ctx, repo)
 
 	// Environment variables to pass down to git hooks.
@@ -239,25 +257,28 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		defer func() {
 			receivePackSeconds.WithLabelValues(name).Add(time.Since(start).Seconds())
 		}()
-		if accessLevel < access.ReadWriteAccess {
-			return git.ErrNotAuthed
-		}
-		if repo == nil {
+		// A missing name is created for a caller who may write to it.
+		// Anything else goes through the same check as the other services.
+		created := repo == nil && accessLevel >= access.ReadWriteAccess
+		if created {
 			if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{Private: false}); err != nil {
 				log.Errorf("failed to create repo: %s", err)
+				if errors.Is(err, proto.ErrUnauthorized) {
+					return gitDenyRead(user)
+				}
 				return err
 			}
 			createRepoCounter.WithLabelValues(name).Inc()
+		} else if err := gitAccess(user, repo, accessLevel, access.ReadWriteAccess); err != nil {
+			return err
 		}
 
 		if err := service.Handler(ctx, scmd); err != nil {
 			logger.Error("failed to handle git service", "service", service, "err", err, "repo", name)
-			defer func() {
-				if repo == nil {
-					// If the repo was created, but the request failed, delete it.
-					be.DeleteRepository(ctx, name) //nolint: errcheck
-				}
-			}()
+			if created {
+				// If the repo was created, but the request failed, delete it.
+				be.DeleteRepository(ctx, name) //nolint: errcheck
+			}
 
 			return git.ErrSystemMalfunction
 		}
@@ -271,12 +292,8 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 
 		return nil
 	case git.UploadPackService, git.UploadArchiveService:
-		if accessLevel < access.ReadOnlyAccess {
-			return git.ErrNotAuthed
-		}
-
-		if repo == nil {
-			return git.ErrInvalidRepo
+		if err := gitAccess(user, repo, accessLevel, access.ReadOnlyAccess); err != nil {
+			return err
 		}
 
 		switch service {
@@ -303,21 +320,18 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		return nil
 	case git.LFSTransferService, git.LFSAuthenticateService:
 		operation := args[1]
+		var need access.AccessLevel
 		switch operation {
 		case lfs.OperationDownload:
-			if accessLevel < access.ReadOnlyAccess {
-				return git.ErrNotAuthed
-			}
+			need = access.ReadOnlyAccess
 		case lfs.OperationUpload:
-			if accessLevel < access.ReadWriteAccess {
-				return git.ErrNotAuthed
-			}
+			need = access.ReadWriteAccess
 		default:
 			return git.ErrInvalidRequest
 		}
 
-		if repo == nil {
-			return git.ErrInvalidRepo
+		if err := gitAccess(user, repo, accessLevel, need); err != nil {
+			return err
 		}
 
 		scmd.Args = []string{

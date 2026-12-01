@@ -83,21 +83,22 @@ stderr '^Error: unauthorized$'
 ! u2soft repo webhook deliveries redeliver hooked 1 $DELIVERY
 stderr '^Error: unauthorized$'
 
-# A user with no access to the repository is refused.
+# A user with no access to the repository is refused, with the answer for a
+# repository that does not exist.
 ! u4soft repo webhook list hooked
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook create hooked https://93.184.216.34/by-u4soft-1 -e collaborator
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook update hooked 4 --active false -e branch_tag_create
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook delete hooked 4
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook deliveries list hooked 1
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook deliveries get hooked 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! u4soft repo webhook deliveries redeliver hooked 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 
 # Anonymous callers, with a key that has no account and without a key, are
 # refused.

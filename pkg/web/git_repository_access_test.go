@@ -55,8 +55,12 @@ func TestLFSRepositoryAccessUsesStoredName(t *testing.T) {
 		canonical int
 		alternate int
 	}{
-		{"owner account", owner, http.StatusOK, http.StatusForbidden},
-		{"restricted account", restricted, http.StatusForbidden, http.StatusForbidden},
+		// A token for another name is not valid for the request, so the
+		// request is anonymous, which this server refuses with 401. A
+		// signed-in account that may not read the repository is told it
+		// was not found, as for a repository that does not exist.
+		{"owner account", owner, http.StatusOK, http.StatusUnauthorized},
+		{"restricted account", restricted, http.StatusNotFound, http.StatusUnauthorized},
 		{"SSH certificate identity", cert, http.StatusUnauthorized, http.StatusUnauthorized},
 	} {
 		t.Run(actor.name, func(t *testing.T) {

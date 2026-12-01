@@ -1,6 +1,6 @@
 # vi: set ft=conf
 
-[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt download-bad-oid.pkt upload-bad-oid.pkt write.pkt check.pkt locks.pkt unlock.pkt
+[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt errrepo.txt download-bad-oid.pkt upload-bad-oid.pkt write.pkt check.pkt locks.pkt unlock.pkt
 
 # enable ssh lfs transfer
 env SOFT_SERVE_LFS_SSH_ENABLED=true
@@ -37,10 +37,15 @@ cmp stderr errauth.txt
 cmp stderr err1.txt
 ! usoft git-lfs-transfer repo1p
 cmp stderr err2.txt
+# a private repository the user cannot read answers like a missing one
 ! usoft git-lfs-transfer repo1p download
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
 ! usoft git-lfs-transfer repo1p upload
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
+! usoft git-lfs-transfer foobar download
+cmp stderr errrepo.txt
+! usoft git-lfs-transfer foobar upload
+cmp stderr errrepo.txt
 
 # Object IDs that are not SHA-256 hex digests are refused before storage is
 # used: batch and get-object answer 400, verify-object answers 409.
@@ -145,6 +150,8 @@ Error: accepts 2 arg(s), received 1
 Error: invalid request
 -- errauth.txt --
 Error: you are not authorized to do this
+-- errrepo.txt --
+Error: invalid repo
 -- download-bad-oid.pkt --
 000eversion 1
 0000000abatch

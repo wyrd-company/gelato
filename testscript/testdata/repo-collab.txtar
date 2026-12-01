@@ -43,7 +43,7 @@ soft repo collab add secret foo no-access
 ! usoft repo description secret
 stderr '.*repository not found.*'
 ! ugit clone ssh://localhost:$SSH_PORT/secret usecret
-stderr 'Error: you are not authorized to do this'
+stderr 'Error: invalid repo'
 soft repo collab remove secret foo
 soft repo collab add secret foo read-only
 usoft repo description secret
@@ -65,7 +65,7 @@ stderr '.*repository not found.*'
 # and an anonymous (keyless) user has no access either
 soft settings allow-keyless true
 ! ksoft repo description secret
-stderr '.*repository not found.*'
+stderr '.*unauthorized.*'
 soft settings anon-access read-only
 
 # stop the server

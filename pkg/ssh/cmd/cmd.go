@@ -110,21 +110,108 @@ func CommandName(args []string) string {
 	return args[0]
 }
 
-func checkIfReadable(cmd *cobra.Command, args []string) error {
-	var repo string
-	if len(args) > 0 {
-		repo = args[0]
+// denyRead is the answer for a caller who may not read the repository a
+// command names, whether it is private, missing or cannot be read:
+// "unauthorized" for an anonymous caller and "repository not found" for a
+// signed-in one. Nothing is hidden from server admins, who are told the
+// repository is not found.
+func denyRead(ctx context.Context) error {
+	if proto.UserFromContext(ctx) == nil && !isServerAdmin(ctx) {
+		return proto.ErrUnauthorized
+	}
+	return proto.ErrRepoNotFound
+}
+
+// repoContextKey is the context key for the repoGate a command's gate stored.
+type repoContextKey struct{}
+
+// repoGate is the repository a command's gate looked up and the caller's
+// access level for it.
+type repoGate struct {
+	repo  proto.Repository
+	level access.AccessLevel
+}
+
+// requireRepo is the gate for a command whose first argument names an
+// existing repository. The caller must be able to read it and hold at least
+// need on it. Readability is decided first, so a caller who cannot read the
+// repository gets denyRead's answer whether or not it exists; a caller who
+// can read it but lacks need is unauthorized.
+//
+// The caller's level is their account's, or anonymous, level, as
+// AccessLevelForUser gives it. Only commands that need admin access also
+// count a configured admin key as a server admin (see readableRepo).
+func requireRepo(need access.AccessLevel) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		repo, level := readableRepo(ctx, repoArg(args), need)
+		if repo == nil {
+			return denyRead(ctx)
+		}
+
+		cmd.SetContext(context.WithValue(ctx, repoContextKey{}, repoGate{repo: repo, level: level}))
+		return requireLevel(cmd.Context(), need)
+	}
+}
+
+// requireRepoAdmin is requireRepo for commands that need admin access to the
+// repository. Anonymous callers never pass, even when anonymous access is
+// admin.
+func requireRepoAdmin(cmd *cobra.Command, args []string) error {
+	if err := requireRepo(access.AdminAccess)(cmd, args); err != nil {
+		return err
 	}
 
 	ctx := cmd.Context()
-	be := backend.FromContext(ctx)
-	rn := utils.SanitizeRepo(repo)
-	user := proto.UserFromContext(ctx)
-	auth := be.AccessLevelForUser(cmd.Context(), rn, user)
-	if auth < access.ReadOnlyAccess {
-		return proto.ErrRepoNotFound
+	if proto.UserFromContext(ctx) == nil && !isServerAdmin(ctx) {
+		return proto.ErrUnauthorized
 	}
 	return nil
+}
+
+// requireLevel checks the level requireRepo stored against need. Commands
+// that both read and change a setting check the change with it.
+func requireLevel(ctx context.Context, need access.AccessLevel) error {
+	if _, level, _ := repoFromContext(ctx); level < need {
+		return proto.ErrUnauthorized
+	}
+	return nil
+}
+
+// readableRepo looks a repository up for the caller (see backend.Readable).
+// For a command that needs admin access, a server admin, including the
+// holder of a configured admin key whatever their account, has admin access
+// to every repository that can be read, under the name it is stored under.
+// Other commands decide by the caller's account alone.
+func readableRepo(ctx context.Context, name string, need access.AccessLevel) (proto.Repository, access.AccessLevel) {
+	be := backend.FromContext(ctx)
+	if need >= access.AdminAccess && isServerAdmin(ctx) {
+		repo, _ := be.Repository(ctx, name)
+		if repo == nil || repo.Name() != name {
+			return nil, access.AdminAccess
+		}
+		return repo, access.AdminAccess
+	}
+	return be.Readable(ctx, name, proto.UserFromContext(ctx))
+}
+
+// repoFromContext returns the repository requireRepo looked up and the
+// caller's level for it. The error is denyRead's answer when a command runs
+// without the gate.
+func repoFromContext(ctx context.Context) (proto.Repository, access.AccessLevel, error) {
+	gate, _ := ctx.Value(repoContextKey{}).(repoGate)
+	if gate.repo == nil {
+		return nil, gate.level, denyRead(ctx)
+	}
+	return gate.repo, gate.level, nil
+}
+
+// repoArg returns the repository name a command's first argument gives.
+func repoArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return utils.SanitizeRepo(args[0])
 }
 
 // IsPublicKeyAdmin returns true if the given public key is an admin key from
@@ -158,53 +245,14 @@ func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
 	return proto.ErrUnauthorized
 }
 
-func checkIfRepoAdmin(cmd *cobra.Command, args []string) error {
-	ctx := cmd.Context()
-	if isServerAdmin(ctx) {
-		return nil
-	}
-
-	user := proto.UserFromContext(ctx)
-	if user == nil {
-		return proto.ErrUnauthorized
-	}
-
-	var repo string
-	if len(args) > 0 {
-		repo = utils.SanitizeRepo(args[0])
-	}
-
-	be := backend.FromContext(ctx)
-	if be.AccessLevelForUser(ctx, repo, user) >= access.AdminAccess {
-		return nil
-	}
-
-	return proto.ErrUnauthorized
-}
-
+// checkIfCollab is the gate for create and import, whose first argument
+// names a repository that should not exist yet: the caller needs write access
+// to that name. It cannot hide whether the name is taken, because a name that
+// is taken cannot be created.
 func checkIfCollab(cmd *cobra.Command, args []string) error {
-	var repo string
-	if len(args) > 0 {
-		repo = args[0]
-	}
-
 	ctx := cmd.Context()
-	be := backend.FromContext(ctx)
-	rn := utils.SanitizeRepo(repo)
-	user := proto.UserFromContext(ctx)
-	auth := be.AccessLevelForUser(cmd.Context(), rn, user)
-	if auth < access.ReadWriteAccess {
+	if backend.FromContext(ctx).AccessLevelForUser(ctx, repoArg(args), proto.UserFromContext(ctx)) < access.ReadWriteAccess {
 		return proto.ErrUnauthorized
-	}
-	return nil
-}
-
-func checkIfReadableAndCollab(cmd *cobra.Command, args []string) error {
-	if err := checkIfReadable(cmd, args); err != nil {
-		return err
-	}
-	if err := checkIfCollab(cmd, args); err != nil {
-		return err
 	}
 	return nil
 }

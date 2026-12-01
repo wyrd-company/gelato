@@ -1,0 +1,108 @@
+# vi: set ft=conf
+
+# Certificate authentication: a certificate whose principals do not let it
+# read a repository gets the same answer from the Git services over SSH for
+# a private repository, one that cannot be read, and one that does not
+# exist, and cannot create a repository its principals do not name.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# an admin certificate creates a private repository with content, and one
+# that cannot be read because its directory is gone
+csoft repo create secret -p
+cgit clone ssh://localhost:$SSH_PORT/secret secret
+mkfile ./secret/README.md '# secret'
+cgit -C secret add -A
+cgit -C secret commit -m 'first'
+cgit -C secret push origin HEAD
+csoft repo create broken -p
+rm $DATA_PATH/repos/broken.git
+
+# a certificate without principals
+! nsoft git-upload-pack secret
+cmp stderr invalidrepoerr.txt
+! nsoft git-upload-pack broken
+cmp stderr invalidrepoerr.txt
+! nsoft git-upload-pack ghost
+cmp stderr invalidrepoerr.txt
+! nsoft git-upload-archive secret
+cmp stderr invalidrepoerr.txt
+! nsoft git-upload-archive ghost
+cmp stderr invalidrepoerr.txt
+! nsoft git-receive-pack secret
+cmp stderr invalidrepoerr.txt
+! nsoft git-receive-pack broken
+cmp stderr invalidrepoerr.txt
+! nsoft git-receive-pack ghost
+cmp stderr invalidrepoerr.txt
+! nsoft git-lfs-authenticate secret download
+cmp stderr invalidrepoerr.txt
+! nsoft git-lfs-authenticate ghost download
+cmp stderr invalidrepoerr.txt
+
+# and from the repository commands
+! nsoft repo info secret
+stderr 'repository not found'
+cp stderr want.txt
+! nsoft repo info broken
+cmp stderr want.txt
+! nsoft repo info ghost
+cmp stderr want.txt
+! nsoft repo description secret new
+cmp stderr want.txt
+! nsoft repo description ghost new
+cmp stderr want.txt
+! nsoft repo delete secret
+cmp stderr want.txt
+! nsoft repo delete ghost
+cmp stderr want.txt
+! wsoft repo collab list secret
+cmp stderr want.txt
+! wsoft repo collab list ghost
+cmp stderr want.txt
+! wsoft repo rename secret writer-repo
+cmp stderr want.txt
+! wsoft repo rename ghost writer-repo
+cmp stderr want.txt
+
+# certificates with principals for other repositories
+! rsoft git-upload-pack secret
+cmp stderr invalidrepoerr.txt
+! rsoft git-upload-pack ghost
+cmp stderr invalidrepoerr.txt
+! wsoft git-receive-pack secret
+cmp stderr invalidrepoerr.txt
+! wsoft git-receive-pack ghost
+cmp stderr invalidrepoerr.txt
+! wsoft git-lfs-authenticate secret upload
+cmp stderr invalidrepoerr.txt
+! wsoft git-lfs-authenticate ghost upload
+cmp stderr invalidrepoerr.txt
+csoft repo list
+! stdout 'ghost'
+
+# a certificate still creates a repository its principals let it write
+mkdir writer-repo
+wgit -C writer-repo init -b main
+mkfile ./writer-repo/README.md '# writer'
+wgit -C writer-repo add README.md
+wgit -C writer-repo commit -m 'first'
+wgit -C writer-repo push ssh://localhost:$SSH_PORT/writer-repo HEAD
+csoft repo list
+stdout 'writer-repo'
+
+# stop the server; the last command must succeed so stderr is clean
+csoft repo list
+[windows] stopserver
+[windows] ! stderr .
+
+-- invalidrepoerr.txt --
+Error: invalid repo

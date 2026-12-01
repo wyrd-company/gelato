@@ -16,7 +16,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/git"
@@ -260,17 +259,13 @@ func (d *GitDaemon) handleClient(conn net.Conn) {
 		reposDir := filepath.Join(d.cfg.DataPath, "repos")
 		if err := git.EnsureWithin(reposDir, repo); err != nil {
 			d.logger.Debugf("git: error ensuring repo path: %v", err)
-			d.fatal(c, git.ErrInvalidRepo)
+			d.fatal(c, git.ErrNotAuthed)
 			return
 		}
 
-		if _, err := d.be.Repository(ctx, repo); err != nil {
-			d.fatal(c, git.ErrInvalidRepo)
-			return
-		}
-
-		auth := be.AccessLevel(ctx, name, "")
-		if auth < access.ReadOnlyAccess {
+		// The daemon's callers are anonymous. A repository they cannot read
+		// gets one answer, whether it is private, missing or cannot be read.
+		if r, _ := be.Readable(ctx, name, nil); r == nil {
 			d.fatal(c, git.ErrNotAuthed)
 			return
 		}

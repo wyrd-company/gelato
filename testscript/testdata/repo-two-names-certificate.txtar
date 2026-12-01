@@ -1,0 +1,494 @@
+# vi: set ft=conf
+
+# Certificate authentication: every request acts on the repository access was
+# decided for. Beside the repository shared there is a private repository
+# stored as shared.git, whose Git directory is shared.git.git. A certificate
+# with an admin principal for shared reaches shared by its names, and is
+# refused, as for a repository that does not exist, every name whose cleanup
+# reaches the other repository, over SSH commands, SSH Git, HTTP and the Git
+# daemon. Nothing it runs changes the other repository.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+[windows] dos2unix invalidrepoerr.txt
+
+# the repositories are made by the admin key, without certificate
+# authentication: shared is public, with a branch and a tag
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft repo create shared -d '"the first repository"'
+git clone ssh://localhost:$SSH_PORT/shared shared
+mkfile ./shared/README.md '# content of the first repository'
+git -C shared add -A
+git -C shared commit -m 'first'
+git -C shared tag v1
+git -C shared push origin HEAD --tags
+
+# the second repository is private and stored as shared.git
+soft repo create second -p -d '"the second repository"' -n '"second"'
+git clone ssh://localhost:$SSH_PORT/second second
+mkfile ./second/README.md '# content of the second repository'
+git -C second add -A
+git -C second commit -m 'second'
+git -C second tag v1
+git -C second push origin HEAD --tags
+# the repository commands refuse to store such a name, even for an admin,
+# so the test stores it
+! soft repo rename second shared.git.git.git
+stderr 'unauthorized'
+renamerepo second shared.git.git.git
+soft repo list
+stdout '^shared$'
+stdout '^shared\.git$'
+exists $DATA_PATH/repos/shared.git.git/HEAD
+stopserver
+ensureservernotrunning SSH_PORT
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for the SSH, HTTP and Git daemon servers to start
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+ensureserverrunning GIT_PORT
+
+# the certificate reaches shared by its names
+sasoft repo description shared
+stdout 'the first repository'
+sasoft repo description shared.git
+stdout 'the first repository'
+sasoft repo description /shared
+stdout 'the first repository'
+sagit clone ssh://localhost:$SSH_PORT/shared.git shared-clone
+exists shared-clone/README.md
+grep 'content of the first repository' shared-clone/README.md
+
+# every repository command refuses the names that reach the other repository
+! sasoft repo info shared.git.git
+stderr 'repository not found'
+cp stderr want.txt
+! stdout .
+! sasoft repo info shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo info /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo info shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tree shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tree shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo tree /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tree shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo blob shared.git.git README.md
+cmp stderr want.txt
+! stdout .
+! sasoft repo blob shared.git.git/ README.md
+cmp stderr want.txt
+! stdout .
+! sasoft repo blob /shared.git.git README.md
+cmp stderr want.txt
+! stdout .
+! sasoft repo blob shared.git.git.git README.md
+cmp stderr want.txt
+! stdout .
+! sasoft repo commit shared.git.git HEAD
+cmp stderr want.txt
+! stdout .
+! sasoft repo commit shared.git.git/ HEAD
+cmp stderr want.txt
+! stdout .
+! sasoft repo commit /shared.git.git HEAD
+cmp stderr want.txt
+! stdout .
+! sasoft repo commit shared.git.git.git HEAD
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch list shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch list shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch list /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch list shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git/ main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default /shared.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch default shared.git.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch delete shared.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch delete shared.git.git/ main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch delete /shared.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo branch delete shared.git.git.git main
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag list shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag list shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag list /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag list shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag delete shared.git.git v1
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag delete shared.git.git/ v1
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag delete /shared.git.git v1
+cmp stderr want.txt
+! stdout .
+! sasoft repo tag delete shared.git.git.git v1
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab list shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab list shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab list /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab list shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab add shared.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab add shared.git.git/ user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab add /shared.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab add shared.git.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab remove shared.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab remove shared.git.git/ user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab remove /shared.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo collab remove shared.git.git.git user2
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo description /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git/ changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo description /shared.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo description shared.git.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git/ changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name /shared.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo project-name shared.git.git.git changed
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo private /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git false
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git/ false
+cmp stderr want.txt
+! stdout .
+! sasoft repo private /shared.git.git false
+cmp stderr want.txt
+! stdout .
+! sasoft repo private shared.git.git.git false
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git/ true
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden /shared.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo hidden shared.git.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git/ true
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror /shared.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo mirror shared.git.git.git true
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook list shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook list shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook list /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook list shared.git.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook create shared.git.git https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook create shared.git.git/ https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook create /shared.git.git https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook create shared.git.git.git https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook deliveries list shared.git.git 1
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook deliveries list shared.git.git/ 1
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook deliveries list /shared.git.git 1
+cmp stderr want.txt
+! stdout .
+! sasoft repo webhook deliveries list shared.git.git.git 1
+cmp stderr want.txt
+! stdout .
+! sasoft repo rename shared.git.git elsewhere
+cmp stderr want.txt
+! stdout .
+! sasoft repo rename shared.git.git/ elsewhere
+cmp stderr want.txt
+! stdout .
+! sasoft repo rename /shared.git.git elsewhere
+cmp stderr want.txt
+! stdout .
+! sasoft repo rename shared.git.git.git elsewhere
+cmp stderr want.txt
+! stdout .
+! sasoft repo delete shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo delete shared.git.git/
+cmp stderr want.txt
+! stdout .
+! sasoft repo delete /shared.git.git
+cmp stderr want.txt
+! stdout .
+! sasoft repo delete shared.git.git.git
+cmp stderr want.txt
+! stdout .
+
+# so does every Git service
+! sasoft git-upload-pack shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-upload-pack /shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-upload-pack shared.git.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-upload-archive shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-upload-archive /shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-upload-archive shared.git.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-receive-pack shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-receive-pack /shared.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-receive-pack shared.git.git.git
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate shared.git.git download
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate /shared.git.git download
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate shared.git.git.git download
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate shared.git.git upload
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate /shared.git.git upload
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sasoft git-lfs-authenticate shared.git.git.git upload
+cmp stderr invalidrepoerr.txt
+! stdout .
+! sagit clone ssh://localhost:$SSH_PORT/shared.git.git second-clone
+stderr 'invalid repo'
+! exists second-clone/README.md
+
+# over HTTP and the Git daemon, where callers are anonymous and may read
+# shared, those names answer as a missing repository does
+! git clone http://localhost:$HTTP_PORT/shared.git.git second-http
+stderr 'could not read Username'
+! exists second-http/README.md
+! git clone git://localhost:$GIT_PORT/shared.git.git second-daemon
+stderr 'not authorized'
+! exists second-daemon/README.md
+curl http://localhost:$HTTP_PORT/shared.git.git/pkg?go-get=1
+stdout '404.*'
+! stdout 'go-import'
+git clone http://localhost:$HTTP_PORT/shared.git shared-http
+grep 'content of the first repository' shared-http/README.md
+git clone git://localhost:$GIT_PORT/shared.git shared-daemon
+grep 'content of the first repository' shared-daemon/README.md
+
+# nothing changed the second repository
+csoft repo info shared
+stdout 'the first repository'
+stopserver
+ensureservernotrunning SSH_PORT
+env GELATO_OPENBAO_ENABLED=false
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft repo list
+stdout '^shared\.git$'
+! stdout 'elsewhere'
+exists $DATA_PATH/repos/shared.git.git/HEAD
+grep 'the second repository' $DATA_PATH/repos/shared.git.git/description
+! exists $DATA_PATH/repos/shared.git.git/git-daemon-export-ok
+
+# stop the server; the last command must succeed so stderr is clean
+soft repo list
+[windows] stopserver
+[windows] ! stderr .
+
+-- invalidrepoerr.txt --
+Error: invalid repo

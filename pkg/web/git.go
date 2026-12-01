@@ -37,7 +37,9 @@ type GitRoute struct {
 
 var _ http.Handler = GitRoute{}
 
-// ServeHTTP implements http.Handler.
+// ServeHTTP implements http.Handler. The method is checked before the
+// caller is authorized, so a request with the wrong method neither tells
+// anything about the repository nor creates it.
 func (g GitRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var hasMethod bool
 	for _, m := range g.method {
@@ -52,7 +54,7 @@ func (g GitRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	g.handler(w, r)
+	withAccess(g.handler)(w, r)
 }
 
 var (
@@ -83,12 +85,10 @@ func withParams(next http.Handler) http.Handler {
 		// Construct "file" param from path
 		vars["file"] = strings.TrimPrefix(r.URL.Path, "/"+repo+"/")
 
-		// Set service type
-		switch {
-		case strings.HasSuffix(r.URL.Path, git.UploadPackService.String()):
-			vars["service"] = git.UploadPackService.String()
-		case strings.HasSuffix(r.URL.Path, git.ReceivePackService.String()):
-			vars["service"] = git.ReceivePackService.String()
+		// The RPC route names its service in the path. A service in the
+		// query string counts only on the ref advertisement, info/refs.
+		if vars["service"] == "" && vars["file"] == "info/refs" {
+			vars["service"] = getServiceType(r).String()
 		}
 
 		repo = utils.SanitizeRepo(repo)
@@ -108,12 +108,14 @@ func GitController(_ context.Context, r *mux.Router) {
 	basePrefix := "/{repo:.*}"
 	for _, route := range gitRoutes {
 		// NOTE: withParam must always be the outermost wrapper, otherwise the
-		// request vars will not be set.
-		r.Handle(basePrefix+route.path, withParams(withAccess(route)))
+		// request vars will not be set. The route checks the method, then
+		// authorizes the caller (see GitRoute.ServeHTTP).
+		r.Handle(basePrefix+route.path, withParams(route))
 	}
 
-	// Handle go-get
-	r.Handle(basePrefix, withParams(withAccess(http.HandlerFunc(GoGetHandler)))).Methods(http.MethodGet)
+	// Handle go-get. Its handler checks access to each repository it looks
+	// at.
+	r.Handle(basePrefix, withParams(withCaller(http.HandlerFunc(GoGetHandler)))).Methods(http.MethodGet)
 }
 
 var gitRoutes = []GitRoute{
@@ -196,186 +198,266 @@ func askCredentials(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("LFS-Authenticate", `Basic realm="Git LFS" charset="UTF-8", Token, Bearer`)
 }
 
-// withAccess handles auth.
+// identify stores the authenticated caller in the request context and
+// returns the authentication error, if any.
+func identify(r *http.Request) (*http.Request, error) {
+	user, err := authenticate(r, mux.Vars(r)["repo"])
+	return identified(r, user, err), err
+}
+
+// identified logs the outcome of authenticating the caller and stores the
+// caller in the request context.
+func identified(r *http.Request, user proto.User, err error) *http.Request {
+	ctx := r.Context()
+	logger := log.FromContext(ctx)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidToken):
+		case errors.Is(err, proto.ErrUserNotFound):
+		default:
+			logger.Error("failed to authenticate", "err", err)
+		}
+	}
+
+	if user != nil {
+		logger.Debug("authenticated", "username", user.Username())
+	}
+
+	return r.WithContext(proto.WithUserContext(ctx, user))
+}
+
+// tokenScopeKey is the context key for the repositories the caller's bearer
+// token may be used for, when withCaller authenticated it.
+type tokenScopeKey struct{}
+
+// tokenScope returns the repositories the caller's bearer token may be used
+// for, and whether the caller used one.
+func tokenScope(ctx context.Context) ([]string, bool) {
+	scope, ok := ctx.Value(tokenScopeKey{}).([]string)
+	return scope, ok
+}
+
+// badCredentials reports whether the caller sent credentials that failed.
+func badCredentials(err error) bool {
+	return errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword)
+}
+
+// requireCaller refuses an anonymous request when keyless access is off.
+func requireCaller(w http.ResponseWriter, r *http.Request) bool {
+	ctx := r.Context()
+	if proto.UserFromContext(ctx) == nil && !backend.FromContext(ctx).AllowKeyless(ctx) {
+		askCredentials(w, r)
+		renderUnauthorized(w, r)
+		return false
+	}
+	return true
+}
+
+// withCaller authenticates the caller without authorizing them for a
+// repository. A handler behind it checks access to every repository it
+// tells the caller about, and, when the caller used a bearer token, that the
+// token names it (see tokenScope).
+func withCaller(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, audience, scoped, err := authenticateCaller(r)
+		r = identified(r, user, err)
+		if scoped {
+			r = r.WithContext(context.WithValue(r.Context(), tokenScopeKey{}, audience))
+		}
+		if !requireCaller(w, r) {
+			return
+		}
+
+		if badCredentials(err) {
+			renderForbidden(w, r)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	}
+}
+
+// verdict is what withAccess does with a Git or LFS request.
+type verdict int
+
+const (
+	// serve passes the request to its handler.
+	serve verdict = iota
+	// createThenServe creates the missing repository, then serves.
+	createThenServe
+	// denyUnreadable answers a caller who may not read the repository (see
+	// denyRead). Private, missing and unreadable repositories all get it.
+	denyUnreadable
+	// denyCredentials answers 403: the caller's credentials failed.
+	denyCredentials
+	// denyWrite answers a caller who may read the repository but not write
+	// to it: 401 with a challenge when anonymous, 403 when signed in, and
+	// the LFS "write access required" error on LFS routes.
+	denyWrite
+)
+
+// lfsNeedsWrite reports whether an LFS request needs write access: a basic
+// upload, and listing, creating, verifying or deleting locks.
+// https://github.com/git-lfs/git-lfs/blob/main/docs/api/locking.md
+func lfsNeedsWrite(file, method string) bool {
+	switch {
+	case strings.HasPrefix(file, "info/lfs/locks"):
+		// Create lock, list locks, verify locks and delete lock.
+		return strings.HasSuffix(file, "lfs/locks") ||
+			strings.HasSuffix(file, "lfs/locks/verify") ||
+			strings.HasSuffix(file, "/unlock") && method == http.MethodPost
+	case strings.HasPrefix(file, "info/lfs/objects/basic"):
+		return method == http.MethodPut
+	}
+	return false
+}
+
+// isPushEndpoint reports whether a push to file may create the repository:
+// only the push's ref advertisement and the push itself may.
+func isPushEndpoint(file string) bool {
+	return file == "info/refs" || file == git.ReceivePackService.String()
+}
+
+// authorize decides what withAccess does with a request, without touching
+// the response, so that the decisions can be tested as a table.
+//
+// readable is whether the repository exists and the caller may read it. A
+// caller who cannot read a repository gets the same verdict whether it is
+// private, missing or cannot be read, because readability is decided before
+// anything else that depends on the repository. The one difference is
+// inherent: a push to a missing name by a caller who may write creates it.
+//
+// "file" comes from the request path. The service comes from the path on
+// the RPC route and from the query string only on info/refs (see
+// withParams), and LFS routes are decided by their path alone, whatever
+// service a request names.
+func authorize(service git.Service, file, method string, readable bool, level access.AccessLevel, badCreds bool) verdict {
+	if badCreds {
+		return denyCredentials
+	}
+
+	switch {
+	case strings.HasPrefix(file, "info/lfs"):
+		switch {
+		case !readable:
+			return denyUnreadable
+		case lfsNeedsWrite(file, method) && level < access.ReadWriteAccess:
+			return denyWrite
+		}
+	case service == git.ReceivePackService:
+		switch {
+		case !readable && level >= access.ReadWriteAccess && isPushEndpoint(file):
+			return createThenServe
+		case !readable:
+			return denyUnreadable
+		case level < access.ReadWriteAccess:
+			return denyWrite
+		}
+	default:
+		if !readable {
+			return denyUnreadable
+		}
+	}
+
+	return serve
+}
+
+// denyRead answers a caller who may not read the repository: 401 with a
+// challenge when anonymous, so that a client asks for credentials, and 404
+// when signed in. LFS routes get the same statuses with an LFS error body.
+func denyRead(w http.ResponseWriter, r *http.Request, lfsJSON bool) {
+	anonymous := proto.UserFromContext(r.Context()) == nil
+	switch {
+	case anonymous && lfsJSON:
+		askCredentials(w, r)
+		renderJSON(w, http.StatusUnauthorized, lfs.ErrorResponse{
+			Message: "credentials needed",
+		})
+	case anonymous:
+		askCredentials(w, r)
+		renderUnauthorized(w, r)
+	case lfsJSON:
+		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
+			Message: "repository not found",
+		})
+	default:
+		renderNotFound(w, r)
+	}
+}
+
+// withAccess authenticates the caller and authorizes them for the requested
+// repository (see authorize).
 func withAccess(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r, authErr := identify(r)
+		if !requireCaller(w, r) {
+			return
+		}
+
 		ctx := r.Context()
 		cfg := config.FromContext(ctx)
 		logger := log.FromContext(ctx)
 		be := backend.FromContext(ctx)
-
-		// Store repository in context. A repository that does not exist is
-		// not an error here, so that a push can create it; one that cannot
-		// be read refuses the request.
 		repoName := mux.Vars(r)["repo"]
-		repo, err := be.Repository(ctx, repoName)
-		if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
-			logger.Error("failed to read repository", "repo", repoName, "err", err)
-			renderInternalServerError(w, r)
-			return
-		}
-		ctx = proto.WithRepositoryContext(ctx, repo)
-		r = r.WithContext(ctx)
-
-		user, err := authenticate(r)
-		if err != nil {
-			switch {
-			case errors.Is(err, ErrInvalidToken):
-			case errors.Is(err, proto.ErrUserNotFound):
-			default:
-				logger.Error("failed to authenticate", "err", err)
-			}
-		}
-
-		if user == nil && !be.AllowKeyless(ctx) {
-			askCredentials(w, r)
-			renderUnauthorized(w, r)
-			return
-		}
-
-		// Store user in context
-		ctx = proto.WithUserContext(ctx, user)
-		r = r.WithContext(ctx)
-
-		if user != nil {
-			logger.Debug("authenticated", "username", user.Username())
-		}
-
+		file := mux.Vars(r)["file"]
 		service := git.Service(mux.Vars(r)["service"])
-		if service == "" {
-			// Get service from request params
-			service = getServiceType(r)
+		user := proto.UserFromContext(ctx)
+		lfsJSON := strings.HasPrefix(file, "info/lfs")
+
+		if lfsJSON && !cfg.LFS.Enabled {
+			logger.Debug("LFS is not enabled, skipping")
+			renderNotFound(w, r)
+			return
 		}
 
-		accessLevel := be.AccessLevelForUser(ctx, repoName, user)
+		// The repository is nil unless the caller may read it.
+		repo, accessLevel := be.Readable(ctx, repoName, user)
+		ctx = proto.WithRepositoryContext(ctx, repo)
 		ctx = access.WithContext(ctx, accessLevel)
 		r = r.WithContext(ctx)
 
-		file := mux.Vars(r)["file"]
-
-		// We only allow these services to proceed any other services should return 403
-		// - git-upload-pack
-		// - git-receive-pack
-		// - git-lfs
-		//
-		// The LFS case comes first. "file" comes from the request path (see
-		// withParams), while "service" on an LFS route can only come from the
-		// query string (getServiceType reads nothing else, and never the
-		// request body), so an LFS request is authorized as LFS whatever
-		// service it names.
-		switch {
-		case strings.HasPrefix(file, "info/lfs"):
-			if !cfg.LFS.Enabled {
-				logger.Debug("LFS is not enabled, skipping")
-				renderNotFound(w, r)
-				return
-			}
-
-			switch {
-			case strings.HasPrefix(file, "info/lfs/locks"):
-				switch {
-				case strings.HasSuffix(file, "lfs/locks"), strings.HasSuffix(file, "/unlock") && r.Method == http.MethodPost:
-					// Create lock, list locks, and delete lock require write access
-					fallthrough
-				case strings.HasSuffix(file, "lfs/locks/verify"):
-					// Locks verify requires write access
-					// https://github.com/git-lfs/git-lfs/blob/main/docs/api/locking.md#unauthorized-response-2
-					if accessLevel < access.ReadWriteAccess {
-						renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
-							Message: "write access required",
-						})
-						return
-					}
-				}
-			case strings.HasPrefix(file, "info/lfs/objects/basic"):
-				switch r.Method {
-				case http.MethodPut:
-					// Basic upload
-					if accessLevel < access.ReadWriteAccess {
-						renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
-							Message: "write access required",
-						})
-						return
-					}
-				case http.MethodGet:
-					// Basic download
-				case http.MethodPost:
-					// Basic verify
-				}
-			}
-
-			if accessLevel < access.ReadOnlyAccess {
-				if repo == nil {
-					renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
-						Message: "repository not found",
-					})
-				} else if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword) {
-					renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
-						Message: "bad credentials",
-					})
-				} else {
-					askCredentials(w, r)
-					renderJSON(w, http.StatusUnauthorized, lfs.ErrorResponse{
-						Message: "credentials needed",
-					})
-				}
-				return
-			}
-
-		case service == git.ReceivePackService:
-			if accessLevel < access.ReadWriteAccess {
+		switch authorize(service, file, r.Method, repo != nil, accessLevel, badCredentials(authErr)) {
+		case createThenServe:
+			var err error
+			repo, err = be.CreateRepository(ctx, repoName, user, proto.RepositoryOptions{})
+			if errors.Is(err, proto.ErrUnauthorized) {
+				// Anonymous users cannot create repositories.
 				askCredentials(w, r)
 				renderUnauthorized(w, r)
 				return
 			}
-
-			// Create the repo if it doesn't exist.
-			if repo == nil {
-				repo, err = be.CreateRepository(ctx, repoName, user, proto.RepositoryOptions{})
-				if errors.Is(err, proto.ErrUnauthorized) {
-					// Anonymous users cannot create repositories.
-					askCredentials(w, r)
-					renderUnauthorized(w, r)
-					return
-				}
-				if err != nil {
-					logger.Error("failed to create repository", "repo", repoName, "err", err)
-					renderInternalServerError(w, r)
-					return
-				}
-
-				ctx = proto.WithRepositoryContext(ctx, repo)
-				r = r.WithContext(ctx)
-			}
-
-			fallthrough
-		case service == git.UploadPackService || service == git.UploadArchiveService:
-			if repo == nil {
-				// If the repo doesn't exist, return 404
-				renderNotFound(w, r)
-				return
-			} else if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword) {
-				// return 403 when bad credentials are provided
-				renderForbidden(w, r)
-				return
-			} else if accessLevel < access.ReadOnlyAccess {
-				askCredentials(w, r)
-				renderUnauthorized(w, r)
+			if err != nil {
+				logger.Error("failed to create repository", "repo", repoName, "err", err)
+				renderInternalServerError(w, r)
 				return
 			}
-		}
 
-		switch {
-		case r.URL.Query().Get("go-get") == "1" && accessLevel >= access.ReadOnlyAccess:
-			// Allow go-get requests to passthrough.
-			break
-		case errors.Is(err, ErrInvalidToken), errors.Is(err, ErrInvalidPassword):
-			// return 403 when bad credentials are provided
-			renderForbidden(w, r)
+			ctx = proto.WithRepositoryContext(ctx, repo)
+			r = r.WithContext(ctx)
+		case denyUnreadable:
+			denyRead(w, r, lfsJSON)
 			return
-		case repo == nil, accessLevel < access.ReadOnlyAccess:
-			// Don't hint that the repo exists if the user doesn't have access
-			renderNotFound(w, r)
+		case denyCredentials:
+			if lfsJSON {
+				renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
+					Message: "bad credentials",
+				})
+			} else {
+				renderForbidden(w, r)
+			}
+			return
+		case denyWrite:
+			switch {
+			case lfsJSON:
+				renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
+					Message: "write access required",
+				})
+			case user == nil:
+				askCredentials(w, r)
+				renderUnauthorized(w, r)
+			default:
+				renderForbidden(w, r)
+			}
 			return
 		}
 
@@ -506,7 +588,7 @@ func getInfoRefs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg := config.FromContext(ctx)
 	dir, repoName, file := mux.Vars(r)["dir"], mux.Vars(r)["repo"], mux.Vars(r)["file"]
-	service := getServiceType(r)
+	service := git.Service(mux.Vars(r)["service"])
 	protocol := r.Header.Get("Git-Protocol")
 
 	gitHttpUploadCounter.WithLabelValues(repoName, file).Inc()
@@ -608,7 +690,7 @@ func sendFile(contentType string, w http.ResponseWriter, r *http.Request) {
 
 // getServiceType returns the Git service named by the request's "service"
 // query parameter, as in info/refs?service=git-upload-pack. It reads only the
-// URL: withAccess calls it before the access check, which must not parse a
+// URL: withParams calls it before the access check, which must not parse a
 // request body.
 func getServiceType(r *http.Request) git.Service {
 	service := r.URL.Query().Get("service")

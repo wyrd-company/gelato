@@ -106,37 +106,39 @@ stderr '^Error: unauthorized$'
 ! grsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
 stderr '^Error: unauthorized$'
 
-# A certificate with no repository access is refused.
+# A certificate with no repository access is refused, with the answer for a
+# repository that does not exist.
 ! nsoft repo webhook list repo1
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook create repo1 https://93.184.216.34/by-nsoft -e collaborator
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook update repo1 6 --active false -e branch_tag_create
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook delete repo1 6
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook deliveries list repo1 1
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook deliveries get repo1 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! nsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 
-# A certificate that administers another repository is refused.
+# A certificate that administers another repository is refused, with the
+# answer for a repository that does not exist.
 ! oasoft repo webhook list repo1
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook create repo1 https://93.184.216.34/by-oasoft -e collaborator
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook update repo1 7 --active false -e branch_tag_create
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook delete repo1 7
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook deliveries list repo1 1
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook deliveries get repo1 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 ! oasoft repo webhook deliveries redeliver repo1 1 $DELIVERY
-stderr '^Error: unauthorized$'
+stderr '^Error: repository not found$'
 
 # Naming the repository it administers does not reach repo1's webhooks.
 ! oasoft repo webhook deliveries list own-repo 1

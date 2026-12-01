@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/proto"
 )
@@ -42,12 +43,11 @@ func RepoCommand() *cobra.Command {
 			Use:               "info REPOSITORY",
 			Short:             "Get information about a repository",
 			Args:              cobra.ExactArgs(1),
-			PersistentPreRunE: checkIfReadable,
-			RunE: func(cmd *cobra.Command, args []string) error {
+			PersistentPreRunE: requireRepo(access.ReadOnlyAccess),
+			RunE: func(cmd *cobra.Command, _ []string) error {
 				ctx := cmd.Context()
 				be := backend.FromContext(ctx)
-				rn := args[0]
-				rr, err := be.Repository(ctx, rn)
+				rr, _, err := repoFromContext(ctx)
 				if err != nil {
 					return err
 				}

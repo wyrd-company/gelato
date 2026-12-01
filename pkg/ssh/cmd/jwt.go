@@ -9,6 +9,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/jwk"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 // JWTCommand returns a command that generates a JSON Web Token.
@@ -30,6 +31,13 @@ func JWTCommand() *cobra.Command {
 				return proto.ErrUserNotFound
 			}
 
+			// The HTTP server checks a token's audience against the
+			// requested repository's name in the form it uses.
+			audience := make([]string, len(args))
+			for i, arg := range args {
+				audience[i] = utils.SanitizeRepo(arg)
+			}
+
 			now := time.Now()
 			expiresAt := now.Add(time.Hour)
 			claims := jwt.RegisteredClaims{
@@ -38,7 +46,7 @@ func JWTCommand() *cobra.Command {
 				NotBefore: jwt.NewNumericDate(now),
 				IssuedAt:  jwt.NewNumericDate(now),
 				Issuer:    cfg.HTTP.PublicURL,
-				Audience:  args,
+				Audience:  audience,
 			}
 
 			token := jwt.NewWithClaims(jwk.SigningMethod, claims)

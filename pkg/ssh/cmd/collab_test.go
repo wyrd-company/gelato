@@ -116,7 +116,9 @@ func collabCallers() []collabCaller {
 		{
 			// Anonymous read-write access lets a caller with no account
 			// reach the collaborator commands on a public repository, but
-			// changing collaborators needs a signed-in caller.
+			// changing collaborators needs a signed-in caller. A private
+			// repository they cannot read is unauthorized too, as a missing
+			// one is.
 			name: "anonymous caller with read-write anonymous access",
 			setup: func(t *testing.T, h *collabHarness) context.Context {
 				if err := h.be.SetAnonAccess(h.ctx, access.ReadWriteAccess); err != nil {
@@ -124,13 +126,8 @@ func collabCallers() []collabCaller {
 				}
 				return h.ctx
 			},
-			level: access.ReadWriteAccess,
-			refused: func(private bool) error {
-				if private {
-					return proto.ErrRepoNotFound
-				}
-				return proto.ErrUnauthorized
-			},
+			level:   access.ReadWriteAccess,
+			refused: unauthorized,
 		},
 	}
 }

@@ -1,0 +1,597 @@
+# vi: set ft=conf
+
+# Over SSH, a caller who cannot read a repository gets the same answer from
+# every repository command for a private repository, one that cannot be read,
+# and one that does not exist, and nothing they run changes it.
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a private repository with a branch and a tag, and one that cannot be read
+# because its directory is gone
+soft repo create secret -p
+git clone ssh://localhost:$SSH_PORT/secret secret
+mkfile ./secret/README.md '# secret'
+git -C secret add -A
+git -C secret commit -m 'first'
+git -C secret tag v1
+git -C secret push origin HEAD --tags
+soft repo create broken -p
+rm $DATA_PATH/repos/broken.git
+soft user create user2 --key "$USER2_AUTHORIZED_KEY"
+
+# a key that belongs to no account is anonymous
+! usoft repo info secret
+stderr 'unauthorized'
+cp stderr want.txt
+! stdout .
+! usoft repo info broken
+cmp stderr want.txt
+! stdout .
+! usoft repo info ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo tree secret
+cmp stderr want.txt
+! stdout .
+! usoft repo tree broken
+cmp stderr want.txt
+! stdout .
+! usoft repo tree ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo blob secret README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo blob broken README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo blob ghost README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo commit secret HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo commit broken HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo commit ghost HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default secret
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default broken
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default secret main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default broken main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default ghost main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete secret main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete broken main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete ghost main
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete secret v1
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete broken v1
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete ghost v1
+cmp stderr want.txt
+! stdout .
+! usoft repo delete secret
+cmp stderr want.txt
+! stdout .
+! usoft repo delete broken
+cmp stderr want.txt
+! stdout .
+! usoft repo delete ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo rename secret other
+cmp stderr want.txt
+! stdout .
+! usoft repo rename broken other
+cmp stderr want.txt
+! stdout .
+! usoft repo rename ghost other
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add secret user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add broken user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add ghost user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add secret user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add broken user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add ghost user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove secret user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove broken user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove ghost user2
+cmp stderr want.txt
+! stdout .
+! usoft repo description secret
+cmp stderr want.txt
+! stdout .
+! usoft repo description broken
+cmp stderr want.txt
+! stdout .
+! usoft repo description ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo description secret new
+cmp stderr want.txt
+! stdout .
+! usoft repo description broken new
+cmp stderr want.txt
+! stdout .
+! usoft repo description ghost new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name secret
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name broken
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name secret new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name broken new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name ghost new
+cmp stderr want.txt
+! stdout .
+! usoft repo private secret
+cmp stderr want.txt
+! stdout .
+! usoft repo private broken
+cmp stderr want.txt
+! stdout .
+! usoft repo private ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo private secret false
+cmp stderr want.txt
+! stdout .
+! usoft repo private broken false
+cmp stderr want.txt
+! stdout .
+! usoft repo private ghost false
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden secret
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden broken
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden secret true
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden broken true
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden ghost true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror secret
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror broken
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror secret true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror broken true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror ghost true
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create secret https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create broken https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create ghost https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list secret 1
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list broken 1
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list ghost 1
+cmp stderr want.txt
+! stdout .
+
+# a signed-in user without access
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+! usoft repo info secret
+stderr 'repository not found'
+cp stderr want.txt
+! stdout .
+! usoft repo info broken
+cmp stderr want.txt
+! stdout .
+! usoft repo info ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo tree secret
+cmp stderr want.txt
+! stdout .
+! usoft repo tree broken
+cmp stderr want.txt
+! stdout .
+! usoft repo tree ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo blob secret README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo blob broken README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo blob ghost README.md
+cmp stderr want.txt
+! stdout .
+! usoft repo commit secret HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo commit broken HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo commit ghost HEAD
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo branch list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default secret
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default broken
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default secret main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default broken main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch default ghost main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete secret main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete broken main
+cmp stderr want.txt
+! stdout .
+! usoft repo branch delete ghost main
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo tag list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete secret v1
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete broken v1
+cmp stderr want.txt
+! stdout .
+! usoft repo tag delete ghost v1
+cmp stderr want.txt
+! stdout .
+! usoft repo delete secret
+cmp stderr want.txt
+! stdout .
+! usoft repo delete broken
+cmp stderr want.txt
+! stdout .
+! usoft repo delete ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo rename secret other
+cmp stderr want.txt
+! stdout .
+! usoft repo rename broken other
+cmp stderr want.txt
+! stdout .
+! usoft repo rename ghost other
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo collab list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add secret user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add broken user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add ghost user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add secret user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add broken user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab add ghost user2 admin-access
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove secret user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove broken user2
+cmp stderr want.txt
+! stdout .
+! usoft repo collab remove ghost user2
+cmp stderr want.txt
+! stdout .
+! usoft repo description secret
+cmp stderr want.txt
+! stdout .
+! usoft repo description broken
+cmp stderr want.txt
+! stdout .
+! usoft repo description ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo description secret new
+cmp stderr want.txt
+! stdout .
+! usoft repo description broken new
+cmp stderr want.txt
+! stdout .
+! usoft repo description ghost new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name secret
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name broken
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name secret new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name broken new
+cmp stderr want.txt
+! stdout .
+! usoft repo project-name ghost new
+cmp stderr want.txt
+! stdout .
+! usoft repo private secret
+cmp stderr want.txt
+! stdout .
+! usoft repo private broken
+cmp stderr want.txt
+! stdout .
+! usoft repo private ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo private secret false
+cmp stderr want.txt
+! stdout .
+! usoft repo private broken false
+cmp stderr want.txt
+! stdout .
+! usoft repo private ghost false
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden secret
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden broken
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden secret true
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden broken true
+cmp stderr want.txt
+! stdout .
+! usoft repo hidden ghost true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror secret
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror broken
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror secret true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror broken true
+cmp stderr want.txt
+! stdout .
+! usoft repo mirror ghost true
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list secret
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list broken
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook list ghost
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create secret https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create broken https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook create ghost https://example.com -e push
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list secret 1
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list broken 1
+cmp stderr want.txt
+! stdout .
+! usoft repo webhook deliveries list ghost 1
+cmp stderr want.txt
+! stdout .
+
+# a collaborator with no access is answered like any other user
+soft repo collab add secret user1 no-access
+! usoft repo info secret
+cmp stderr want.txt
+! usoft repo description secret new
+cmp stderr want.txt
+! usoft repo collab list secret
+cmp stderr want.txt
+soft repo collab remove secret user1
+
+# nothing changed
+soft repo hidden secret
+stdout 'false'
+soft repo private secret
+stdout 'true'
+soft repo project-name secret
+! stdout 'new'
+soft repo description secret
+! stdout 'new'
+soft repo collab list secret
+! stdout 'user2'
+soft repo branch list secret
+stdout .
+soft repo tag list secret
+stdout 'v1'
+soft repo list
+stdout 'secret'
+! stdout 'other'
+! stdout 'ghost'
+
+# a reader who cannot write is still told so, since existence is no secret
+soft repo collab add secret user1 read-only
+usoft repo description secret
+! usoft repo delete secret
+stderr 'unauthorized'
+! usoft repo description secret new
+stderr 'unauthorized'
+! usoft repo collab list secret
+stderr 'unauthorized'
+
+# stop the server; the last command must succeed so stderr is clean
+soft repo list
+[windows] stopserver
+[windows] ! stderr .

@@ -222,9 +222,7 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ui.showFooter = ui.footer.ShowAll()
 		cmds = append(cmds, repo.UpdateRefCmd(msg))
 	case common.ErrorMsg:
-		ui.error = msg
-		ui.state = errorState
-		ui.showFooter = true
+		ui.showError(msg)
 	case selector.SelectMsg:
 		switch msg.IdentifiableItem.(type) {
 		case selection.Item:
@@ -249,10 +247,30 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		// A tab whose read check failed is answered in the update that
+		// received the check's result, while the repository view the
+		// check was made for is still the one shown.
+		if r, ok := ui.pages[ui.activePage].(*repo.Repo); ok {
+			if err := r.TakeRefusal(); err != nil {
+				ui.showError(err)
+			}
+		}
 	}
 	// This fixes determining the height margin of the footer.
 	ui.SetSize(ui.common.Width, ui.common.Height)
 	return ui, tea.Batch(cmds...)
+}
+
+// showError shows err in place of the active page.
+func (ui *UI) showError(err error) {
+	ui.error = err
+	ui.state = errorState
+	ui.showFooter = true
+	// A repository the caller can no longer read is gone from the
+	// repository page: going back from the error shows the list.
+	if errors.Is(err, common.ErrMissingRepo) {
+		ui.activePage = selectionPage
+	}
 }
 
 // View implements tea.Model.
@@ -294,7 +312,20 @@ func (ui *UI) View() tea.View {
 	return v
 }
 
+// openRepo looks a repository up for the session's caller. A repository they
+// cannot read is reported as missing, the same as one that does not exist.
+// The repository it returns checks again each time a page opens it.
 func (ui *UI) openRepo(rn string) (proto.Repository, error) {
+	r, err := ui.readableRepo(rn)
+	if err != nil {
+		return nil, err
+	}
+	return &sessionRepo{Repository: r, ui: ui}, nil
+}
+
+// readableRepo looks a repository up for the session's caller, as openRepo
+// does, and returns it as the backend gives it.
+func (ui *UI) readableRepo(rn string) (proto.Repository, error) {
 	cfg := ui.common.Config()
 	if cfg == nil {
 		return nil, errors.New("config is nil")
@@ -302,17 +333,28 @@ func (ui *UI) openRepo(rn string) (proto.Repository, error) {
 
 	ctx := ui.common.Context()
 	be := ui.common.Backend()
-	repos, err := be.Repositories(ctx)
+	r, _ := be.ReadableByPublicKey(ctx, rn, ui.common.PublicKey())
+	if r == nil {
+		return nil, common.ErrMissingRepo
+	}
+	return r, nil
+}
+
+// sessionRepo is a repository opened in the UI. The pages read it through
+// Open, which checks that the caller can still read it, so access removed
+// during a session applies the next time a page loads.
+type sessionRepo struct {
+	proto.Repository
+	ui *UI
+}
+
+// Open implements proto.Repository.
+func (r *sessionRepo) Open() (*git.Repository, error) {
+	current, err := r.ui.readableRepo(r.Name())
 	if err != nil {
-		ui.common.Logger.Debugf("ui: failed to list repos: %v", err)
 		return nil, err
 	}
-	for _, r := range repos {
-		if r.Name() == rn {
-			return r, nil
-		}
-	}
-	return nil, common.ErrMissingRepo
+	return current.Open()
 }
 
 func (ui *UI) setRepoCmd(rn string) tea.Cmd {
