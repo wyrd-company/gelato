@@ -19,6 +19,7 @@ func importCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "import REPOSITORY REMOTE",
 		Short:             "Import a new repository from remote",
+		Long:              "Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.",
 		Args:              cobra.ExactArgs(2),
 		PersistentPreRunE: checkIfCollab,
 		RunE: func(cmd *cobra.Command, args []string) error {

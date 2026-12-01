@@ -111,8 +111,8 @@ Subject: `gelato.admin.repo.create`. The signed payload is a JSON object:
 | `hidden` | boolean | Hides the repository from the repository list of the terminal interface. |
 | `remote` | string | The URL of a repository to import. When it is set, Gelato imports that repository instead of creating an empty one. |
 | `mirror` | boolean | Imports the repository as a mirror, which mirror pulls keep in sync with the remote. It applies only with `remote`. |
-| `lfs` | boolean | Ignored: Gelato fetches the remote's Git LFS objects on every import. |
-| `lfsEndpoint` | string | The Git LFS server to fetch an import's LFS objects from, when it is not the remote. |
+| `lfs` | boolean | Asks the import to fetch the remote's Git LFS objects, from the LFS endpoint under an `http` or `https` remote, or the `https` one for a `git` remote. An import with `lfs` and an `ssh` remote is refused. Without `lfs` or `lfsEndpoint`, neither the import nor a mirror's later syncs fetch Git LFS objects. Objects are fetched only while `lfs.enabled` is true; when it is false, the import records the endpoint and a mirror's syncs fetch the objects once it is true. |
+| `lfsEndpoint` | string | An `http` or `https` URL to fetch the import's Git LFS objects from instead of the remote, with any remote, `ssh` included. Setting it asks for the objects as `lfs` does. |
 
 On success, the result holds `repository`, the repository path, and `projectName`.
 

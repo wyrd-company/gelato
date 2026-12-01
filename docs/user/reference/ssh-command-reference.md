@@ -271,7 +271,7 @@ Aliases: `hide`.
 
 ## `repo import`
 
-Import a new repository from remote.
+Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.
 
 ```text
 repo import REPOSITORY REMOTE [flags]
