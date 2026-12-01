@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -360,4 +361,24 @@ func TestLFSBasicUploadsRunConcurrently(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLFSBasicUploadAtLargestLimit checks that with lfs.max_object_bytes at
+// the largest value SQLite accepts, a basic upload with no Content-Length
+// stores a matching object.
+func TestLFSBasicUploadAtLargestLimit(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	config.FromContext(f.ctx).LFS.MaxObjectBytes = math.MaxInt64
+	content := "object uploaded in chunks\n"
+
+	req := httptest.NewRequestWithContext(f.ctx, http.MethodPut, "/shared-name.git/info/lfs/objects/basic/"+oidOf(content), strings.NewReader(content))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", f.writer)
+	req.ContentLength = -1
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	f.assertStored(t, content)
 }

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -120,7 +121,8 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 	if limit > 0 && (most < 0 || limit < most) {
 		most = limit
 	}
-	if most >= 0 {
+	// At math.MaxInt64 nothing longer could be read anyway.
+	if most >= 0 && most < math.MaxInt64 {
 		content = io.LimitReader(content, most+1)
 	}
 
