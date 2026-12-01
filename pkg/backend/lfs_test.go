@@ -361,3 +361,58 @@ func TestStoreRepoMissingLFSObjectsReplacesUnrecordedFile(t *testing.T) {
 		})
 	}
 }
+
+// TestStoreRepoMissingLFSObjectsRefusesWrongSize checks that an object whose
+// content matches its ID but not the size in the repository's pointer is
+// neither stored nor recorded.
+func TestStoreRepoMissingLFSObjectsRefusesWrongSize(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("sized", lfsBatch)
+	content := make(map[string]string, len(objects))
+	for i := range objects {
+		content[objects[i].pointer.Oid] = objects[i].content
+		// The pointer names one byte more than the content has.
+		objects[i].pointer.Size++
+	}
+	repo := repositoryWithLFSPointers(t, be, "lfs-sized", objects)
+
+	client := &fakeLFSClient{answer: func(p lfs.Pointer) (lfs.Pointer, string) { return p, content[p.Oid] }}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err == nil {
+		t.Error("StoreRepoMissingLFSObjects() succeeded, want an error")
+	}
+	if len(client.requested) == 0 {
+		t.Fatal("no objects were requested")
+	}
+	if files := storedLFSFiles(t, cfg, repo); len(files) != 0 {
+		t.Errorf("stored %q, want nothing", files)
+	}
+	recorded, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 0 {
+		t.Errorf("recorded %d objects, want none", len(recorded))
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsAsksForEachObjectOnce checks that an object
+// two pointer files name is requested and recorded once.
+func TestStoreRepoMissingLFSObjectsAsksForEachObjectOnce(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("once", lfsBatch)
+	repo := repositoryWithLFSPointers(t, be, "lfs-once", objects)
+	// A second pointer file for the first object, with different bytes (an
+	// extra line), so it is a different blob naming the same object.
+	test.CommitToBareRepository(t, be.repoPath("lfs-once"), "again.bin", objects[0].pointer.String()+"ext-0-note x\n")
+
+	client := &fakeLFSClient{answer: answerWith(objects)}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+		t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+	}
+	if got := len(client.requested); got != len(objects) {
+		t.Errorf("requested %d objects, want %d (each once)", got, len(objects))
+	}
+	if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
+		t.Errorf("stored %d objects, want %d", got, len(objects))
+	}
+}
