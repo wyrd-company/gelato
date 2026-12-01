@@ -111,6 +111,42 @@ func TestRemotesToPrune(t *testing.T) {
 	}
 }
 
+// TestRemotesToPruneWithSymlinkRefs checks symbolic refs in the older format,
+// a symbolic link in the ref directory: one whose target starts with refs/
+// is read as a symbolic ref to that ref, as git reads it, and keeps a
+// remote whose refs it points into from being pruned; one pointing at
+// anything else cannot be read with certainty, so no remote is pruned.
+func TestRemotesToPruneWithSymlinkRefs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links")
+	}
+	for _, tc := range []struct {
+		name, link, target string
+		want               bool
+	}{
+		{"link into the remote's refs", "refs/heads/alias", "refs/remotes/origin/main", false},
+		{"link elsewhere", "refs/heads/alias", "refs/heads/main", true},
+		{"link to something that is not a ref", "refs/heads/odd", "../../objects", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo.git")
+			test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+			test.RunGit(t, repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+			test.RunGit(t, repo, "config", "remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*")
+			if err := os.Symlink(tc.target, filepath.Join(repo, filepath.FromSlash(tc.link))); err != nil {
+				t.Fatal(err)
+			}
+			got, err := remotesToPrune(context.Background(), repo, []string{"origin", "backup"}, []string{"origin"})
+			if err != nil {
+				t.Fatalf("remotesToPrune() = %v, want no error", err)
+			}
+			if got["origin"] != tc.want {
+				t.Errorf("prune origin = %t, want %t", got["origin"], tc.want)
+			}
+		})
+	}
+}
+
 // TestRemotesToPruneMirrorBesideARemoteLeftOut checks that a mirror remote
 // is not pruned while the repository has another remote, even one left out
 // of the sync, since that remote's refs are under refs/ too.

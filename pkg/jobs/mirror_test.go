@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1009,6 +1010,59 @@ func TestMirrorSyncKeepsTagsWhenTagPruningIsOn(t *testing.T) {
 				if mirrorRef(t, path, "refs/tags/"+tag) == "" {
 					t.Errorf("after sync 2, tag %s is missing", tag)
 				}
+			}
+		})
+	}
+}
+
+// TestMirrorSyncWithSymlinkSymbolicRefs checks that a mirror sync runs on a
+// repository holding a symbolic ref in the older format, a symbolic link in
+// the ref directory, made by hand as older git made it. The remote's branch
+// is refreshed and nothing is logged as an error. With the link pointing
+// into the remote's refs, the remote is not pruned and its branch deleted
+// at the source stays; with the link pointing elsewhere, the remote is
+// pruned and that branch is removed.
+func TestMirrorSyncWithSymlinkSymbolicRefs(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links")
+	}
+
+	for _, tc := range []struct {
+		name, target string
+		pruned       bool
+	}{
+		{"link into the remote's refs", "refs/remotes/origin/main", false},
+		{"link elsewhere", "refs/heads/elsewhere", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMirrorHarness(t)
+			var logs bytes.Buffer
+			h.ctx = log.WithContext(h.ctx, log.New(&logs))
+			urls, commit, root := syncSources(t, h, "source")
+			source := filepath.Join(root, "source.git")
+			commit("source", "# source 1\n")
+			test.RunGit(t, source, "branch", "topic", "main")
+			path := newSyncedMirror(t, h, "linked", [3]string{"origin", urls["source"], ""})
+			if err := os.Symlink(tc.target, filepath.Join(path, "refs", "heads", "alias")); err != nil {
+				t.Fatal(err)
+			}
+
+			h.sync()
+			commit("source", "# source 2\n")
+			test.RunGit(t, source, "branch", "-D", "topic")
+			h.sync()
+
+			if got := mirrorReadme(t, path, "refs/remotes/origin/main"); got != "# source 2\n" {
+				t.Errorf("refs/remotes/origin/main has README %q, want it refreshed", got)
+			}
+			if removed := mirrorRef(t, path, "refs/remotes/origin/topic") == ""; removed != tc.pruned {
+				t.Errorf("branch deleted at the source removed = %t, want %t", removed, tc.pruned)
+			}
+			if strings.Contains(logs.String(), "skipping mirror sync") || strings.Contains(logs.String(), "error syncing mirror") {
+				t.Errorf("mirror sync logged an error:\n%s", logs.String())
 			}
 		})
 	}

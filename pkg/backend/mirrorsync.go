@@ -232,10 +232,7 @@ func remotesToPrune(ctx context.Context, path string, all, participating []strin
 		return prune, nil
 	}
 
-	symrefs, symrefsKnown, err := symbolicRefs(ctx, path)
-	if err != nil {
-		return nil, err
-	}
+	symrefs, symrefsKnown := symbolicRefs(ctx, path)
 
 	for _, name := range participating {
 		own := "refs/remotes/" + name + "/"
@@ -252,22 +249,26 @@ func remotesToPrune(ctx context.Context, path string, all, participating []strin
 	return prune, nil
 }
 
+// errUnknownRef stops the scan of symbolic refs at a ref it cannot read.
+var errUnknownRef = errors.New("ref not understood")
+
 // symbolicRefs returns the symbolic refs of the repository at path, by name,
 // with their targets, including those whose target does not exist yet,
 // which git for-each-ref does not list. They are read from the loose ref
-// files, since a packed ref cannot be symbolic. known is false for a
-// repository whose refs are not stored in files; no remote is pruned then.
-func symbolicRefs(ctx context.Context, path string) (refs map[string]string, known bool, err error) {
+// files, since a packed ref cannot be symbolic: a file holding "ref:
+// <target>", or a symbolic link whose target starts with refs/, which git
+// reads as a symbolic ref to that ref (the older format). known is false
+// when the scan cannot read the refs with certainty: refs not stored in
+// files, a symbolic link to anything else, an entry that is neither a file
+// nor a link, or any error. No remote is pruned then; the sync still runs.
+func symbolicRefs(ctx context.Context, path string) (refs map[string]string, known bool) {
 	storage, err := configValues(ctx, path, "extensions.refStorage")
-	if err != nil {
-		return nil, false, fmt.Errorf("reading the ref storage: %w", err)
-	}
-	if len(storage) > 0 && storage[len(storage)-1] != "files" {
-		return nil, false, nil
+	if err != nil || (len(storage) > 0 && storage[len(storage)-1] != "files") {
+		return nil, false
 	}
 	out, err := git.NewCommand("rev-parse", "--git-common-dir").WithContext(ctx).RunInDir(path)
 	if err != nil {
-		return nil, false, fmt.Errorf("finding the repository: %w", err)
+		return nil, false
 	}
 	gitDir := strings.TrimSpace(string(out))
 	if !filepath.IsAbs(gitDir) {
@@ -279,23 +280,38 @@ func symbolicRefs(ctx context.Context, path string) (refs map[string]string, kno
 		if err != nil || d.IsDir() {
 			return err
 		}
-		content, err := os.ReadFile(p)
+		rel, err := filepath.Rel(gitDir, p)
 		if err != nil {
 			return err
 		}
-		if target, ok := strings.CutPrefix(string(content), "ref: "); ok {
-			rel, err := filepath.Rel(gitDir, p)
+		name := filepath.ToSlash(rel)
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
 			if err != nil {
 				return err
 			}
-			refs[filepath.ToSlash(rel)] = strings.TrimSpace(target)
+			if !strings.HasPrefix(target, "refs/") {
+				return errUnknownRef
+			}
+			refs[name] = target
+		case d.Type().IsRegular():
+			content, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if target, ok := strings.CutPrefix(string(content), "ref: "); ok {
+				refs[name] = strings.TrimSpace(target)
+			}
+		default:
+			return errUnknownRef
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("reading symbolic refs: %w", err)
+		return nil, false
 	}
-	return refs, true, nil
+	return refs, true
 }
 
 // destinationForms returns the ref names or patterns a refspec destination
