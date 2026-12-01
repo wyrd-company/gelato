@@ -17,18 +17,19 @@ func importCommand() *cobra.Command {
 	var lfsEndpoint string
 
 	cmd := &cobra.Command{
-		Use:               "import REPOSITORY REMOTE",
-		Short:             "Import a new repository from remote",
-		Long:              "Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.",
-		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfCollab,
+		Use:   "import REPOSITORY REMOTE",
+		Short: "Import a new repository from remote",
+		Long:  "Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.",
+		Args:  cobra.ExactArgs(2),
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return requireCreate(cmd.Context(), repoArg(args))
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
-			user := proto.UserFromContext(ctx)
 			name := args[0]
 			remote := args[1]
-			if _, err := be.ImportRepository(ctx, name, user, remote, proto.RepositoryOptions{
+			if _, err := be.ImportRepository(ctx, name, commandUser(ctx), remote, proto.RepositoryOptions{
 				Private:     private,
 				Description: description,
 				ProjectName: projectName,

@@ -16,6 +16,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
 	"github.com/wyrd-company/gelato/pkg/utils"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 var templateFuncs = template.FuncMap{
@@ -182,13 +183,14 @@ type repoGate struct {
 // repository gets denyRead's answer whether or not it exists; a caller who
 // can read it but lacks need is unauthorized.
 //
-// The caller's level is their account's, or anonymous, level, as
-// AccessLevelForUser gives it. Only commands that need admin access also
-// count a configured admin key as a server admin (see readableRepo).
+// The caller's level is the one backend.Readable gives the user the command
+// acts as (see commandUser): a server admin, including the holder of a
+// configured admin key, has admin access to every repository that can be
+// read, under the name it is stored under.
 func requireRepo(need access.AccessLevel) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
-		repo, level := readableRepo(ctx, repoArg(args), need)
+		repo, level := backend.FromContext(ctx).Readable(ctx, repoArg(args), commandUser(ctx))
 		if repo == nil {
 			return denyRead(ctx)
 		}
@@ -220,23 +222,6 @@ func requireLevel(ctx context.Context, need access.AccessLevel) error {
 		return proto.ErrUnauthorized
 	}
 	return nil
-}
-
-// readableRepo looks a repository up for the caller (see backend.Readable).
-// For a command that needs admin access, a server admin, including the
-// holder of a configured admin key whatever their account, has admin access
-// to every repository that can be read, under the name it is stored under.
-// Other commands decide by the caller's account alone.
-func readableRepo(ctx context.Context, name string, need access.AccessLevel) (proto.Repository, access.AccessLevel) {
-	be := backend.FromContext(ctx)
-	if need >= access.AdminAccess && isServerAdmin(ctx) {
-		repo, _ := be.Repository(ctx, name)
-		if repo == nil || repo.Name() != name {
-			return nil, access.AdminAccess
-		}
-		return repo, access.AdminAccess
-	}
-	return be.Readable(ctx, name, proto.UserFromContext(ctx))
 }
 
 // repoFromContext returns the repository requireRepo looked up and the
@@ -289,14 +274,75 @@ func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
 	return proto.ErrUnauthorized
 }
 
-// checkIfCollab is the gate for create and import, whose first argument
-// names a repository that should not exist yet: the caller needs write access
-// to that name. It cannot hide whether the name is taken, because a name that
+// requireCreate is the check for a command that gives a repository the name
+// name, which should not exist yet: create, import, and rename for its new
+// name. The user the command acts as (see commandUser) needs write access to
+// that name. It cannot hide whether the name is taken, because a name that
 // is taken cannot be created.
-func checkIfCollab(cmd *cobra.Command, args []string) error {
-	ctx := cmd.Context()
-	if backend.FromContext(ctx).AccessLevelForUser(ctx, repoArg(args), proto.UserFromContext(ctx)) < access.ReadWriteAccess {
+func requireCreate(ctx context.Context, name string) error {
+	if backend.FromContext(ctx).AccessLevelForUser(ctx, name, commandUser(ctx)) < access.ReadWriteAccess {
 		return proto.ErrUnauthorized
 	}
 	return nil
+}
+
+// commandUser returns the user a repository command acts as: the caller's
+// account or certificate identity, or nil for an anonymous caller. The holder
+// of a configured admin key acts as a server admin (see configuredAdmin).
+func commandUser(ctx context.Context) proto.User {
+	user := proto.UserFromContext(ctx)
+	if IsPublicKeyAdmin(config.FromContext(ctx), sshutils.PublicKeyFromContext(ctx)) {
+		return configuredAdmin{account: user}
+	}
+	return user
+}
+
+// configuredAdmin is the holder of a configured admin key, as repository
+// commands see them: a server admin, with the account the key belongs to, if
+// any. That account owns the repositories they create. A key that belongs to
+// no account, such as one added to the configuration after the first start,
+// creates repositories with no owner, as a certificate identity does.
+type configuredAdmin struct {
+	account proto.User
+}
+
+var _ proto.User = configuredAdmin{}
+
+// ID returns the account's ID, or 0 when the key belongs to no account.
+func (a configuredAdmin) ID() int64 {
+	if a.account == nil {
+		return 0
+	}
+	return a.account.ID()
+}
+
+// Username returns the account's username, or "" when the key belongs to no
+// account.
+func (a configuredAdmin) Username() string {
+	if a.account == nil {
+		return ""
+	}
+	return a.account.Username()
+}
+
+// IsAdmin reports true: the holder of a configured admin key is a server
+// admin.
+func (configuredAdmin) IsAdmin() bool {
+	return true
+}
+
+// PublicKeys returns the account's public keys.
+func (a configuredAdmin) PublicKeys() []gossh.PublicKey {
+	if a.account == nil {
+		return nil
+	}
+	return a.account.PublicKeys()
+}
+
+// Password returns the account's password hash.
+func (a configuredAdmin) Password() string {
+	if a.account == nil {
+		return ""
+	}
+	return a.account.Password()
 }

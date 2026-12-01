@@ -10,14 +10,15 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 )
 
 // Commit commits files, a map of file names to contents at the top of the
 // tree, to the bare repository at dir and points ref (such as
 // "refs/heads/main") at the commit. It writes the Git objects and the ref
-// directly, so that no hook runs and no Git command is needed. It returns the
-// commit ID.
+// directly, so that no hook runs and no Git command is needed. The commit
+// has no parent, and the same files and message always give the same commit
+// ID, which it returns: unlike CommitFilesToBareRepository, it lets tests
+// compare output that names commits across separate repositories.
 func Commit(tb testing.TB, dir, ref, message string, files map[string]string) string {
 	tb.Helper()
 
@@ -33,7 +34,8 @@ func Commit(tb testing.TB, dir, ref, message string, files map[string]string) st
 		tree = append(tree, writeObject(tb, dir, "blob", []byte(files[name]))...)
 	}
 	treeID := hex.EncodeToString(writeObject(tb, dir, "tree", tree))
-	when := fmt.Sprintf("%d +0000", time.Now().Unix())
+	// A fixed time gives the same commit ID for the same files each time.
+	when := "1767225600 +0000"
 	commit := fmt.Sprintf("tree %s\nauthor test <test@example.com> %s\ncommitter test <test@example.com> %s\n\n%s\n",
 		treeID, when, when, message)
 	id := hex.EncodeToString(writeObject(tb, dir, "commit", []byte(commit)))

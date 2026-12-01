@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
@@ -26,12 +25,11 @@ func createCommand() *cobra.Command {
 			ctx := cmd.Context()
 			cfg := config.FromContext(ctx)
 			be := backend.FromContext(ctx)
-			user := proto.UserFromContext(ctx)
 			name := utils.SanitizeRepo(args[0])
-			if be.AccessLevelForUser(ctx, name, user) < access.ReadWriteAccess {
-				return proto.ErrUnauthorized
+			if err := requireCreate(ctx, name); err != nil {
+				return err
 			}
-			r, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{
+			r, err := be.CreateRepository(ctx, name, commandUser(ctx), proto.RepositoryOptions{
 				Private:     private,
 				Description: description,
 				ProjectName: projectName,

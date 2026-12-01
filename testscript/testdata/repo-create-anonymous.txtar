@@ -1,7 +1,8 @@
 # vi: set ft=conf
 
 # Anonymous users cannot create repositories, even when anon-access lets them
-# write. A repository is created by a user: a database user or a certificate.
+# write. A repository is created by a database user, a certificate or the
+# holder of a configured admin key.
 # See wyrd-company/gelato#28.
 
 # start soft serve
@@ -62,12 +63,12 @@ ugit -C work push ssh://localhost:$SSH_PORT/user1-repo main
 usoft repo info user1-repo
 stdout 'Owner: user1'
 
-# an admin key with no database user is anonymous too
+# a configured admin key with no database user is a server admin: it creates
+# repositories
 soft user remove-pubkey admin "$ADMIN1_AUTHORIZED_KEY"
-! soft repo create admin-key-repo
-stderr 'unauthorized'
-! soft repo info admin-key-repo
-stderr 'repository not found'
+soft repo create admin-key-repo
+soft repo list
+stdout '^admin-key-repo$'
 
 # stop the server
 [windows] stopserver

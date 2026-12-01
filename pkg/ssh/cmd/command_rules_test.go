@@ -15,28 +15,25 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-// commandRule is the access a repository command needs, and whether a
-// configured admin key makes its holder a server admin for it whatever
-// their account: only for the commands that need admin access to the
-// repository.
-func commandRule(args []string) (need access.AccessLevel, configuredKeyIsAdmin bool) {
+// commandRule is the access a repository command needs.
+func commandRule(args []string) access.AccessLevel {
 	switch args[0] {
 	case "webhook":
-		return access.AdminAccess, true
+		return access.AdminAccess
 	case "delete", "rename", "collab":
-		return access.ReadWriteAccess, false
+		return access.ReadWriteAccess
 	case "branch", "tag":
 		if args[1] == "list" || args[1] == "default" && len(args) == 3 {
-			return access.ReadOnlyAccess, false
+			return access.ReadOnlyAccess
 		}
-		return access.ReadWriteAccess, false
+		return access.ReadWriteAccess
 	case "description", "project-name", "private", "hidden", "mirror":
 		if len(args) == 2 || args[0] == "private" && args[2] == "notabool" {
-			return access.ReadOnlyAccess, false
+			return access.ReadOnlyAccess
 		}
-		return access.ReadWriteAccess, false
+		return access.ReadWriteAccess
 	}
-	return access.ReadOnlyAccess, false
+	return access.ReadOnlyAccess
 }
 
 // configuredKeyCtx returns h's context for a session with a new key that is
@@ -65,47 +62,25 @@ func configuredKeyCtx(t *testing.T, h *collabHarness, account string) context.Co
 	return ctx
 }
 
-// Each repository command keeps the access rule it had before the
-// repository gate: a configured admin key counts as a server admin only for
-// the commands that need admin access to the repository; for the others the
-// key's holder has their account's level, or the anonymous level when the
-// key belongs to no account. A database admin account has admin access
-// everywhere.
-func TestRepositoryCommandsKeepTheirAccessRules(t *testing.T) {
+// A server admin has admin access for every repository command, on private
+// and public repositories: the holder of a configured admin key, whether the
+// key belongs to no account or to an account that is not an admin, and a
+// database admin account.
+func TestRepositoryCommandAccessRules(t *testing.T) {
 	for _, caller := range []struct {
-		name string
-		// level is the caller's level for a command a configured key
-		// does not make them admin for.
-		level func(private bool) access.AccessLevel
-		// configuredKey is whether the caller holds a configured admin key.
-		configuredKey bool
-		setup         func(*testing.T, *collabHarness) context.Context
+		name  string
+		setup func(*testing.T, *collabHarness) context.Context
 	}{
 		{
-			name: "configured admin key without an account",
-			level: func(private bool) access.AccessLevel {
-				if private {
-					return access.NoAccess
-				}
-				return access.ReadOnlyAccess
-			},
-			configuredKey: true,
-			setup:         func(t *testing.T, h *collabHarness) context.Context { return configuredKeyCtx(t, h, "") },
+			name:  "configured admin key without an account",
+			setup: func(t *testing.T, h *collabHarness) context.Context { return configuredKeyCtx(t, h, "") },
 		},
 		{
-			name: "configured admin key of an account that is not an admin",
-			level: func(private bool) access.AccessLevel {
-				if private {
-					return access.NoAccess
-				}
-				return access.ReadOnlyAccess
-			},
-			configuredKey: true,
-			setup:         func(t *testing.T, h *collabHarness) context.Context { return configuredKeyCtx(t, h, "keyholder") },
+			name:  "configured admin key of an account that is not an admin",
+			setup: func(t *testing.T, h *collabHarness) context.Context { return configuredKeyCtx(t, h, "keyholder") },
 		},
 		{
-			name:  "database admin account",
-			level: func(bool) access.AccessLevel { return access.AdminAccess },
+			name: "database admin account",
 			setup: func(t *testing.T, h *collabHarness) context.Context {
 				ctx, _ := withKey(t, h.userCtx(t, "root", true))
 				return ctx
@@ -128,18 +103,11 @@ func TestRepositoryCommandsKeepTheirAccessRules(t *testing.T) {
 						t.Fatal(err)
 					}
 
-					need, configuredKeyIsAdmin := commandRule(args)
-					level := caller.level(private)
-					if caller.configuredKey && configuredKeyIsAdmin {
-						level = access.AdminAccess
-					}
-
 					cmd := withRepoName(args, collabTestRepo)
 					_, _, err := runRepoOutput(ctx, cmd...)
-					refused := errors.Is(err, proto.ErrUnauthorized) || errors.Is(err, proto.ErrRepoNotFound)
-					if want := level < need; refused != want {
-						t.Errorf("%s with %s for a command that needs %s: error %v, want refused %t",
-							strings.Join(cmd, " "), level, need, err, want)
+					if errors.Is(err, proto.ErrUnauthorized) || errors.Is(err, proto.ErrRepoNotFound) {
+						t.Errorf("%s with admin access for a command that needs %s: error %v, want not refused",
+							strings.Join(cmd, " "), commandRule(args), err)
 					}
 				}
 			})

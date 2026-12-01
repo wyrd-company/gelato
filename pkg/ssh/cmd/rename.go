@@ -4,7 +4,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
-	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
@@ -20,12 +19,11 @@ func renameCommand() *cobra.Command {
 			be := backend.FromContext(ctx)
 			oldName := repoArg(args)
 
-			// The new name follows the rule for creating a repository:
-			// the caller needs write access to the name the repository is
-			// then stored under.
+			// The new name follows the rule for creating a repository
+			// under the name the repository is then stored under.
 			newName := utils.SanitizeRepo(args[1])
-			if be.AccessLevelForUser(ctx, newName, proto.UserFromContext(ctx)) < access.ReadWriteAccess {
-				return proto.ErrUnauthorized
+			if err := requireCreate(ctx, newName); err != nil {
+				return err
 			}
 
 			return be.RenameRepository(ctx, oldName, newName)
