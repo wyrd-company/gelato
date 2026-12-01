@@ -43,8 +43,8 @@ func importCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "pull Git LFS objects")
-	cmd.Flags().StringVarP(&lfsEndpoint, "lfs-endpoint", "", "", "set the Git LFS endpoint")
+	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "fetch Git LFS objects from the remote (when LFS is enabled on the server)")
+	cmd.Flags().StringVarP(&lfsEndpoint, "lfs-endpoint", "", "", "fetch Git LFS objects from this repository URL instead of the remote (when LFS is enabled on the server)")
 	cmd.Flags().BoolVarP(&mirror, "mirror", "m", false, "mirror the repository")
 	cmd.Flags().BoolVarP(&private, "private", "p", false, "make the repository private")
 	cmd.Flags().StringVarP(&description, "description", "d", "", "set the repository description")
