@@ -14,19 +14,20 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 
 ## Glossary
 
-- [Admin command](docs/terms/admin-command.yml) — A request to manage a repository, branch, or tag over NATS.
-- [Admin envelope](docs/terms/admin-envelope.yml) — The message that carries an admin command's payload, signature, and SSH certificate.
-- [Admin response](docs/terms/admin-response.yml) — Gelato's reply reporting the outcome of an admin command.
-- [Certificate principal](docs/terms/certificate-principal.yml) — A value in an SSH certificate that can identify its holder or grant access in Gelato.
-- [Mirror](docs/terms/mirror.yml) — An imported repository designated to track the refs of its source remote.
-- [Mirror pull](docs/terms/mirror-pull.yml) — A scheduled refresh of a mirror from its remote.
-- [NATS subject](docs/terms/nats-subject.yml) — The address that routes an admin command or repository event in NATS.
-- [OpenBao-signed SSH certificate](docs/terms/openbao-signed-ssh-certificate.yml) — A credential that binds an SSH public key to principals trusted by Gelato.
-- [Remote](docs/terms/remote.yml) — An external Git repository configured as a source or destination for Git refs.
-- [Remote push](docs/terms/remote-push.yml) — Gelato's optional propagation of a ref update or deletion back to a remote.
-- [Repository event](docs/terms/repository-event.yml) — A NATS notification that a repository operation occurred.
-- [Repository import](docs/terms/repository-import.yml) — Creating a Gelato repository from an existing Git repository.
-- [Repository path](docs/terms/repository-path.yml) — The server-relative name of a repository, such as `platform/api`.
+- [Access level](docs/terms/access-level.yml): The permission a user has for all repositories or for a specific repository, expressed as no access, read-only, read-write, or admin.
+- [Admin command](docs/terms/admin-command.yml): A request to Gelato over NATS to manage a repository, branch, or tag.
+- [Admin envelope](docs/terms/admin-envelope.yml): The NATS message body carrying an admin command's signed payload, signature, and OpenBao-signed SSH certificate.
+- [Admin response](docs/terms/admin-response.yml): Gelato's reply to an admin command, reporting success or failure and any result.
+- [Certificate principal](docs/terms/certificate-principal.yml): A named value in an SSH certificate that Gelato interprets as an identity or an access grant.
+- [Mirror](docs/terms/mirror.yml): A Gelato repository imported with the intent to keep its refs in sync with the source remote.
+- [Mirror pull](docs/terms/mirror-pull.yml): A scheduled refresh that brings a mirror's refs up to date with its remote.
+- [NATS subject](docs/terms/nats-subject.yml): A message address that routes an admin command or lets consumers subscribe to repository events.
+- [OpenBao-signed SSH certificate](docs/terms/openbao-signed-ssh-certificate.yml): An SSH user credential that binds a public key to principals under the OpenBao signing authority Gelato trusts.
+- [Remote](docs/terms/remote.yml): An external Git repository configured as a source or destination for Git refs.
+- [Remote push](docs/terms/remote-push.yml): Gelato's optional push of a local ref update or deletion back to a repository's remote.
+- [Repository event](docs/terms/repository-event.yml): A notification Gelato publishes over NATS to report a completed repository operation.
+- [Repository import](docs/terms/repository-import.yml): The creation of a Gelato repository from an existing Git repository that becomes its remote.
+- [Repository path](docs/terms/repository-path.yml): The server-relative name that identifies a Gelato repository, optionally containing slash-separated namespace segments.
 
 ## Orient
 
@@ -40,11 +41,12 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 │   ├── events/                 # Repository event publication
 │   ├── git/                    # Git protocol service handlers and LFS transfers
 │   ├── jobs/mirror.go          # Scheduled mirror pulls
-│   ├── messages/              # Go definitions for the NATS message contracts
-│   └── natsadmin/             # Signed admin command verification and dispatch
-├── packages/gelato-messages/   # TypeScript definitions for the same NATS message contracts
+│   ├── messages/               # Go definitions for the NATS message contracts
+│   └── natsadmin/              # Signed admin command verification and dispatch
+├── packages/gelato-messages/   # TypeScript message definitions, kept in sync with Go by hand
 └── testscript/                 # End-to-end scripts exercising the gelato binary
 ```
 
+- Check Go and TypeScript message definitions against each other when either changes. CI checks each package separately.
 - Start the server locally with `task dev`.
 - Run the same checks as CI with `task check`. Use `task --list` to see the available tasks.
