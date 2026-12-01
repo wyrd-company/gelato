@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -190,33 +191,49 @@ var (
 	errLFSObjectMismatch = errors.New("LFS object content does not match its ID")
 )
 
-// storeLFSObject records the object, unless it is already recorded, and
-// writes its content to storage under its ID. If the content does not hash
-// to the ID or has another size, the object is neither stored nor recorded.
-func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg storage.Storage, repoID int64, o missingLFSObject, content io.Reader) error {
+// storeLFSObject writes the object's content to a private staging file
+// under incomplete/, with no database transaction open, and checks that it
+// has the size and SHA-256 hash the pointer names. Only then does it record
+// the object (unless it is already recorded) and rename the staging file to
+// the object's name, in one short transaction. Until then nothing is at the
+// object's name that was not there before, and a failure removes only the
+// staging file.
+func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg storage.Storage, repoID int64, o missingLFSObject, content io.Reader) (err error) {
 	p := o.pointer
-	name := path.Join("objects", p.RelativePath())
+	suffix := make([]byte, 12)
+	if _, err := rand.Read(suffix); err != nil {
+		return err
+	}
+	staging := path.Join("incomplete", fmt.Sprintf("%s%x", p.Oid, suffix))
+	published := false
+	defer func() {
+		if published {
+			return
+		}
+		if derr := strg.Delete(staging); derr != nil && !errors.Is(derr, fs.ErrNotExist) {
+			err = errors.Join(err, derr)
+		}
+	}()
+
+	hash := sha256.New()
+	n, err := strg.Put(staging, io.TeeReader(content, hash))
+	if err != nil {
+		return err
+	}
+	if n != p.Size || hex.EncodeToString(hash.Sum(nil)) != p.Oid {
+		return fmt.Errorf("%w: %s", errLFSObjectMismatch, p.Oid)
+	}
+
 	return dbx.TransactionContext(ctx, func(tx *db.Tx) error {
 		if !o.recorded {
 			if err := store.CreateLFSObject(ctx, tx, repoID, p.Oid, p.Size); err != nil {
 				return db.WrapError(err)
 			}
 		}
-
-		hash := sha256.New()
-		n, err := strg.Put(name, io.TeeReader(content, hash))
-		if err == nil && (n != p.Size || hex.EncodeToString(hash.Sum(nil)) != p.Oid) {
-			err = fmt.Errorf("%w: %s", errLFSObjectMismatch, p.Oid)
-		}
-		if err != nil {
-			// The object was missing before this download (at most a file
-			// with no record was left at its name), so what is there now is
-			// this download's.
-			if derr := strg.Delete(name); derr != nil && !errors.Is(derr, fs.ErrNotExist) {
-				err = errors.Join(err, derr)
-			}
+		if err := strg.Rename(staging, path.Join("objects", p.RelativePath())); err != nil {
 			return err
 		}
+		published = true
 		return nil
 	})
 }

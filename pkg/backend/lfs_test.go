@@ -58,15 +58,39 @@ func repositoryWithLFSPointers(t *testing.T, be *Backend, name string, objects [
 type fakeLFSClient struct {
 	requested []lfs.Pointer
 	answer    func(requested lfs.Pointer) (lfs.Pointer, string)
+	// body, when set, supplies the content instead of answer's string.
+	body func(requested lfs.Pointer) io.ReadCloser
+	// omit leaves out the objects it names; repeat returns them twice.
+	omit, repeat map[string]bool
+	// failAfter, when above zero, makes the object after that many fail.
+	failAfter int
 }
 
 func (c *fakeLFSClient) Download(_ context.Context, objects []lfs.Pointer, callback lfs.DownloadCallback) error {
 	c.requested = append(c.requested, objects...)
+	served := 0
 	for _, p := range objects {
-		got, content := c.answer(p)
-		if err := callback(got, io.NopCloser(strings.NewReader(content)), nil); err != nil {
-			return err
+		if c.omit[p.Oid] {
+			continue
 		}
+		if c.failAfter > 0 && served == c.failAfter {
+			return callback(p, nil, errors.New("object not available"))
+		}
+		times := 1
+		if c.repeat[p.Oid] {
+			times = 2
+		}
+		for range times {
+			got, content := c.answer(p)
+			body := io.NopCloser(strings.NewReader(content))
+			if c.body != nil {
+				body = c.body(p)
+			}
+			if err := callback(got, body, nil); err != nil {
+				return err
+			}
+		}
+		served++
 	}
 	return nil
 }
@@ -414,5 +438,78 @@ func TestStoreRepoMissingLFSObjectsAsksForEachObjectOnce(t *testing.T) {
 	}
 	if got := len(storedLFSFiles(t, cfg, repo)); got != len(objects) {
 		t.Errorf("stored %d objects, want %d", got, len(objects))
+	}
+}
+
+// lfsObjectPath is where the object for p is stored for repo.
+func lfsObjectPath(cfg *config.Config, repo proto.Repository, p lfs.Pointer) string {
+	return filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10), "objects", filepath.FromSlash(p.RelativePath()))
+}
+
+// TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects checks that,
+// while an object is being downloaded, nothing is at the object's name: the
+// object becomes readable there only once its size and hash are checked.
+// The object here is recorded but missing from storage, the case in which
+// readers would serve whatever is at that name.
+func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("paused", 1)
+	o := objects[0]
+	repo := repositoryWithLFSPointers(t, be, "lfs-paused", objects)
+	if err := be.store.CreateLFSObject(be.ctx, be.db, repo.ID(), o.pointer.Oid, o.pointer.Size); err != nil {
+		t.Fatal(err)
+	}
+
+	pr, pw := io.Pipe()
+	client := &fakeLFSClient{answer: answerWith(objects), body: func(lfs.Pointer) io.ReadCloser { return pr }}
+	done := make(chan error, 1)
+	go func() { done <- StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client) }()
+
+	// A pipe write returns once the reader has taken the bytes, so half the
+	// object has been written to storage when this returns.
+	half := len(o.content) / 2
+	if _, err := pw.Write([]byte(o.content[:half])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lfsObjectPath(cfg, repo, o.pointer)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("object's name during the download: %v, want nothing there", err)
+	}
+	if _, err := pw.Write([]byte(o.content[half:])); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+
+	if err := <-done; err != nil {
+		t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+	}
+	got, err := os.ReadFile(lfsObjectPath(cfg, repo, o.pointer))
+	if err != nil || string(got) != o.content {
+		t.Errorf("stored object = %q, %v; want %q", got, err, o.content)
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsMismatchKeepsExistingFile checks that a
+// download whose content does not match leaves a file already at the
+// object's name as it was.
+func TestStoreRepoMissingLFSObjectsMismatchKeepsExistingFile(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("kept", 1)
+	o := objects[0]
+	repo := repositoryWithLFSPointers(t, be, "lfs-kept", objects)
+	name := lfsObjectPath(cfg, repo, o.pointer)
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(o.content), 0o644); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+
+	client := &fakeLFSClient{answer: func(p lfs.Pointer) (lfs.Pointer, string) { return p, strings.Repeat("x", int(p.Size)) }}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err == nil {
+		t.Error("StoreRepoMissingLFSObjects() succeeded with content that does not match, want an error")
+	}
+	got, err := os.ReadFile(name)
+	if err != nil || string(got) != o.content {
+		t.Errorf("file at the object's name = %q, %v; want it unchanged (%q)", got, err, o.content)
 	}
 }
