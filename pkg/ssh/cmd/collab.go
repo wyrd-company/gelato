@@ -85,7 +85,7 @@ func collabAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "add REPOSITORY USERNAME [LEVEL]",
 		Short:             "Add a collaborator to a repo",
-		Long:              "Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write.",
+		Long:              "Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write. You can give up to your own access level on the repository; server admins can give any level.",
 		Args:              cobra.RangeArgs(2, 3),
 		PersistentPreRunE: checkIfReadableAndCollab,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -127,6 +127,7 @@ func collabRemoveCommand() *cobra.Command {
 		Use:               "remove REPOSITORY USERNAME",
 		Args:              cobra.ExactArgs(2),
 		Short:             "Remove a collaborator from a repo",
+		Long:              "Remove a collaborator from a repo. You can remove collaborators up to your own access level on the repository; server admins can remove any collaborator.",
 		PersistentPreRunE: checkIfReadableAndCollab,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
