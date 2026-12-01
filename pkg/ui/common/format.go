@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	gansi "charm.land/glamour/v2/ansi"
-	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/wyrd-company/gelato/pkg/ui/styles"
 )
 
@@ -36,14 +35,9 @@ func FormatLineNumber(styles *styles.Styles, s string, color bool) (string, int)
 // FormatHighlight adds syntax highlighting to a string.
 func FormatHighlight(p, c string) (string, error) {
 	zero := uint(0)
-	lang := ""
-	lexer := lexers.Match(p)
-	if lexer != nil && lexer.Config() != nil {
-		lang = lexer.Config().Name
-	}
 	formatter := &gansi.CodeBlockElement{
 		Code:     c,
-		Language: lang,
+		Language: FileLanguage(p, ""),
 	}
 	r := strings.Builder{}
 	styles := StyleConfig()
