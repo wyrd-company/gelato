@@ -17,10 +17,11 @@ import (
 )
 
 // TestRemotesToPrune checks which remotes a mirror sync fetches with
-// --prune, from the repository's git configuration and refs: only a remote
-// with tag pruning off whose fetch destinations all lie under
-// refs/remotes/<name>/, where no other remote's destination, as git reads
-// it, and no symbolic ref from outside can reach.
+// --prune, from the repository's git configuration and refs: the
+// repository's only remote when its refspec is exactly +refs/*:refs/*, and
+// otherwise only a remote with tag pruning off whose fetch destinations all
+// lie under refs/remotes/<name>/, where no other remote's destination, as
+// git reads it, and no symbolic ref from outside can reach.
 func TestRemotesToPrune(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -30,6 +31,17 @@ func TestRemotesToPrune(t *testing.T) {
 	}{
 		{"one mirror remote", [][2]string{
 			{"remote.origin.fetch", "+refs/*:refs/*"},
+		}, nil, map[string]bool{"origin": true}},
+		{"one mirror remote with tag pruning", [][2]string{
+			{"remote.origin.fetch", "+refs/*:refs/*"},
+			{"remote.origin.pruneTags", "true"},
+		}, nil, map[string]bool{"origin": true}},
+		{"one mirror remote with another refspec", [][2]string{
+			{"remote.origin.fetch", "+refs/*:refs/*"},
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+		}, nil, map[string]bool{"origin": false}},
+		{"one remote with refs/*:refs/* not forced", [][2]string{
+			{"remote.origin.fetch", "refs/*:refs/*"},
 		}, nil, map[string]bool{"origin": false}},
 		{"one tracking remote", [][2]string{
 			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
@@ -99,19 +111,50 @@ func TestRemotesToPrune(t *testing.T) {
 	}
 }
 
+// TestRemotesToPruneMirrorBesideARemoteLeftOut checks that a mirror remote
+// is not pruned while the repository has another remote, even one left out
+// of the sync, since that remote's refs are under refs/ too.
+func TestRemotesToPruneMirrorBesideARemoteLeftOut(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo.git")
+	test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+	test.RunGit(t, repo, "config", "remote.origin.fetch", "+refs/*:refs/*")
+	test.RunGit(t, repo, "config", "remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*")
+	got, err := remotesToPrune(context.Background(), repo, []string{"backup", "origin"}, []string{"origin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["origin"] {
+		t.Error("prune origin = true, want false")
+	}
+}
+
 // TestMirrorSyncRunsOneAtATime checks that syncs of one repository do not
-// overlap. While a sync's fetch is running, another sync of the repository
-// returns ErrMirrorSyncRunning without running git, and a remote push of the
-// repository waits until the sync has finished before it pushes. A sync
-// started after the first has finished runs.
+// overlap, for a tracking remote and for a mirror remote with
+// +refs/*:refs/*. While a sync's fetch is running, another sync of the
+// repository returns ErrMirrorSyncRunning without running git, and a remote
+// push of the repository waits until the sync has finished before it
+// pushes. A sync started after the first has finished runs.
 func TestMirrorSyncRunsOneAtATime(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the git stand-in is a shell script")
 	}
+	for _, mirror := range []bool{false, true} {
+		name := "tracking remote"
+		if mirror {
+			name = "mirror remote"
+		}
+		t.Run(name, func(t *testing.T) { testMirrorSyncRunsOneAtATime(t, mirror) })
+	}
+}
+
+func testMirrorSyncRunsOneAtATime(t *testing.T, mirror bool) {
 	be, cfg := newImportBackend(t)
 	admin := importers(t, be, true)["database user"]
 	head := repositoryWithRemote(t, be, "serial", admin, "https://1.1.1.1/x.git")
 	path := be.repoPath("serial")
+	if mirror {
+		test.RunGit(t, path, "config", "--replace-all", "remote.origin.fetch", "+refs/*:refs/*")
+	}
 
 	// A stand-in for git logs when fetch and push start and end; fetch
 	// waits until the release file exists. Other commands run git.

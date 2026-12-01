@@ -758,11 +758,13 @@ func newSyncedMirror(t *testing.T, h *mirrorHarness, name string, remotes ...[3]
 }
 
 // TestMirrorSyncPrunesThroughGit checks that a mirror sync removes refs that
-// are gone from their remote only where nothing but that remote's fetch
-// writes them: for a lone tracking remote and for two tracking remotes,
-// each with its own refs/remotes/<name>/*, a branch deleted at its remote is
-// gone after the next sync, and the other branches are refreshed. A lone
-// mirror remote's +refs/*:refs/* is not pruned: its deleted branch stays.
+// are gone from their remote where nothing but that remote's fetch writes
+// them: for a mirror whose only remote has +refs/*:refs/*, for a lone
+// tracking remote, and for two tracking remotes, each with its own
+// refs/remotes/<name>/*. A branch deleted at its remote is gone after the
+// next sync and the other branches are refreshed; for the mirror, a tag
+// deleted at the source is gone too, the source's other tag stays, and a
+// branch that exists only in the mirror is removed.
 func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -775,12 +777,14 @@ func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 		commit(source, "# "+source+" 1\n")
 		test.RunGit(t, filepath.Join(root, source+".git"), "branch", "topic", "main")
 	}
+	test.RunGit(t, filepath.Join(root, "mirror.git"), "tag", "gone", "main")
+	test.RunGit(t, filepath.Join(root, "mirror.git"), "tag", "kept", "main")
 	mirror := newSyncedMirror(t, h, "lone-mirror", [3]string{"origin", urls["mirror"], "mirror"})
 	lone := newSyncedMirror(t, h, "lone-tracking", [3]string{"origin", urls["lone"], ""})
 	tracking := newSyncedMirror(t, h, "two-tracking",
 		[3]string{"origin", urls["origin"], ""}, [3]string{"backup", urls["backup"], ""})
 	refs := map[string]map[string]string{
-		mirror:   {"refs/heads/main": "mirror", "refs/heads/topic": "mirror"},
+		mirror:   {"refs/heads/main": "mirror", "refs/heads/topic": "mirror", "refs/tags/gone": "mirror", "refs/tags/kept": "mirror"},
 		lone:     {"refs/remotes/origin/main": "lone", "refs/remotes/origin/topic": "lone"},
 		tracking: {"refs/remotes/origin/main": "origin", "refs/remotes/origin/topic": "origin", "refs/remotes/backup/main": "backup", "refs/remotes/backup/topic": "backup"},
 	}
@@ -798,15 +802,22 @@ func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 		commit(source, "# "+source+" 2\n")
 		test.RunGit(t, filepath.Join(root, source+".git"), "branch", "-D", "topic")
 	}
+	test.RunGit(t, filepath.Join(root, "mirror.git"), "tag", "-d", "gone")
+	// A ref that exists only in the mirror, as if pushed to it, is removed:
+	// the mirror reproduces its source.
+	test.RunGit(t, mirror, "update-ref", "refs/heads/local-only", mirrorRef(t, mirror, "refs/heads/main"))
 	h.sync()
+	if got := mirrorRef(t, mirror, "refs/heads/local-only"); got != "" {
+		t.Errorf("after sync 2, the mirror's local-only branch is still there (%s), want it removed", got)
+	}
 	for path, want := range refs {
 		for ref, source := range want {
 			wantReadme := "# " + source + " 2\n"
-			if strings.HasSuffix(ref, "/topic") {
+			switch {
+			case strings.HasSuffix(ref, "/topic"), ref == "refs/tags/gone":
 				wantReadme = ""
-				if path == mirror {
-					wantReadme = "# " + source + " 1\n"
-				}
+			case ref == "refs/tags/kept":
+				wantReadme = "# " + source + " 1\n"
 			}
 			if got := mirrorReadme(t, path, ref); got != wantReadme {
 				t.Errorf("after sync 2 of %s, %s has README %q, want %q", filepath.Base(path), ref, got, wantReadme)

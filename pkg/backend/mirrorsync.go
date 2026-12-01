@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -177,10 +178,22 @@ func (s *MirrorSync) git(ctx context.Context, env []string, args ...string) ([]b
 	return cmd.RunInDir(s.path)
 }
 
+// fullMirrorRefspec is the fetch refspec of a mirror remote, as git clone
+// --mirror writes it.
+const fullMirrorRefspec = "+refs/*:refs/*"
+
 // remotesToPrune returns which of the participating remotes a sync may fetch
 // with --prune: only those whose prunable refs nothing but their own fetch
 // writes, so a ref git removes cannot have been written or refreshed by
-// anything else. That holds for a remote when tag pruning is off for it
+// another remote or another sync.
+//
+// A mirror remote is pruned when it is the repository's only remote and its
+// fetch refspec is exactly the full-mirror +refs/*:refs/*: the repository
+// reproduces its source, so every ref the source no longer has is removed,
+// tags included, and refs that exist only in the repository (pushed to it,
+// for example) are removed too. That is what mirroring means.
+//
+// Any other remote may be pruned when tag pruning is off for it
 // (remote.<name>.pruneTags, or else fetch.pruneTags), it has fetch refspecs
 // and every destination of them lies under refs/remotes/<name>/, no other
 // remote has a destination that could lie there, and no symbolic ref
@@ -192,14 +205,16 @@ func (s *MirrorSync) git(ctx context.Context, env []string, args ...string) ([]b
 // not start with refs/ also stands for the name git expands it to.
 // Negative refspecs are not taken into account, which can only keep a
 // remote from pruning. Every other remote is fetched with --no-prune,
-// including a mirror remote's +refs/*:refs/*.
+// including a mirror remote beside another remote.
 func remotesToPrune(ctx context.Context, path string, all, participating []string) (map[string]bool, error) {
 	destinations := make(map[string][]string, len(all))
+	refspecs := make(map[string][]string, len(all))
 	for _, name := range all {
 		specs, err := configValues(ctx, path, "remote."+name+".fetch")
 		if err != nil {
 			return nil, fmt.Errorf("remote %q: reading its refspecs: %w", name, err)
 		}
+		refspecs[name] = specs
 		for _, spec := range specs {
 			if strings.HasPrefix(spec, "^") {
 				continue
@@ -210,12 +225,18 @@ func remotesToPrune(ctx context.Context, path string, all, participating []strin
 		}
 	}
 
+	prune := map[string]bool{}
+	if len(all) == 1 && len(participating) == 1 && participating[0] == all[0] &&
+		slices.Equal(refspecs[all[0]], []string{fullMirrorRefspec}) {
+		prune[all[0]] = true
+		return prune, nil
+	}
+
 	symrefs, symrefsKnown, err := symbolicRefs(ctx, path)
 	if err != nil {
 		return nil, err
 	}
 
-	prune := map[string]bool{}
 	for _, name := range participating {
 		own := "refs/remotes/" + name + "/"
 		pruneTags, set, err := configBool(ctx, path, "remote."+name+".pruneTags")
