@@ -2,7 +2,7 @@
 set -euo pipefail
 
 sudo apt-get update
-sudo apt-get install -y git-lfs
+sudo apt-get install -y git-lfs librsvg2-bin
 sudo git lfs install --system
 npm install --global lefthook@1.12.3
 
