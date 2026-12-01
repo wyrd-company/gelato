@@ -64,6 +64,14 @@ func (*collabStore) GetCollabByUsernameAndRepo(ctx context.Context, tx db.Handle
 	return m, err
 }
 
+// GetCollabByUserIDAndRepoID implements store.CollaboratorStore.
+func (*collabStore) GetCollabByUserIDAndRepoID(ctx context.Context, tx db.Handler, userID int64, repoID int64) (models.Collab, error) {
+	var m models.Collab
+	query := tx.Rebind("SELECT * FROM collabs WHERE user_id = ? AND repo_id = ?;")
+	err := tx.GetContext(ctx, &m, query, userID, repoID)
+	return m, db.WrapError(err)
+}
+
 // ListCollabsByRepo implements store.CollaboratorStore.
 func (*collabStore) ListCollabsByRepo(ctx context.Context, tx db.Handler, repo string) ([]models.Collab, error) {
 	var m []models.Collab

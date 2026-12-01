@@ -31,11 +31,11 @@ func (s unreadable) GetRepoByName(ctx context.Context, h db.Handler, name string
 	return s.Store.GetRepoByName(ctx, h, name)
 }
 
-func (s unreadable) GetCollabByUsernameAndRepo(ctx context.Context, h db.Handler, username string, repo string) (models.Collab, error) {
+func (s unreadable) GetCollabByUserIDAndRepoID(ctx context.Context, h db.Handler, userID int64, repoID int64) (models.Collab, error) {
 	if s.collabs.Load() {
 		return models.Collab{}, errUnavailable
 	}
-	return s.Store.GetCollabByUsernameAndRepo(ctx, h, username, repo)
+	return s.Store.GetCollabByUserIDAndRepoID(ctx, h, userID, repoID)
 }
 
 // unreadableServer is a test server with a private repository "secret", a

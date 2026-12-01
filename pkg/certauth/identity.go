@@ -184,7 +184,7 @@ func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
 	// Accept alternate spellings for no-access principals. Positive grants
 	// still require the repository's name.
 	if parsed == access.NoAccess {
-		cleaned := path.Clean("/" + utils.SanitizeRepo(repoName))
+		cleaned := path.Clean("/" + utils.SanitizeRepo(strings.TrimSpace(repoName)))
 		return parsed, cleaned[1:] == repo
 	}
 	return access.NoAccess, false

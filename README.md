@@ -77,11 +77,11 @@ Gelato applies the first matching row for the requested repository. Principal or
 | A `none` grant for this repository with no other grants for it | No access |
 | Other combinations | The highest global or matching repository access level, or no access if there are no applicable grants |
 
-Use the repository path without the trailing `.git` in repository principals. Gelato compares names ignoring case and treats them as literal paths. A narrower repository grant leaves a higher global grant in effect unless the certificate also lists `none` for that repository.
+Use the stored repository path in repository principals, without the transport's trailing `.git`. Gelato compares names ignoring case. For `none` and `no-access`, it also accepts a trailing `.git`, extra slashes, and surrounding spaces in the repository portion. A narrower repository grant leaves a higher global grant in effect unless the certificate also lists `none` for that repository.
 
-Certificate identities get their access from principals, including no access when none apply. On public repositories, a signed-in database account without a collaborator entry gets read-only access by default. Gelato uses a collaborator's assigned level on both public and private repositories. Server administrators and repository owners have admin access.
+Certificate identities have no access when no principal grants it. On public repositories, a signed-in database account without a collaborator entry gets read-only access regardless of `anon-access`. Gelato uses a collaborator's assigned level on both public and private repositories. Server administrators and repository owners have admin access.
 
-`anon-access` sets the level for anonymous Git access independently of signed-in access. Anonymous Git over HTTP and the Git daemon also requires `allow-keyless`. When plain SSH keys are allowed, an unregistered key can receive `anon-access`. Make the repository private to restrict anonymous access to that repository, or lower `anon-access` to change anonymous access across the server.
+On a public repository, an explicit collaborator level or certificate restriction below `anon-access` limits the account or certificate. The same person can still use any anonymous Git access the server allows. Anonymous Git over HTTP and the Git daemon requires `allow-keyless`. When plain SSH access is enabled, SSH can apply `anon-access` to an unregistered key or to a connection without a key when `allow-keyless` is on. By default, `allow-keyless` is on and `anon-access` is read-only. Make the repository private to restrict anonymous access to that repository, or lower `anon-access` to change anonymous access across the server.
 
 Traditional user, public key, JWT, and token SSH management commands are hidden when OpenBao auth is enabled.
 

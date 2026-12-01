@@ -73,7 +73,8 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 	if r != nil {
 		name = r.Name()
 	} else {
-		name = utils.SanitizeRepo(repo)
+		// Creation cleans the name at the backend and again in the store.
+		name = utils.SanitizeRepo(utils.SanitizeRepo(repo))
 	}
 	if level, ok := certauth.AccessLevelForUser(user, name); ok {
 		return level
@@ -81,22 +82,19 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 
 	anon := d.AnonAccess(ctx)
 	if r != nil {
-		var username string
 		if user != nil {
 			// If the user is the owner, they have admin access.
 			if r.UserID() == user.ID() {
 				return access.AdminAccess
 			}
-			username = user.Username()
-		}
-
-		collabAccess, isCollab, err := d.isCollaborator(ctx, name, username)
-		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-			d.logger.Error("cannot read collaborator to decide access", "repo", repo, "username", username, "err", err)
-			return access.NoAccess
-		}
-		if isCollab {
-			return collabAccess
+			collab, err := d.store.GetCollabByUserIDAndRepoID(ctx, d.db, user.ID(), r.ID())
+			switch {
+			case err == nil:
+				return collab.AccessLevel
+			case !errors.Is(err, db.ErrRecordNotFound):
+				d.logger.Error("cannot read collaborator to decide access", "repo", name, "username", user.Username(), "err", err)
+				return access.NoAccess
+			}
 		}
 
 		// If the repository is private, the user has no access.

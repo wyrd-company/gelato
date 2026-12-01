@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/access"
@@ -131,6 +132,8 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 		wantOther  access.AccessLevel
 	}{
 		{"global write", []string{"access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
+		{"global write before global read", []string{"access-level:write", "access-level:read"}, access.ReadWriteAccess, access.ReadWriteAccess},
+		{"global read before global write", []string{"access-level:read", "access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"global write and repository read", []string{"access-level:write", "repo:team/repo:read"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"repository read before global write", []string{"repo:team/repo:read", "access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"global write and repository none", []string{"access-level:write", "repo:team/repo:none"}, access.NoAccess, access.ReadWriteAccess},
@@ -141,6 +144,8 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 		{"highest matching grant with repository none", []string{"repo:team/repo:none", "repo:team/repo:write", "repo:team/repo:read"}, access.ReadWriteAccess, access.NoAccess},
 		{"global write, repository none and repository read", []string{"access-level:write", "repo:team/repo:none", "repo:team/repo:read"}, access.ReadOnlyAccess, access.ReadWriteAccess},
 		{"global write and repository suffix principal", []string{"access-level:write", "repo:team/repo.git:none"}, access.NoAccess, access.ReadWriteAccess},
+		{"global write and repository final path component", []string{"access-level:write", "repo:team/repo/.git:none"}, access.NoAccess, access.ReadWriteAccess},
+		{"global write and repository spaces", []string{"access-level:write", "repo: team/repo :none"}, access.NoAccess, access.ReadWriteAccess},
 		{"global write and repository slashes principal", []string{"access-level:write", "repo://team//repo/:none"}, access.NoAccess, access.ReadWriteAccess},
 		{"repository write requires the repository name", []string{"repo:team/repo.git:write", "repo://team//repo/:write"}, access.NoAccess, access.NoAccess},
 		{"global write and unrecognised repository level", []string{"access-level:write", "repo:team/repo:noaccess"}, access.ReadWriteAccess, access.ReadWriteAccess},
@@ -161,6 +166,23 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 	}
 }
 
+func TestCertificatePrincipalsMatchRepositoryIgnoringCase(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "Team/Repo", proto.RepositoryOptions{})
+	for _, tt := range []struct {
+		principals []string
+		want       access.AccessLevel
+	}{
+		{[]string{"access-level:write", "repo:team/repo:none"}, access.NoAccess},
+		{[]string{"repo:team/repo:read"}, access.ReadOnlyAccess},
+	} {
+		identity := certificateIdentity("cert-user", tt.principals...)
+		if got := s.be.AccessLevelForUser(s.ctx, "Team/Repo", identity); got != tt.want {
+			t.Errorf("access with %v = %s, want %s", tt.principals, got, tt.want)
+		}
+	}
+}
+
 func TestRepositoryAccessForResolvedName(t *testing.T) {
 	s := newTestServer(t)
 	s.createTestRepo(t, "team/repo", proto.RepositoryOptions{})
@@ -178,6 +200,17 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 	if err := s.be.AddCollaborator(s.ctx, "team/repo", "collab", access.NoAccess); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.be.SetAnonAccess(s.ctx, access.ReadOnlyAccess); err != nil {
+		t.Fatal(err)
+	}
+	certPublic, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certKey, err := ssh.NewPublicKey(certPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
 	identity := certificateIdentity("cert-user", "access-level:read", "repo:team/repo:none")
 
 	for _, tt := range []struct {
@@ -189,6 +222,8 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 		{"/team//repo/", false},
 		{"team/repo/.git", true},
 		{"team/repo/..git", true},
+		{"team/repo/.git/.git", true},
+		{"team/repo.git.git.git", true},
 	} {
 		t.Run(tt.request, func(t *testing.T) {
 			// The SSH commands clean the request before the backend lookup.
@@ -197,8 +232,11 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 				name = utils.SanitizeRepo(name)
 			}
 			r, err := s.be.Repository(s.ctx, name)
-			if err != nil || r.Name() != "team/repo" {
-				t.Fatalf("Repository(%q) = %v, %v, want team/repo", name, r, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Name() != "team/repo" {
+				t.Errorf("Repository(%q).Name() = %q, want team/repo", name, r.Name())
 			}
 			for _, call := range []struct {
 				name string
@@ -211,7 +249,7 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 				if got := s.be.AccessLevelForUser(ctx, call.name, identity); got != access.NoAccess {
 					t.Errorf("certificate access = %s, want %s", got, access.NoAccess)
 				}
-				if got := s.be.AccessLevelByPublicKey(ctx, call.name, key); got != access.NoAccess {
+				if got := s.be.AccessLevelByPublicKey(ctx, call.name, certKey); got != access.NoAccess {
 					t.Errorf("certificate context access = %s, want %s", got, access.NoAccess)
 				}
 				if got := s.be.AccessLevelByPublicKey(call.ctx, call.name, key); got != access.NoAccess {
@@ -219,6 +257,66 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCertificateAccessForMissingRepositoryName(t *testing.T) {
+	s := newTestServer(t)
+	identity := certificateIdentity("cert-user", "access-level:write", "repo:team/repo:none")
+	for _, name := range []string{"team/repo", "team/repo/.git/.git", "team/repo.git.git.git"} {
+		t.Run(name, func(t *testing.T) {
+			// Use the name passed by the SSH Git command before creation.
+			request := utils.SanitizeRepo(name)
+			if _, err := s.be.Repository(s.ctx, request); !errors.Is(err, proto.ErrRepoNotFound) {
+				t.Fatalf("Repository(%q) error = %v, want repository not found", request, err)
+			}
+			if got := s.be.AccessLevelForUser(s.ctx, request, identity); got != access.NoAccess {
+				t.Errorf("access = %s, want %s", got, access.NoAccess)
+			}
+		})
+	}
+}
+
+func TestCollaboratorAccessUsesMatchedRepository(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "repo", proto.RepositoryOptions{Private: true})
+	// Existing data can contain a stored name with a final .git component.
+	const request = "repo.git.git.git"
+	s.createTestRepo(t, request, proto.RepositoryOptions{Private: true})
+	user := s.createTestUser(t, "reader")
+	if err := s.be.AddCollaborator(s.ctx, "repo", user.Username(), access.ReadOnlyAccess); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := s.be.Repository(s.ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.Name() != "repo.git" {
+		t.Errorf("repository name = %q, want repo.git", repo.Name())
+	}
+	ctx := proto.WithRepositoryContext(s.ctx, repo)
+	if got := s.be.AccessLevelForUser(ctx, request, user); got != access.NoAccess {
+		t.Errorf("access to distinct repository = %s, want %s", got, access.NoAccess)
+	}
+	if err := s.be.store.AddCollabByUsernameAndRepo(s.ctx, s.db, user.Username(), "repo.git.git", access.ReadWriteAccess); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.be.AccessLevelForUser(ctx, request, user); got != access.ReadWriteAccess {
+		t.Errorf("access to matched repository = %s, want %s", got, access.ReadWriteAccess)
+	}
+}
+
+func TestPublicRepositoryReadAccessForNonCollaborator(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "repo", proto.RepositoryOptions{})
+	user := s.createTestUser(t, "reader")
+	for _, anon := range []access.AccessLevel{access.NoAccess, access.ReadWriteAccess} {
+		if err := s.be.SetAnonAccess(s.ctx, anon); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.be.AccessLevelForUser(s.ctx, "repo", user); got != access.ReadOnlyAccess {
+			t.Errorf("anon-access %s: access = %s, want %s", anon, got, access.ReadOnlyAccess)
+		}
 	}
 }
 
