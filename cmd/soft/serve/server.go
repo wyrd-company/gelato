@@ -16,6 +16,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/daemon"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/jobs"
+	"github.com/wyrd-company/gelato/pkg/lfsobject"
 	"github.com/wyrd-company/gelato/pkg/natsadmin"
 	sshsrv "github.com/wyrd-company/gelato/pkg/ssh"
 	"github.com/wyrd-company/gelato/pkg/stats"
@@ -56,6 +57,14 @@ func NewServer(ctx context.Context) (*Server, error) {
 		DB:      db,
 		logger:  log.FromContext(ctx).WithPrefix("server"),
 		ctx:     ctx,
+	}
+
+	// Uploads that were in progress when the server last stopped left their
+	// staging files behind; none is in progress before the server starts.
+	if removed, err := lfsobject.RemoveStaging(cfg.DataPath); err != nil {
+		logger.Warn("error removing staged lfs uploads", "err", err)
+	} else if removed > 0 {
+		logger.Info("removed staged lfs uploads left from a previous run", "files", removed)
 	}
 
 	// Add cron jobs.
