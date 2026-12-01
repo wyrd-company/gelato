@@ -89,8 +89,12 @@ stderr 'remote must be a network URL'
 stderr 'unauthorized'
 ! usoft repo import bad21 git@127.0.0.1:local.git
 stderr 'unauthorized'
+
+# an LFS endpoint given at import must be http or https, for everyone
 ! usoft repo import bad22 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint ssh://git@127.0.0.1:$SSH_PORT/local.git
-stderr 'unauthorized'
+stderr 'LFS objects can be fetched only from http and https endpoints'
+! soft repo import bad22 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint git://1.1.1.1/x.git
+stderr 'LFS objects can be fetched only from http and https endpoints'
 
 # an admin may; nothing listens on port 1, so the clone fails, and the
 # clone's own message is not returned
