@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -189,7 +190,7 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 }
 
 // Upload implements transfer.Backend.
-func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Args) error {
+func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Args) (err error) {
 	if r == nil {
 		return fmt.Errorf("no reader: %w", transfer.ErrMissingData)
 	}
@@ -213,6 +214,17 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 
 	tempName := fmt.Sprintf("%s%x", oid, randBytes)
 	tempName = path.Join(tempDir, tempName)
+
+	// Whatever stops the upload (an aborted stream, content that does not
+	// match the object ID, a failed database write), the temp file goes.
+	defer func() {
+		if err == nil {
+			return
+		}
+		if rerr := t.storage.Delete(tempName); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			t.logger.Errorf("error removing incomplete object: %v", rerr)
+		}
+	}()
 
 	written, err := t.storage.Put(tempName, r)
 	if err != nil {
