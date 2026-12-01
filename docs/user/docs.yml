@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://wyrd.foo/schemas/docs/v1.json
+schemaVersion: 1
+assets:
+  - assets/demo.gif
+  - assets/favicon.svg
+  - assets/logo-dark.svg
+  - assets/logo.svg
+  - assets/social-image.png
+  - reference/definitions/gelato-messages.ts
+  - reference/definitions/messages.go
+products:
+  gelato:
+    name: Gelato
+    version: 0.0.0
+    docs-version: 0.0.0
+    tagline: A self-hosted Git server that trusts OpenBao-signed SSH certificates and takes admin commands over NATS.
+    blurb: >-
+      A Git server forked from Soft Serve for teams that issue SSH certificates
+      with OpenBao. The principals in each certificate decide who may read,
+      write or administer which repositories, so people need no account on the
+      server. Other services manage repositories with signed admin commands over
+      NATS and follow every change through repository events.
+    status: preview
+    category: Git & Review
+    logo: assets/logo.svg
+    logo-dark: assets/logo-dark.svg
+    favicon: assets/favicon.svg
+    social-image: assets/social-image.png
+    highlights:
+      - Signs people in with OpenBao-signed SSH certificates, and refuses plain keys and passwords.
+      - Grants read, write or admin access to all repositories or to one, from the certificate's principals.
+      - Serves Git over SSH, HTTP and the Git daemon, with Git LFS and a terminal interface for browsing.
+      - Creates, renames, branches and tags repositories on signed admin commands over NATS.
+      - Publishes a repository event over NATS for each new repository, branch, tag, rename, remote push and mirror pull.
+      - Keeps mirrors of other Git servers up to date, and can push changes back to an imported repository's remote.
+    media:
+      - src: assets/demo.gif
+        caption: Gelato refuses a plain SSH key, OpenBao signs the key, and the certificate opens Gelato's terminal interface.
+        alt: A terminal session in which ssh to Gelato is denied, bao signs the key for read access, and ssh then opens the repository list, a README, a file and its commit history.
+    kinds:
+      - kind: app
+        install:
+          - method: docker
+            command: docker pull ghcr.io/wyrd-company/gelato:latest
+    nav:
+      - section: References
+        groups:
+          - group: Commands
+            pages: [command-line-reference, ssh-command-reference]
+          - group: Configuration
+            pages: [configuration-reference]
+          - group: Messages
+            pages: [nats-message-reference]

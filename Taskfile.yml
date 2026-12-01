@@ -86,9 +86,12 @@ tasks:
       - intentional check
 
   check:docs:
-    desc: Fail when docs/user/reference/ differs from what the source generates
+    desc: >-
+      Fail when docs/user/reference/ differs from what the source generates, or
+      when docs/user/ has a broken link or an asset that does not publish
     cmds:
       - go run ./internal/docgen -check
+      - go run ./internal/docscheck
 
   docs:generate:
     desc: Generate the reference pages and message definitions in docs/user/reference/
