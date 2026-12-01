@@ -1,25 +1,34 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/charmbracelet/keygen"
 	"github.com/gorilla/mux"
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/backend"
+	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/migrate"
+	"github.com/wyrd-company/gelato/pkg/git"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 )
 
@@ -185,4 +194,248 @@ func TestLFSUnlockIsScopedToRepository(t *testing.T) {
 	still, err := datastore.GetLFSLockByID(ctx, dbx, f.ownerRepo.ID(), f.lockID)
 	is.NoErr(err)
 	is.Equal(still.Path, "assets/owner-only.bin")
+}
+
+// serviceNames are the values of the service query parameter that select a
+// Git service in withAccess. None of them changes how an LFS route is
+// authorized.
+var serviceNames = []string{"git-upload-pack", "git-receive-pack", "git-upload-archive"}
+
+// lfsTestRouter builds the real Git router, so requests pass through
+// withParams and withAccess before they reach a handler.
+func lfsTestRouter(ctx context.Context) *mux.Router {
+	router := mux.NewRouter()
+	GitController(ctx, router)
+	return router
+}
+
+// withServiceNames returns target alone and with each service name added as
+// a query parameter.
+func withServiceNames(target string) []string {
+	targets := []string{target}
+	for _, service := range serviceNames {
+		targets = append(targets, target+"?service="+service)
+	}
+	return targets
+}
+
+// basicUpload sends a basic-transfer upload of body for oid to repo, with
+// the given Authorization header when it is not empty.
+func basicUpload(ctx context.Context, router http.Handler, target, authorization, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+// lockCreate asks to lock path in the repository at target.
+func lockCreate(ctx context.Context, router http.Handler, target, authorization, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, target,
+		strings.NewReader(`{"path":"`+path+`","ref":{"name":"refs/heads/main"}}`))
+	req.Header.Set("Content-Type", lfs.MediaType)
+	req.Header.Set("Accept", lfs.MediaType)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+// assertNoObject checks that oid is neither in the repository's LFS storage
+// nor in the database.
+func assertNoObject(ctx context.Context, t *testing.T, repo proto.Repository, oid string) {
+	t.Helper()
+	cfg := config.FromContext(ctx)
+	objPath := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10),
+		"objects", oid[0:2], oid[2:4], oid)
+	if _, err := os.Stat(objPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("object stored at %s: %v", objPath, err)
+	}
+	datastore := store.FromContext(ctx)
+	if _, err := datastore.GetLFSObjectByOid(ctx, db.FromContext(ctx), repo.ID(), oid); err == nil {
+		t.Error("object recorded in the database")
+	}
+}
+
+// TestLFSUploadIsAuthorizedByRoute checks that an anonymous caller, who can
+// only read the public repository, cannot upload to it, whatever service
+// query parameter the request carries.
+func TestLFSUploadIsAuthorizedByRoute(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+
+	router := lfsTestRouter(ctx)
+	oid := strings.Repeat("a", 64)
+	for _, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/" + oid) {
+		w := basicUpload(ctx, router, target, "", "payload")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: got status %d, want 403: %s", target, w.Code, w.Body.String())
+		}
+	}
+
+	// The handler writes the body before it checks the size, so an error
+	// status alone does not show that nothing was stored.
+	assertNoObject(ctx, t, repo, oid)
+}
+
+// TestLFSLockCreateIsAuthorizedByRoute checks that a user who can only read
+// the repository cannot take a lock in it, whatever service query parameter
+// the request carries.
+func TestLFSLockCreateIsAuthorizedByRoute(t *testing.T) {
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	reader, err := be.CreateUser(ctx, "reader", proto.UserOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, reader, "test", time.Time{})
+	is.NoErr(err)
+
+	router := lfsTestRouter(ctx)
+	for _, target := range withServiceNames("/shared-name.git/info/lfs/locks") {
+		w := lockCreate(ctx, router, target, "token "+token, "assets/reader.bin")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: got status %d, want 403: %s", target, w.Code, w.Body.String())
+		}
+	}
+
+	if _, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/reader.bin"); err == nil {
+		t.Error("lock created for a user with read access")
+	}
+}
+
+// TestLFSDisabledAnswersNotFoundOnEveryRoute checks that with LFS turned off
+// every LFS route answers not found, whatever service query parameter the
+// request carries.
+func TestLFSDisabledAnswersNotFoundOnEveryRoute(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+	config.FromContext(ctx).LFS.Enabled = false
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
+	is.NoErr(err)
+
+	router := lfsTestRouter(ctx)
+	oid := strings.Repeat("a", 64)
+	for _, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/" + oid) {
+		w := basicUpload(ctx, router, target, "token "+token, "payload")
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: got status %d, want 404 with LFS disabled: %s", target, w.Code, w.Body.String())
+		}
+	}
+	assertNoObject(ctx, t, repo, oid)
+}
+
+// TestLFSCertificateTokenIsAuthorizedByRoute checks the LFS token that SSH
+// git-lfs-authenticate issues to a certificate identity. HTTP finds no
+// database user for it, so the request is anonymous, and an anonymous
+// caller cannot upload to a public repository whatever service query
+// parameter the request carries.
+func TestLFSCertificateTokenIsAuthorizedByRoute(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+	cfg := config.FromContext(ctx)
+	// The server signs and checks LFS tokens with its SSH host key, which
+	// must exist on disk for both to use the same key.
+	cfg.SSH.KeyPath = filepath.Join(t.TempDir(), "host_ed25519")
+	_, err := keygen.New(cfg.SSH.KeyPath, keygen.WithKeyType(keygen.Ed25519), keygen.WithWrite())
+	is.NoErr(err)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+
+	identity := certauth.NewIdentity(&ssh.Certificate{
+		KeyId:           "certwriter",
+		ValidPrincipals: []string{"user:certwriter", "repo:shared-name:write"},
+	})
+	var out bytes.Buffer
+	authCtx := proto.WithRepositoryContext(proto.WithUserContext(ctx, identity), repo)
+	is.NoErr(git.LFSAuthenticate(authCtx, git.ServiceCommand{
+		Args:   []string{"shared-name", "upload"},
+		Stdout: &out,
+	}))
+	var auth lfs.AuthenticateResponse
+	is.NoErr(json.NewDecoder(&out).Decode(&auth))
+	authorization := auth.Header["Authorization"]
+	is.True(strings.HasPrefix(authorization, "Bearer "))
+
+	// The token is valid, and names no database user.
+	probe := httptest.NewRequestWithContext(proto.WithRepositoryContext(ctx, repo), http.MethodGet, "/", nil)
+	probe.Header.Set("Authorization", authorization)
+	user, err := authenticate(probe)
+	is.True(user == nil)
+	is.True(errors.Is(err, proto.ErrUserNotFound))
+
+	router := lfsTestRouter(ctx)
+	oid := strings.Repeat("c", 64)
+	for _, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/" + oid) {
+		w := basicUpload(ctx, router, target, authorization, "payload")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: got status %d, want 403: %s", target, w.Code, w.Body.String())
+		}
+	}
+	assertNoObject(ctx, t, repo, oid)
+}
+
+// TestLFSWritersCanUploadAndLock checks that a user with write access can
+// still upload an object and take a lock, with or without a service query
+// parameter.
+func TestLFSWritersCanUploadAndLock(t *testing.T) {
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
+	is.NoErr(err)
+
+	router := lfsTestRouter(ctx)
+	for i, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/") {
+		oid := strings.Repeat(strconv.Itoa(i), 64)
+		target = strings.Replace(target, "/basic/", "/basic/"+oid, 1)
+		w := basicUpload(ctx, router, target, "token "+token, "payload")
+		if w.Code != http.StatusOK {
+			t.Errorf("upload %s: got status %d, want 200: %s", target, w.Code, w.Body.String())
+			continue
+		}
+		obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid)
+		is.NoErr(err)
+		is.Equal(obj.Oid, oid)
+	}
+
+	for i, target := range withServiceNames("/shared-name.git/info/lfs/locks") {
+		path := "assets/" + strconv.Itoa(i) + ".bin"
+		w := lockCreate(ctx, router, target, "token "+token, path)
+		if w.Code != http.StatusCreated {
+			t.Errorf("lock %s: got status %d, want 201: %s", target, w.Code, w.Body.String())
+			continue
+		}
+		got, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), path)
+		is.NoErr(err)
+		is.Equal(got.Path, path)
+	}
 }

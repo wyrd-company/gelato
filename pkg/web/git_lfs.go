@@ -302,6 +302,17 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+
+	// withAccess checks this too. Checking here as well keeps a routing or
+	// middleware change from turning into a write without write access.
+	if access.FromContext(ctx) < access.ReadWriteAccess {
+		askCredentials(w, r)
+		renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
+			Message: "write access required",
+		})
+		return
+	}
+
 	oid := mux.Vars(r)["oid"]
 	cfg := config.FromContext(ctx)
 	be := backend.FromContext(ctx)
@@ -463,6 +474,16 @@ func serviceLfsLocksCreate(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	logger := log.FromContext(ctx).WithPrefix("http.lfs-locks")
+
+	// withAccess checks this too. Checking here as well keeps a routing or
+	// middleware change from turning into a lock without write access.
+	if access.FromContext(ctx) < access.ReadWriteAccess {
+		askCredentials(w, r)
+		renderJSON(w, http.StatusForbidden, lfs.ErrorResponse{
+			Message: "write access required",
+		})
+		return
+	}
 
 	var req lfs.LockCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
