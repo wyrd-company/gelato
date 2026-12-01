@@ -3,6 +3,7 @@ package ssrf
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -41,11 +42,34 @@ func newGitTargetProbe(t *testing.T) *gitTargetProbe {
 	return &gitTargetProbe{dir: dir}
 }
 
-// target returns the transport ("ssh" or "git"), host and port git would
-// connect to for remote, or ok false if git connects nowhere. For ssh, the
-// host and port are what ssh itself reads from the arguments git gives it
-// (ssh -G).
-func (p *gitTargetProbe) target(t *testing.T, remote string, env ...string) (transport, host, port string, ok bool) {
+// probeOutcome is what happened when git was given a remote.
+type probeOutcome int
+
+const (
+	// probeConnected: git ran the stand-in ssh or proxy command, so the
+	// result names the transport, host and port git connects to.
+	probeConnected probeOutcome = iota
+	// probeGitRefused: git refused the remote itself ("fatal: ..."),
+	// without running a stand-in, so it connects nowhere.
+	probeGitRefused
+	// probeSSHRefused: git ran ssh, but ssh refused the destination git gave
+	// it (ssh -G fails), so ssh connects nowhere.
+	probeSSHRefused
+)
+
+// probeResult is the outcome for one remote.
+type probeResult struct {
+	outcome               probeOutcome
+	transport, host, port string
+	// detail is git's or ssh's message for a refusal.
+	detail string
+}
+
+// target runs git against remote. Anything that is neither a connection
+// attempt through a stand-in nor a refusal by git or ssh, such as a timeout
+// or unreadable stand-in output, fails the test: it means the probe, not
+// git, did not work.
+func (p *gitTargetProbe) target(t *testing.T, remote string, env ...string) probeResult {
 	t.Helper()
 
 	out := filepath.Join(p.dir, "out")
@@ -65,11 +89,21 @@ func (p *gitTargetProbe) target(t *testing.T, remote string, env ...string) (tra
 		"GIT_TARGET_OUT="+out,
 	)
 	cmd.Env = append(cmd.Env, env...)
-	_ = cmd.Run()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("git ls-remote %q did not finish: %v", remote, ctx.Err())
+	}
 
 	data, err := os.ReadFile(out)
 	if err != nil {
-		return "", "", "", false
+		// No stand-in ran. That is a refusal only if git said so.
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && strings.Contains(stderr.String(), "fatal:") {
+			return probeResult{outcome: probeGitRefused, detail: strings.TrimSpace(stderr.String())}
+		}
+		t.Fatalf("git ls-remote %q ran no stand-in and gave no refusal: err %v, stderr %q", remote, runErr, stderr.String())
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	switch lines[0] {
@@ -77,22 +111,22 @@ func (p *gitTargetProbe) target(t *testing.T, remote string, env ...string) (tra
 		if len(lines) < 3 {
 			t.Fatalf("proxy arguments for %q: %q", remote, lines)
 		}
-		return "git", lines[1], lines[2], true
+		return probeResult{outcome: probeConnected, transport: "git", host: lines[1], port: lines[2]}
 	case "ssh":
 		return p.sshTarget(t, remote, lines[1:])
 	}
 	t.Fatalf("unexpected stand-in output for %q: %q", remote, data)
-	return "", "", "", false
+	return probeResult{}
 }
 
 // sshTarget reads ssh's arguments as ssh does and asks ssh (ssh -G) which
 // host and port they name.
-func (p *gitTargetProbe) sshTarget(t *testing.T, remote string, args []string) (transport, host, port string, ok bool) {
+func (p *gitTargetProbe) sshTarget(t *testing.T, remote string, args []string) probeResult {
 	t.Helper()
 
 	sshPort := ""
 	dest := ""
-	for i := 0; i < len(args); i++ {
+	for i := 0; i < len(args) && dest == ""; i++ {
 		a := args[i]
 		switch {
 		case a == "-p" && i+1 < len(args):
@@ -100,13 +134,10 @@ func (p *gitTargetProbe) sshTarget(t *testing.T, remote string, args []string) (
 			i++
 		case a == "-o" && i+1 < len(args):
 			i++
-		case strings.HasPrefix(a, "-") && dest == "":
+		case strings.HasPrefix(a, "-"):
 			// Flags without an argument (-4, -6, -T, ...).
 		default:
 			dest = a
-		}
-		if dest != "" {
-			break
 		}
 	}
 	if dest == "" {
@@ -119,22 +150,52 @@ func (p *gitTargetProbe) sshTarget(t *testing.T, remote string, args []string) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", append(gArgs, "--", dest)...).Output()
-	if err != nil {
-		// ssh refuses the destination, so it connects nowhere.
-		return "", "", "", false
+	cmd := exec.CommandContext(ctx, "ssh", append(gArgs, "--", dest)...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		t.Fatalf("ssh -G for %q did not finish: %v", remote, ctx.Err())
 	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("ssh -G for %q: %v", remote, err)
+		}
+		return probeResult{outcome: probeSSHRefused, detail: strings.TrimSpace(stderr.String())}
+	}
+	r := probeResult{outcome: probeConnected, transport: "ssh"}
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
 		k, v, _ := strings.Cut(sc.Text(), " ")
 		switch k {
 		case "hostname":
-			host = v
+			r.host = v
 		case "port":
-			port = v
+			r.port = v
 		}
 	}
-	return "ssh", host, port, true
+	if r.host == "" || r.port == "" {
+		t.Fatalf("ssh -G for %q named no host or port:\n%s", remote, out)
+	}
+	return r
+}
+
+// checkProbeControls runs one remote per transport that git certainly
+// connects to, and fails the test unless the probe captures each, so a
+// broken probe cannot pass as agreement.
+func checkProbeControls(t *testing.T, probe *gitTargetProbe) {
+	t.Helper()
+	for _, c := range []struct{ remote, transport, host, port string }{
+		{"ssh://git@allowed.example:2222/repo.git", "ssh", "allowed.example", "2222"},
+		{"git@allowed.example:repo.git", "ssh", "allowed.example", "22"},
+		{"git://1.1.1.1:9419/repo.git", "git", "1.1.1.1", "9419"},
+	} {
+		r := probe.target(t, c.remote)
+		if r.outcome != probeConnected || r.transport != c.transport || r.host != c.host || r.port != c.port {
+			t.Fatalf("probe control %q: got %+v, want %s %s port %s", c.remote, r, c.transport, c.host, c.port)
+		}
+	}
 }
 
 // gitRemoteCandidates are remotes whose host is easy to read two ways.
@@ -210,6 +271,7 @@ var gitRemoteCandidates = []string{
 // check refuses need no agreement.
 func TestValidateGitRemoteAgreesWithGit(t *testing.T) {
 	probe := newGitTargetProbe(t)
+	checkProbeControls(t, probe)
 
 	for _, remote := range gitRemoteCandidates {
 		t.Run(remote, func(t *testing.T) {
@@ -217,14 +279,16 @@ func TestValidateGitRemoteAgreesWithGit(t *testing.T) {
 			if err != nil {
 				return
 			}
-			transport, host, port, ok := probe.target(t, remote)
-			if !ok {
+			r := probe.target(t, remote)
+			if r.outcome != probeConnected {
+				// git or ssh refuses it, so nothing connects anywhere.
+				t.Logf("accepted, but git or ssh refuses it: %s", r.detail)
 				return
 			}
 			wantTransport := map[GitRemoteTransport]string{GitTransportSSH: "ssh", GitTransportGit: "git"}[v.Transport]
-			if transport != wantTransport || host != v.Host || port != v.Port {
+			if r.transport != wantTransport || r.host != v.Host || r.port != v.Port {
 				t.Errorf("checked %s %s port %s; git connects over %s to %s port %s",
-					wantTransport, v.Host, v.Port, transport, host, port)
+					wantTransport, v.Host, v.Port, r.transport, r.host, r.port)
 			}
 		})
 	}
@@ -235,6 +299,7 @@ func TestValidateGitRemoteAgreesWithGit(t *testing.T) {
 // own lookup.
 func TestGitDaemonPinIsUsedByGit(t *testing.T) {
 	probe := newGitTargetProbe(t)
+	checkProbeControls(t, probe)
 
 	for _, tc := range []struct {
 		remote, host, port, addr, wantHost, wantPort string
@@ -249,12 +314,12 @@ func TestGitDaemonPinIsUsedByGit(t *testing.T) {
 				t.Fatalf("gitDaemonPin() = %v, want one entry", pin)
 			}
 			env := GitEnv(ValidatedGitRemote{Transport: GitTransportGit, Config: pin})
-			_, host, port, ok := probe.target(t, tc.remote, env...)
-			if !ok {
-				t.Fatal("git did not connect")
+			r := probe.target(t, tc.remote, env...)
+			if r.outcome != probeConnected {
+				t.Fatalf("git did not connect: %s", r.detail)
 			}
-			if host != tc.wantHost || port != tc.wantPort {
-				t.Errorf("git connects to %s port %s, want %s port %s", host, port, tc.wantHost, tc.wantPort)
+			if r.host != tc.wantHost || r.port != tc.wantPort {
+				t.Errorf("git connects to %s port %s, want %s port %s", r.host, r.port, tc.wantHost, tc.wantPort)
 			}
 		})
 	}
