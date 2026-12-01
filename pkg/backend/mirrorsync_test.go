@@ -1,73 +1,108 @@
 package backend
 
 import (
-	"slices"
+	"context"
+	"path/filepath"
 	"testing"
+
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
-// TestSourcesOf checks how a mirror sync maps a local ref back to the remote
-// refs a remote's fetch refspecs write it from, which decides what it
-// prunes: through pattern and exact refspecs with a destination, not
-// through a refspec without one, and not at all when a source the ref maps
-// back to is excluded by a negative refspec, as git does for --prune.
-func TestSourcesOf(t *testing.T) {
+// TestRefPatternsOverlap checks when two ref patterns, as refspecs write
+// them, can match the same ref.
+func TestRefPatternsOverlap(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		refspecs []string
-		ref      string
-		want     []string
+		a, b string
+		want bool
 	}{
-		{"mirror", []string{"+refs/*:refs/*"}, "refs/remotes/backup/main", []string{"refs/remotes/backup/main"}},
-		{"tracking", []string{"+refs/heads/*:refs/remotes/backup/*"}, "refs/remotes/backup/main", []string{"refs/heads/main"}},
-		{"tracking, other namespace", []string{"+refs/heads/*:refs/remotes/backup/*"}, "refs/heads/main", nil},
-		{"pattern with a suffix", []string{"refs/heads/*-x:refs/remotes/r/*-y"}, "refs/remotes/r/a-y", []string{"refs/heads/a-x"}},
-		{"pattern with a suffix, no match", []string{"refs/heads/*-x:refs/remotes/r/*-y"}, "refs/remotes/r/a-z", nil},
-		{"exact", []string{"refs/heads/main:refs/remotes/r/main"}, "refs/remotes/r/main", []string{"refs/heads/main"}},
-		{"exact, other ref", []string{"refs/heads/main:refs/remotes/r/main"}, "refs/remotes/r/other", nil},
-		{"no destination", []string{"refs/heads/*"}, "refs/heads/main", nil},
-		{"two refspecs", []string{"+refs/heads/*:refs/remotes/r/*", "+refs/heads/main:refs/remotes/r/main"}, "refs/remotes/r/main", []string{"refs/heads/main", "refs/heads/main"}},
-		{"excluded by a negative refspec", []string{"+refs/*:refs/*", "^refs/remotes/backup/*"}, "refs/remotes/backup/main", nil},
-		{"not excluded by a negative refspec", []string{"+refs/*:refs/*", "^refs/remotes/backup/*"}, "refs/heads/main", []string{"refs/heads/main"}},
+		{"refs/*", "refs/remotes/backup/*", true},
+		{"refs/remotes/origin/*", "refs/remotes/backup/*", false},
+		{"refs/heads/*", "refs/tags/*", false},
+		{"refs/*", "refs/tags/*", true},
+		{"refs/remotes/r/*-y", "refs/remotes/r/a*", true},
+		{"refs/remotes/r/*-y", "refs/remotes/r/*-z", false},
+		{"refs/remotes/r/main", "refs/remotes/r/*", true},
+		{"refs/remotes/r/main", "refs/remotes/s/*", false},
+		{"refs/pinned/main", "refs/pinned/main", true},
+		{"refs/pinned/main", "refs/pinned/other", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var refspecs []refspec
-			for _, s := range tc.refspecs {
-				refspecs = append(refspecs, parseRefspec(s))
-			}
-			if got := sourcesOf(tc.ref, refspecs); !slices.Equal(got, tc.want) {
-				t.Errorf("sourcesOf(%q, %q) = %q, want %q", tc.ref, tc.refspecs, got, tc.want)
-			}
-		})
+		if got := refPatternsOverlap(tc.a, tc.b); got != tc.want {
+			t.Errorf("refPatternsOverlap(%q, %q) = %t, want %t", tc.a, tc.b, got, tc.want)
+		}
+		if got := refPatternsOverlap(tc.b, tc.a); got != tc.want {
+			t.Errorf("refPatternsOverlap(%q, %q) = %t, want %t", tc.b, tc.a, got, tc.want)
+		}
 	}
 }
 
-// TestIsStaleRef checks the rule a mirror sync prunes by: a ref is removed
-// when a remote's refspec writes it and none of the remotes whose refspecs
-// write it has its source.
-func TestIsStaleRef(t *testing.T) {
-	mirror := remoteRefs{
-		refspecs: []refspec{parseRefspec("+refs/*:refs/*")},
-		has:      map[string]bool{"refs/heads/main": true},
-	}
-	tracking := remoteRefs{
-		refspecs: []refspec{parseRefspec("+refs/heads/*:refs/remotes/backup/*")},
-		has:      map[string]bool{"refs/heads/main": true},
-	}
+// TestRemotesToPrune checks which remotes a mirror sync fetches with
+// --prune, from the repository's git configuration: only those for which no
+// ref their fetch could remove can be written by another of the
+// repository's remotes, tags included when tag pruning is on for the remote
+// and tags are fetched by another.
+func TestRemotesToPrune(t *testing.T) {
 	for _, tc := range []struct {
-		ref  string
-		want bool
+		name   string
+		config [][2]string
+		want   map[string]bool
 	}{
-		{"refs/heads/main", false},
-		{"refs/heads/gone", true},
-		{"refs/remotes/backup/main", false},
-		{"refs/remotes/backup/gone", true},
+		{"one mirror remote", [][2]string{
+			{"remote.origin.fetch", "+refs/*:refs/*"},
+		}, map[string]bool{"origin": true}},
+		{"two tracking remotes", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+		}, map[string]bool{"origin": true, "backup": true}},
+		{"mirror remote beside a tracking remote", [][2]string{
+			{"remote.origin.fetch", "+refs/*:refs/*"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+		}, map[string]bool{"origin": false, "backup": false}},
+		{"tag pruning beside a remote that fetches tags", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.origin.pruneTags", "true"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+		}, map[string]bool{"origin": false, "backup": true}},
+		{"tag pruning from fetch.pruneTags", [][2]string{
+			{"fetch.pruneTags", "true"},
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+		}, map[string]bool{"origin": false, "backup": false}},
+		{"remote setting over fetch.pruneTags", [][2]string{
+			{"fetch.pruneTags", "true"},
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+			{"remote.backup.pruneTags", "false"},
+		}, map[string]bool{"origin": false, "backup": true}},
+		{"tag pruning beside a remote that fetches no tags", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.origin.pruneTags", "true"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+			{"remote.backup.tagOpt", "--no-tags"},
+		}, map[string]bool{"origin": true, "backup": true}},
+		{"exact refspec under another remote's pattern", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/main:refs/remotes/origin/main"},
+		}, map[string]bool{"origin": false, "backup": false}},
 	} {
-		if got := isStaleRef(tc.ref, []remoteRefs{mirror, tracking}); got != tc.want {
-			t.Errorf("isStaleRef(%q) = %t, want %t", tc.ref, got, tc.want)
-		}
-	}
-	// No remote's refspec writes the ref, so it is not the sync's to remove.
-	if isStaleRef("refs/notes/commits", []remoteRefs{tracking}) {
-		t.Error("isStaleRef(refs/notes/commits) with only a tracking remote = true, want false")
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo.git")
+			test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+			var names []string
+			for _, kv := range tc.config {
+				test.RunGit(t, repo, "config", "--add", kv[0], kv[1])
+			}
+			for name := range tc.want {
+				names = append(names, name)
+			}
+			got, err := remotesToPrune(context.Background(), repo, names, names)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range tc.want {
+				if got[name] != want {
+					t.Errorf("prune %s = %t, want %t", name, got[name], want)
+				}
+			}
+		})
 	}
 }

@@ -45,6 +45,13 @@ func RecordGit(t testing.TB, subcommands ...string) func() []GitCall {
 // status, and printing nothing, instead of failing.
 func RecordGitWithStatus(t testing.TB, status int, subcommands ...string) func() []GitCall {
 	t.Helper()
+	return RecordGitAnswering(t, status, "", subcommands...)
+}
+
+// RecordGitAnswering is RecordGit with the recorded commands printing output
+// and exiting with status instead of failing.
+func RecordGitAnswering(t testing.TB, status int, output string, subcommands ...string) func() []GitCall {
+	t.Helper()
 
 	if runtime.GOOS == "windows" {
 		t.Skip("the git stand-in is a shell script")
@@ -73,11 +80,15 @@ case ' ` + strings.Join(subcommands, " ") + ` ' in
   f=$(mktemp '` + calls + `/call-XXXXXX')
   { printf 'dir %s\n' "$(pwd -P)"; for a in "$@"; do printf 'arg %s\n' "$a"; done; env | grep '^GIT_CONFIG_'; } > "$f"
   echo "git $sub: recorded, not run" >&2
+  cat '` + filepath.Join(bin, "output") + `'
   exit ` + strconv.Itoa(status) + ` ;;
 esac
 exec '` + realGit + `' "$@"
 `
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "output"), []byte(output), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

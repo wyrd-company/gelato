@@ -23,6 +23,8 @@ var errNoRemoteToUpdate = errors.New("every remote is set to be skipped by remot
 type MirrorSync struct {
 	path  string
 	names []string
+	// prune holds the remotes fetched with git's --prune; see Run.
+	prune map[string]bool
 	// Remotes are the checked remotes the sync reaches. Run must be given
 	// the environment RemoteGitEnv builds for them.
 	Remotes []ssrf.ValidatedGitRemote
@@ -92,28 +94,37 @@ func PrepareMirrorSync(ctx context.Context, path string, policy ssrf.GitRemotePo
 		}
 	}
 
-	return &MirrorSync{path: path, names: names, Remotes: remotes}, nil
+	prune, err := remotesToPrune(ctx, path, all, names)
+	if err != nil {
+		return nil, err
+	}
+	return &MirrorSync{path: path, names: names, prune: prune, Remotes: remotes}, nil
 }
 
-// Run fetches from the sync's remotes, then removes the refs their remotes
-// no longer have. env must be the environment RemoteGitEnv builds for
-// s.Remotes; every git command that reaches a remote runs with it and names
-// the remote it reaches.
+// Run fetches from each of the sync's remotes in turn, naming it on the
+// command line. env must be the environment RemoteGitEnv builds for
+// s.Remotes; every fetch runs with it.
 //
-// git fetch --prune works out, for one remote at a time, which of the refs
-// that remote's refspecs write are gone from it, so a remote whose refspecs
-// cover another remote's tracking refs (a mirror's +refs/*:refs/*, beside a
-// tracking remote's refs/remotes/<name>/*) would remove them, and which
-// remote is fetched last would decide what stays. So the fetch does not
-// prune, and the refs are pruned afterwards across all the remotes together:
-// a ref is removed when the refspec of at least one remote writes it and
-// none of the remotes whose refspecs write it still has its source, which
-// is git's own rule for one remote applied to all of them.
+// Refs a remote no longer has are removed only by git itself: a remote is
+// fetched with --prune, so git removes the refs it writes that are gone from
+// the remote, judged by what the remote advertised to that same fetch, only
+// when nothing that fetch could remove can be written by another of the
+// repository's remotes (see remotesToPrune). Any other remote is fetched
+// with --no-prune, and nothing is removed for it: a mirror remote's
+// +refs/*:refs/* beside a tracking remote's refs/remotes/<name>/* keeps both
+// remotes' refs. The sync itself lists no refs and removes none.
 func (s *MirrorSync) Run(ctx context.Context, env []string) error {
-	if _, err := s.git(ctx, env, append([]string{"fetch", "--no-prune", "--multiple", "--"}, s.names...)...); err != nil {
-		return fmt.Errorf("fetching: %w", err)
+	var errs []error
+	for _, name := range s.names {
+		prune := "--no-prune"
+		if s.prune[name] {
+			prune = "--prune"
+		}
+		if _, err := s.git(ctx, env, "fetch", prune, "--", name); err != nil {
+			errs = append(errs, fmt.Errorf("fetching from remote %q: %w", name, err))
+		}
 	}
-	return s.prune(ctx, env)
+	return errors.Join(errs...)
 }
 
 // git runs a git command in the repository with env.
@@ -123,132 +134,134 @@ func (s *MirrorSync) git(ctx context.Context, env []string, args ...string) ([]b
 	return cmd.RunInDir(s.path)
 }
 
-// remoteRefs is a remote's fetch refspecs and the refs it has.
-type remoteRefs struct {
-	refspecs []refspec
-	has      map[string]bool
+// refNamespaces are the refs a remote's fetch may remove when it prunes and
+// the refs it writes, as ref patterns: a ref name, or a name with one "*"
+// standing for any text.
+type refNamespaces struct {
+	prunes, writes []string
 }
 
-// prune removes the refs no remote of the sync still provides; see Run.
-func (s *MirrorSync) prune(ctx context.Context, env []string) error {
-	var remotes []remoteRefs
-	for _, name := range s.names {
-		specs, err := configValues(ctx, s.path, "remote."+name+".fetch")
+// remotesToPrune returns which of the participating remotes a sync may fetch
+// with --prune: those for which no ref their fetch could remove can be
+// written by the fetch of another of the repository's remotes, all of them
+// counted, whether they take part in the sync or not.
+//
+// A fetch with --prune may remove the refs its refspecs write, and the tags
+// under refs/tags/ when tag pruning is on (remote.<name>.pruneTags, or else
+// fetch.pruneTags). A fetch writes the refs its refspecs write, and tags
+// under refs/tags/ unless remote.<name>.tagOpt is --no-tags. Negative
+// refspecs are not taken into account, which can only keep a remote from
+// pruning.
+func remotesToPrune(ctx context.Context, path string, all, participating []string) (map[string]bool, error) {
+	spaces := make(map[string]refNamespaces, len(all))
+	for _, name := range all {
+		ns, err := remoteNamespaces(ctx, path, name)
 		if err != nil {
-			return fmt.Errorf("remote %q: reading its refspecs: %w", name, err)
+			return nil, fmt.Errorf("remote %q: %w", name, err)
 		}
-		out, err := s.git(ctx, env, "ls-remote", "--", name)
-		if err != nil {
-			return fmt.Errorf("remote %q: listing its refs: %w", name, err)
-		}
-		r := remoteRefs{has: map[string]bool{}}
-		for _, spec := range specs {
-			r.refspecs = append(r.refspecs, parseRefspec(spec))
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			if _, ref, ok := strings.Cut(line, "\t"); ok && !strings.HasSuffix(ref, "^{}") {
-				r.has[ref] = true
+		spaces[name] = ns
+	}
+
+	prune := map[string]bool{}
+	for _, name := range participating {
+		prune[name] = true
+	check:
+		for _, other := range all {
+			if other == name {
+				continue
 			}
-		}
-		remotes = append(remotes, r)
-	}
-
-	out, err := git.NewCommand("for-each-ref", "--format=%(refname) %(symref)").WithContext(ctx).RunInDir(s.path)
-	if err != nil {
-		return fmt.Errorf("listing refs: %w", err)
-	}
-	var stale strings.Builder
-	for _, line := range strings.Split(string(out), "\n") {
-		ref, symref, _ := strings.Cut(line, " ")
-		if ref == "" || symref != "" {
-			continue
-		}
-		if isStaleRef(ref, remotes) {
-			fmt.Fprintf(&stale, "delete %s\n", ref)
-		}
-	}
-	if stale.Len() == 0 {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "update-ref", "--stdin")
-	cmd.Dir = s.path
-	cmd.Stdin = strings.NewReader(stale.String())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("removing refs: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// isStaleRef reports whether ref is written by the refspec of at least one
-// remote and none of the remotes whose refspecs write it has its source.
-func isStaleRef(ref string, remotes []remoteRefs) bool {
-	written := false
-	for _, r := range remotes {
-		for _, src := range sourcesOf(ref, r.refspecs) {
-			written = true
-			if r.has[src] {
-				return false
-			}
-		}
-	}
-	return written
-}
-
-// refspec is one fetch refspec: [+]src[:dst], or ^src for a negative one.
-// A pattern refspec has one "*" in src and, if given, in dst.
-type refspec struct {
-	src, dst string
-	negative bool
-}
-
-func parseRefspec(s string) refspec {
-	if rest, ok := strings.CutPrefix(s, "^"); ok {
-		return refspec{src: rest, negative: true}
-	}
-	s = strings.TrimPrefix(s, "+")
-	src, dst, _ := strings.Cut(s, ":")
-	return refspec{src: src, dst: dst}
-}
-
-// sourcesOf returns the remote refs the refspecs map onto the local ref, as
-// git works them out for pruning: through every refspec with a destination,
-// unless a source the ref maps back to is excluded by a negative refspec.
-func sourcesOf(ref string, refspecs []refspec) []string {
-	var sources []string
-	for _, rs := range refspecs {
-		if rs.negative || rs.dst == "" {
-			continue
-		}
-		if src, ok := mapRefspec(rs.dst, rs.src, ref); ok {
-			sources = append(sources, src)
-		}
-	}
-	for _, src := range sources {
-		for _, rs := range refspecs {
-			if rs.negative {
-				if _, ok := mapRefspec(rs.src, rs.src, src); ok {
-					return nil
+			for _, p := range spaces[name].prunes {
+				for _, w := range spaces[other].writes {
+					if refPatternsOverlap(p, w) {
+						prune[name] = false
+						break check
+					}
 				}
 			}
 		}
 	}
-	return sources
+	return prune, nil
 }
 
-// mapRefspec matches name against pattern and returns value with the part
-// of name that "*" matched put in place of value's "*". Without "*", name
-// must equal pattern, and value is returned as it is.
-func mapRefspec(pattern, value, name string) (string, bool) {
-	prefix, suffix, glob := strings.Cut(pattern, "*")
-	if !glob {
-		return value, name == pattern
+// remoteNamespaces reads the refs the named remote's fetch may remove when it
+// prunes and the refs it writes; see remotesToPrune.
+func remoteNamespaces(ctx context.Context, path, name string) (refNamespaces, error) {
+	var ns refNamespaces
+	specs, err := configValues(ctx, path, "remote."+name+".fetch")
+	if err != nil {
+		return ns, fmt.Errorf("reading its refspecs: %w", err)
 	}
-	if len(name) < len(prefix)+len(suffix) || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
-		return "", false
+	for _, spec := range specs {
+		if strings.HasPrefix(spec, "^") {
+			continue
+		}
+		if _, dst, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":"); ok && dst != "" {
+			ns.prunes = append(ns.prunes, dst)
+			ns.writes = append(ns.writes, dst)
+		}
 	}
-	middle := name[len(prefix) : len(name)-len(suffix)]
-	valuePrefix, valueSuffix, _ := strings.Cut(value, "*")
-	return valuePrefix + middle + valueSuffix, true
+
+	tagOpts, err := configValues(ctx, path, "remote."+name+".tagOpt")
+	if err != nil {
+		return ns, fmt.Errorf("reading its tag option: %w", err)
+	}
+	if len(tagOpts) == 0 || tagOpts[len(tagOpts)-1] != "--no-tags" {
+		ns.writes = append(ns.writes, "refs/tags/*")
+	}
+
+	pruneTags, set, err := configBool(ctx, path, "remote."+name+".pruneTags")
+	if err == nil && !set {
+		pruneTags, _, err = configBool(ctx, path, "fetch.pruneTags")
+	}
+	if err != nil {
+		return ns, fmt.Errorf("reading its tag pruning setting: %w", err)
+	}
+	if pruneTags {
+		ns.prunes = append(ns.prunes, "refs/tags/*")
+	}
+	return ns, nil
+}
+
+// configBool returns the boolean value of key in the configuration of the
+// repository at path, and whether it is set.
+func configBool(ctx context.Context, path, key string) (value, set bool, err error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--type=bool", "--get", "--", key)
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return strings.TrimSpace(string(out)) == "true", true, nil
+}
+
+// refPatternsOverlap reports whether some ref name matches both ref
+// patterns. A pattern is a ref name, or a name with one "*" that matches any
+// text, as in refspecs.
+func refPatternsOverlap(a, b string) bool {
+	aPrefix, aSuffix, aGlob := strings.Cut(a, "*")
+	bPrefix, bSuffix, bGlob := strings.Cut(b, "*")
+	switch {
+	case !aGlob && !bGlob:
+		return a == b
+	case !aGlob:
+		return matchesRefPattern(a, bPrefix, bSuffix)
+	case !bGlob:
+		return matchesRefPattern(b, aPrefix, aSuffix)
+	}
+	// A name long enough to start with the longer prefix and end with the
+	// longer suffix matches both, provided one prefix starts the other and
+	// one suffix ends the other.
+	return (strings.HasPrefix(aPrefix, bPrefix) || strings.HasPrefix(bPrefix, aPrefix)) &&
+		(strings.HasSuffix(aSuffix, bSuffix) || strings.HasSuffix(bSuffix, aSuffix))
+}
+
+// matchesRefPattern reports whether name matches the pattern prefix*suffix.
+func matchesRefPattern(name, prefix, suffix string) bool {
+	return len(name) >= len(prefix)+len(suffix) && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix)
 }
 
 // remotesSkippedByUpdates returns the names of the remotes of the
