@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,12 +23,7 @@ import (
 func openMigrationTestDB(ctx context.Context, t *testing.T) *db.DB {
 	t.Helper()
 
-	cfg := config.DefaultConfig()
-	cfg.DataPath = t.TempDir()
-	if err := cfg.ParseEnv(); err != nil {
-		t.Fatal(err)
-	}
-
+	cfg := migrationTestConfig(t)
 	t.Logf("database driver: %s", cfg.DB.Driver)
 	switch cfg.DB.Driver {
 	case "postgres":
@@ -41,6 +37,19 @@ func openMigrationTestDB(ctx context.Context, t *testing.T) *db.DB {
 		t.Cleanup(func() { _ = dbx.Close() })
 		return dbx
 	}
+}
+
+// migrationTestConfig is the configuration the environment selects, as the
+// testscripts read it.
+func migrationTestConfig(t *testing.T) *config.Config {
+	t.Helper()
+
+	cfg := config.DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func openPostgresTestDB(ctx context.Context, t *testing.T, dsn string) *db.DB {
@@ -284,5 +293,127 @@ func TestOptionalRepoOwnerRollback(t *testing.T) {
 	}
 	if err := insertUnownedRepo(ctx, dbx, "unowned2"); err != nil {
 		t.Errorf("store a repository without an owner after migrating again: %v", err)
+	}
+}
+
+// A rollback that has no admin user to give unowned repositories to fails,
+// and the migration's transaction leaves the schema and data as they were.
+func TestOptionalRepoOwnerRollbackWithoutAdmin(t *testing.T) {
+	ctx := config.WithContext(context.Background(), config.DefaultConfig())
+	dbx := openMigrationTestDB(ctx, t)
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatalf("Migrate() => %v", err)
+	}
+	populate(ctx, t, dbx)
+	if err := insertUnownedRepo(ctx, dbx, "unowned"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbx.ExecContext(ctx, "UPDATE users SET admin = false"); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(ctx, t, dbx)
+
+	if err := Rollback(ctx, dbx); err == nil {
+		t.Fatal("Rollback() with an unowned repository and no admin succeeded; want an error")
+	}
+
+	if after := snapshot(ctx, t, dbx); !reflect.DeepEqual(before, after) {
+		t.Errorf("failed rollback changed the data\nbefore: %v\nafter:  %v", before, after)
+	}
+	var version int64
+	if err := dbx.GetContext(ctx, &version, "SELECT MAX(version) FROM migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if version != optionalRepoOwnerVersion {
+		t.Errorf("migration version after failed rollback = %d, want %d", version, optionalRepoOwnerVersion)
+	}
+	if err := insertUnownedRepo(ctx, dbx, "unowned2"); err != nil {
+		t.Errorf("after the failed rollback, store a repository without an owner: %v", err)
+	}
+}
+
+// If another connection holds the write lock, the SQLite migration fails with
+// SQLITE_BUSY and leaves no state behind: not on the connection that ran it
+// (the pool has one connection, so every query reuses it), not in the schema
+// and not in the migration version. It then succeeds once the lock is gone.
+func TestOptionalRepoOwnerBusySqlite(t *testing.T) {
+	if driver := migrationTestConfig(t).DB.Driver; driver != "sqlite" {
+		t.Skipf("SQLite only; the environment selects %s", driver)
+	}
+	ctx := config.WithContext(context.Background(), config.DefaultConfig())
+	dsn := filepath.Join(t.TempDir(), "gelato.db") +
+		"?_pragma=busy_timeout(100)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
+
+	dbx, err := db.Open(ctx, "sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dbx.Close() })
+	dbx.SetMaxOpenConns(1)
+	migrateThrough(ctx, t, dbx, optionalRepoOwnerVersion-1)
+	populate(ctx, t, dbx)
+
+	other, err := db.Open(ctx, "sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	hold, err := other.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.ExecContext(ctx, "INSERT INTO settings (key, value, updated_at) VALUES ('hold', 'lock', CURRENT_TIMESTAMP)"); err != nil {
+		t.Fatal(err)
+	}
+
+	err = Migrate(ctx, dbx)
+	if err == nil {
+		t.Fatal("Migrate() while another connection holds the write lock succeeded; want SQLITE_BUSY")
+	}
+	if !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Fatalf("Migrate() => %v, want SQLITE_BUSY", err)
+	}
+
+	checkState := func(wantVersion int64, wantNotNull bool) {
+		t.Helper()
+		var writable int
+		if err := dbx.GetContext(ctx, &writable, "PRAGMA writable_schema"); err != nil {
+			t.Fatal(err)
+		}
+		if writable != 0 {
+			t.Errorf("PRAGMA writable_schema = %d on the migrating connection, want 0", writable)
+		}
+		var version int64
+		if err := dbx.GetContext(ctx, &version, "SELECT MAX(version) FROM migrations"); err != nil {
+			t.Fatal(err)
+		}
+		if version != wantVersion {
+			t.Errorf("migration version = %d, want %d", version, wantVersion)
+		}
+		var notNull bool
+		if err := dbx.GetContext(ctx, &notNull, `SELECT "notnull" FROM pragma_table_info('repos') WHERE name = 'user_id'`); err != nil {
+			t.Fatal(err)
+		}
+		if notNull != wantNotNull {
+			t.Errorf("repos.user_id NOT NULL = %t, want %t", notNull, wantNotNull)
+		}
+	}
+
+	// The failed migration left nothing behind.
+	checkState(optionalRepoOwnerVersion-1, true)
+	if err := insertUnownedRepo(ctx, dbx, "unowned"); err == nil {
+		t.Error("after the failed migration, a repository without an owner was stored; want the NOT NULL failure")
+	}
+
+	// Once the lock is released, the migration succeeds.
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, dbx); err != nil {
+		t.Fatalf("Migrate() after the lock was released => %v", err)
+	}
+	checkState(optionalRepoOwnerVersion, false)
+	if err := insertUnownedRepo(ctx, dbx, "unowned"); err != nil {
+		t.Errorf("store a repository without an owner: %v", err)
 	}
 }
