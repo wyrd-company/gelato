@@ -113,9 +113,10 @@ func TestRemotesToPrune(t *testing.T) {
 
 // TestRemotesToPruneWithSymlinkRefs checks symbolic refs in the older format,
 // a symbolic link in the ref directory: one whose target starts with refs/
-// is read as a symbolic ref to that ref, as git reads it, and keeps a
-// remote whose refs it points into from being pruned; one pointing at
-// anything else cannot be read with certainty, so no remote is pruned.
+// and is a valid ref name is read as a symbolic ref to that ref, as git
+// reads it, and keeps a remote whose refs it points into from being pruned;
+// one pointing at anything else, a target under refs/ that is not a valid
+// ref name included, cannot be read with certainty, so no remote is pruned.
 func TestRemotesToPruneWithSymlinkRefs(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links")
@@ -127,6 +128,14 @@ func TestRemotesToPruneWithSymlinkRefs(t *testing.T) {
 		{"link into the remote's refs", "refs/heads/alias", "refs/remotes/origin/main", false},
 		{"link elsewhere", "refs/heads/alias", "refs/heads/main", true},
 		{"link to something that is not a ref", "refs/heads/odd", "../../objects", false},
+		{"link to refs/ alone", "refs/heads/odd", "refs/", false},
+		{"link with an empty component", "refs/heads/odd", "refs//x", false},
+		{"link with a trailing slash", "refs/heads/odd", "refs/heads/x/", false},
+		{"link with ..", "refs/heads/odd", "refs/heads/../x", false},
+		{"link with a component starting with a dot", "refs/heads/odd", "refs/heads/.x", false},
+		{"link ending in .lock", "refs/heads/odd", "refs/heads/x.lock", false},
+		{"link with @{", "refs/heads/odd", "refs/heads/x@{1}", false},
+		{"link with a control character", "refs/heads/odd", "refs/heads/a\x01b", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := filepath.Join(t.TempDir(), "repo.git")
@@ -144,6 +153,35 @@ func TestRemotesToPruneWithSymlinkRefs(t *testing.T) {
 				t.Errorf("prune origin = %t, want %t", got["origin"], tc.want)
 			}
 		})
+	}
+}
+
+// TestValidRefName checks that the ref names a mirror sync accepts as the
+// target of a symbolic link are the ones git accepts as full ref names.
+func TestValidRefName(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	for name, want := range map[string]bool{
+		"refs/heads/main":          true,
+		"refs/remotes/origin/main": true,
+		"refs/heads/a-b_c.d":       true,
+		"refs/":                    false,
+		"refs//x":                  false,
+		"refs/heads/x/":            false,
+		"refs/heads/../x":          false,
+		"refs/heads/.x":            false,
+		"refs/heads/x.lock":        false,
+		"refs/heads/x@{1}":         false,
+		"refs/heads/a\x01b":        false,
+		"refs/heads/a b":           false,
+		"refs/heads/a~b":           false,
+		"refs/heads/a..b":          false,
+		"refs/heads/x.":            false,
+	} {
+		if got := validRefName(context.Background(), name); got != want {
+			t.Errorf("validRefName(%q) = %t, want %t", name, got, want)
+		}
 	}
 }
 

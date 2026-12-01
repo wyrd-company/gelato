@@ -1019,9 +1019,10 @@ func TestMirrorSyncKeepsTagsWhenTagPruningIsOn(t *testing.T) {
 // repository holding a symbolic ref in the older format, a symbolic link in
 // the ref directory, made by hand as older git made it. The remote's branch
 // is refreshed and nothing is logged as an error. With the link pointing
-// into the remote's refs, the remote is not pruned and its branch deleted
-// at the source stays; with the link pointing elsewhere, the remote is
-// pruned and that branch is removed.
+// into the remote's refs, or at a name under refs/ that is not a valid ref
+// name, the remote is not pruned and its branch deleted at the source
+// stays; with the link pointing at a valid ref name elsewhere, the remote
+// is pruned and that branch is removed.
 func TestMirrorSyncWithSymlinkSymbolicRefs(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -1036,6 +1037,9 @@ func TestMirrorSyncWithSymlinkSymbolicRefs(t *testing.T) {
 	}{
 		{"link into the remote's refs", "refs/remotes/origin/main", false},
 		{"link elsewhere", "refs/heads/elsewhere", true},
+		{"link to an invalid name ending in .lock", "refs/heads/x.lock", false},
+		{"link to an invalid name with ..", "refs/heads/../x", false},
+		{"link to an invalid name with an empty component", "refs//x", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMirrorHarness(t)

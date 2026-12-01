@@ -256,11 +256,12 @@ var errUnknownRef = errors.New("ref not understood")
 // with their targets, including those whose target does not exist yet,
 // which git for-each-ref does not list. They are read from the loose ref
 // files, since a packed ref cannot be symbolic: a file holding "ref:
-// <target>", or a symbolic link whose target starts with refs/, which git
-// reads as a symbolic ref to that ref (the older format). known is false
-// when the scan cannot read the refs with certainty: refs not stored in
-// files, a symbolic link to anything else, an entry that is neither a file
-// nor a link, or any error. No remote is pruned then; the sync still runs.
+// <target>", or a symbolic link whose target starts with refs/ and is a
+// valid ref name, which git reads as a symbolic ref to that ref (the older
+// format). known is false when the scan cannot read the refs with
+// certainty: refs not stored in files, a symbolic link to anything else, an
+// entry that is neither a file nor a link, or any error. No remote is
+// pruned then, but for a mirror's only remote; the sync still runs.
 func symbolicRefs(ctx context.Context, path string) (refs map[string]string, known bool) {
 	storage, err := configValues(ctx, path, "extensions.refStorage")
 	if err != nil || (len(storage) > 0 && storage[len(storage)-1] != "files") {
@@ -291,7 +292,7 @@ func symbolicRefs(ctx context.Context, path string) (refs map[string]string, kno
 			if err != nil {
 				return err
 			}
-			if !strings.HasPrefix(target, "refs/") {
+			if !strings.HasPrefix(target, "refs/") || !validRefName(ctx, target) {
 				return errUnknownRef
 			}
 			refs[name] = target
@@ -312,6 +313,14 @@ func symbolicRefs(ctx context.Context, path string) (refs map[string]string, kno
 		return nil, false
 	}
 	return refs, true
+}
+
+// validRefName reports whether git accepts name as a full ref name, by git's
+// own rule (git check-ref-format, which git applies to the target of a
+// symbolic link before it reads the link as a symbolic ref). Any failure to
+// ask counts as not valid.
+func validRefName(ctx context.Context, name string) bool {
+	return exec.CommandContext(ctx, "git", "check-ref-format", name).Run() == nil
 }
 
 // destinationForms returns the ref names or patterns a refspec destination
