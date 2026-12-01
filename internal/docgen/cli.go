@@ -200,15 +200,19 @@ func publicCommands(c *cobra.Command) ([]*cobra.Command, error) {
 	var out []*cobra.Command
 	var visit func(*cobra.Command) error
 	visit = func(c *cobra.Command) error {
+		// The root is listed when it runs something itself, like gelato;
+		// the SSH root only holds commands.
+		public := c.Runnable()
 		if c.HasParent() {
-			if c.Hidden || c.Deprecated != "" || !(c.Runnable() || c.HasAvailableSubCommands()) {
+			public = !c.Hidden && c.Deprecated == "" && (c.Runnable() || c.HasAvailableSubCommands())
+			if !public {
 				return nil
 			}
+		}
+		if public {
 			if strings.TrimSpace(c.Short) == "" {
 				return fmt.Errorf("command %q has no Short description", c.CommandPath())
 			}
-			out = append(out, c)
-		} else if c.Runnable() {
 			out = append(out, c)
 		}
 		for _, sub := range c.Commands() {

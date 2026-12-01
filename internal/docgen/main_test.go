@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/messages"
 )
@@ -189,6 +190,31 @@ type Documented struct {
 	_, err = loadMessage(pkg, "Documented")
 	if err == nil || !strings.Contains(err.Error(), "Documented.Bare has no doc comment") {
 		t.Fatalf("err = %v, want a missing doc comment on Documented.Bare", err)
+	}
+}
+
+func TestPublicCommandsNeedADescription(t *testing.T) {
+	run := func(*cobra.Command, []string) {}
+	for name, tree := range map[string]func() *cobra.Command{
+		"runnable root": func() *cobra.Command {
+			return &cobra.Command{Use: "tool", Run: run}
+		},
+		"subcommand": func() *cobra.Command {
+			root := &cobra.Command{Use: "tool", Short: "A tool"}
+			root.AddCommand(&cobra.Command{Use: "sub", Run: run})
+			return root
+		},
+	} {
+		if _, err := publicCommands(tree()); err == nil || !strings.Contains(err.Error(), "has no Short description") {
+			t.Errorf("%s: err = %v, want a missing description", name, err)
+		}
+	}
+
+	// A root that only holds commands, like the SSH root, needs none.
+	root := &cobra.Command{}
+	root.AddCommand(&cobra.Command{Use: "sub", Short: "A command", Run: run})
+	if _, err := publicCommands(root); err != nil {
+		t.Errorf("non-runnable root: %v", err)
 	}
 }
 
