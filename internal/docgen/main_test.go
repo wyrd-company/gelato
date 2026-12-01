@@ -1,0 +1,191 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/wyrd-company/gelato/pkg/config"
+)
+
+const repoRoot = "../.."
+
+func TestGenerateCoversEverySettingTheHooksReceive(t *testing.T) {
+	files, err := generate(repoRoot)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	page := string(files[configPage])
+
+	// Environ lists the settings Gelato passes to its Git hooks. It is kept
+	// by hand, apart from the generator, so it cross-checks the walk of the
+	// Config struct.
+	var checked int
+	for _, kv := range (&config.Config{}).Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == config.CompatEnvPrefix+"BIN_PATH" {
+			continue // the binary's path, not a setting
+		}
+		if !strings.Contains(page, "`"+name+"`") {
+			t.Errorf("the configuration reference does not list %s", name)
+		}
+		checked++
+	}
+	if checked < 40 {
+		t.Fatalf("checked only %d variables; Environ changed shape", checked)
+	}
+}
+
+func TestGenerateWritesEachPageWithFrontMatter(t *testing.T) {
+	files, err := generate(repoRoot)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	for _, name := range []string{commandLinePage, sshCommandsPage, configPage, messagesPage} {
+		data, ok := files[name]
+		if !ok {
+			t.Fatalf("no page %s", name)
+		}
+		if !strings.HasPrefix(string(data), "---\n") || !strings.Contains(string(data), "\nproduct: "+product+"\n---\n") {
+			t.Errorf("%s has no wyrd.foo front matter:\n%s", name, data[:min(len(data), 200)])
+		}
+	}
+	for _, name := range []string{goDefinition, tsDefinition} {
+		if !strings.Contains(string(files[name]), "DO NOT EDIT") {
+			t.Errorf("%s is not marked as generated", name)
+		}
+	}
+}
+
+func TestSSHAvailabilityNamesTheOpenBaoCommands(t *testing.T) {
+	cfg, err := loadConfigReference(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	availability, _, err := sshAvailability(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"user", "user create", "pubkey", "set-username", "jwt", "token"} {
+		if !strings.Contains(availability[path], "openbao.enabled") || !strings.Contains(availability[path], "`false`") {
+			t.Errorf("%q: availability %q, want it to need openbao.enabled false", path, availability[path])
+		}
+	}
+	for _, path := range []string{"repo", "repo create", "settings", "info"} {
+		if a, ok := availability[path]; ok {
+			t.Errorf("%q is always available, got %q", path, a)
+		}
+	}
+}
+
+func TestCompareReportsMissingChangedAndObsoleteFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "same.md", "same\n")
+	writeFile(t, dir, "changed.md", "one\nold\n")
+	writeFile(t, dir, "definitions/obsolete.ts", "x\n")
+
+	problems, err := compare(dir, map[string][]byte{
+		"same.md":    []byte("same\n"),
+		"changed.md": []byte("one\nnew\n"),
+		"missing.md": []byte("m\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`changed: docs/user/reference/changed.md: line 2 is "old", generated "new"`,
+		"missing: docs/user/reference/missing.md",
+		"obsolete: docs/user/reference/definitions/obsolete.ts",
+	}
+	if strings.Join(problems, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(problems, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestCompareAcceptsMatchingFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.md", "a\n")
+	problems, err := compare(dir, map[string][]byte{"a.md": []byte("a\n")})
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("problems %v, err %v", problems, err)
+	}
+}
+
+func TestWriteReplacesTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "obsolete.md", "x\n")
+	writeFile(t, dir, "kept.md", "old\n")
+
+	if err := write(dir, map[string][]byte{"kept.md": []byte("new\n"), "definitions/new.go": []byte("n\n")}); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := compare(dir, map[string][]byte{"kept.md": []byte("new\n"), "definitions/new.go": []byte("n\n")})
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("after write: problems %v, err %v", problems, err)
+	}
+}
+
+func TestGenerationFailsOnAMissingDescription(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "pkg/messages/messages.go", `package messages
+
+// Documented has a doc comment.
+type Documented struct {
+	// Kept has a doc comment.
+	Kept string `+"`json:\"kept\"`"+`
+
+	Bare string `+"`json:\"bare\"`"+`
+}
+`)
+	pkg, err := loadPackage(root, "pkg/messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = loadMessage(pkg, "Documented")
+	if err == nil || !strings.Contains(err.Error(), "Documented.Bare has no doc comment") {
+		t.Fatalf("err = %v, want a missing doc comment on Documented.Bare", err)
+	}
+}
+
+func TestCheckNamesRejectsASharedEnvironmentVariable(t *testing.T) {
+	r := &configReference{keys: map[string]setting{
+		"server.listen_addr": {key: "server.listen_addr", env: "SERVER_LISTEN_ADDR"},
+		"server_listen.addr": {key: "server_listen.addr", env: "SERVER_LISTEN_ADDR"},
+	}}
+	err := r.checkNames()
+	if err == nil || !strings.Contains(err.Error(), "GELATO_SERVER_LISTEN_ADDR") {
+		t.Fatalf("err = %v, want a shared GELATO_SERVER_LISTEN_ADDR", err)
+	}
+}
+
+func TestDescribeDropsTheGoName(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		{"ListenAddr", "ListenAddr is the address\non which it listens.\n", "The address on which it listens."},
+		{"Enabled", "Enabled turns it on.", "Turns it on."},
+		{"TimeFormat", "Time format for the log.", "Time format for the log."},
+	} {
+		if got := describe(c.name, c.text); got != c.want {
+			t.Errorf("describe(%q, %q) = %q, want %q", c.name, c.text, got, c.want)
+		}
+	}
+}
+
+func TestMarkdownKeepsCodeSpansAndLists(t *testing.T) {
+	got := markdown("Read `a_b` first:\n\n  1. one\n     more\n  2. two\n\n# Heading\n\nText.\n", 2)
+	want := "Read `a_b` first:\n\n1. one more\n2. two\n\n## Heading\n\nText.\n"
+	if got != want {
+		t.Fatalf("markdown:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func writeFile(t *testing.T, dir, name, data string) {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
