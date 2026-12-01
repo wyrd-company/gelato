@@ -114,6 +114,7 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 	h.mirror(t, "http-origin-admin", admin, [2]string{"origin", "http://" + addr + "/x.git"})
 	h.mirror(t, "http-origin-ownerless", ownerless, [2]string{"origin", "http://" + addr + "/x.git"})
 	h.mirror(t, "git-origin-admin", admin, [2]string{"origin", "git://" + addr + "/x.git"})
+	h.mirror(t, "git-origin-encoded-admin", admin, [2]string{"origin", "git://" + addr + "%2F@1.1.1.1/x.git"})
 	h.mirror(t, "ssh-origin-user", user, [2]string{"origin", "ssh://git@" + addr + "/x.git"})
 	// `remote update` fetches every remote, so an internal second remote
 	// stops the sync of an allowed origin too.

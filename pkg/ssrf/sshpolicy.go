@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 )
 
@@ -85,9 +84,10 @@ func parseAllowedHost(raw string) (allowedHost, error) {
 
 	host, port := splitHostPort(entry)
 	if port != "" {
-		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		if !gitValidPort(port) {
 			return allowedHost{}, fmt.Errorf("allowed host %q: invalid port", raw)
 		}
+		port = normalizePort(port, "")
 	}
 	if host == "" {
 		return allowedHost{}, fmt.Errorf("allowed host %q: missing host", raw)

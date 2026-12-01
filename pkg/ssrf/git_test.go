@@ -76,7 +76,7 @@ func TestValidateGitRemote(t *testing.T) {
 		{"bare ssh no user", "github.com:charmbracelet/soft-serve.git", GitTransportSSH, nil},
 		{"bare ssh ipv6", "git@[::1]:x.git", GitTransportSSH, nil},
 		{"bare ssh bracketed host port", "[git@example.com:2222]:x.git", GitTransportSSH, nil},
-		{"bare ssh brace in user", "a{b@127.0.0.1:x", GitTransportSSH, nil},
+		{"bare ssh brace in user", "a{b@127.0.0.1:x", 0, ErrInvalidURL},
 		{"bare ssh scheme-looking host", "http:foo", GitTransportSSH, nil},
 
 		// Things that look a bit like scp syntax but are not SSH remotes.
@@ -91,6 +91,28 @@ func TestValidateGitRemote(t *testing.T) {
 		{"bare ssh unterminated bracket", "[host:22]path", 0, ErrInvalidURL},
 		{"bare ssh empty host", ":path", 0, ErrInvalidURL},
 		{"remote helper syntax", "host::path", 0, ErrUnsupportedRemoteScheme},
+		// Authorities that git and Go read differently are refused: git
+		// decodes percent-encoding before it reads the host and does not
+		// end the host at "?" or "#".
+		{"ssh percent-encoded slash in user", "ssh://other.test%2F@allowed.example/repo", 0, ErrAmbiguousHost},
+		{"ssh percent-encoded port in user", "ssh://other.test:2222%2F@allowed.example/repo", 0, ErrAmbiguousHost},
+		{"ssh percent-encoded at sign in user", "ssh://git%40other.test@allowed.example/repo", 0, ErrAmbiguousHost},
+		{"git percent-encoded slash in user", "git://127.0.0.1:6379%2F@1.1.1.1/repo", 0, ErrAmbiguousHost},
+		{"git double-encoded slash in user", "git://127.0.0.1%252F@1.1.1.1/repo", 0, ErrAmbiguousHost},
+		{"ssh query marker in authority", "ssh://allowed.example?@other.test/repo.git", 0, ErrAmbiguousHost},
+		{"ssh fragment marker in authority", "ssh://allowed.example#@other.test/repo.git", 0, ErrAmbiguousHost},
+		{"git query marker in authority", "git://1.1.1.1?@127.0.0.1/repo.git", 0, ErrAmbiguousHost},
+		{"git user in authority", "git://user@1.1.1.1/repo.git", 0, ErrAmbiguousHost},
+		// git removes brackets after any "@[" in the remote, not only
+		// around the host.
+		{"ssh bracket after at sign in path", "ssh://allowed.example/x@[other.test]/y", 0, ErrAmbiguousHost},
+		{"git bracket after at sign in path", "git://1.1.1.1/x@[127.0.0.1]:6379/y", 0, ErrAmbiguousHost},
+		{"scp bracket after at sign in path", "git@allowed.example:x@[other.test]:repo", 0, ErrAmbiguousHost},
+		{"scp bracket after at sign, no user", "allowed.example:@[other.test]:repo", 0, ErrAmbiguousHost},
+		{"scp second bracketed part", "git@[allowed.example]:x@[other.test]:y", 0, ErrAmbiguousHost},
+		{"scp user with at sign", "a@b@allowed.example:repo", 0, ErrInvalidURL},
+		{"scp bracketed user and host", "[git@allowed.example]:repo", GitTransportSSH, nil},
+		{"ssh port with leading zero", "ssh://allowed.example:022/repo", GitTransportSSH, nil},
 		// An ssh host must be a plain DNS name or IP literal, so that ssh
 		// connects to the name the policy matched.
 		{"ssh url non-canonical ip", "ssh://git@0177.0.0.1/x.git", 0, ErrAmbiguousHost},

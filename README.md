@@ -70,9 +70,9 @@ Gelato refuses DSA (`ssh-dss`) keys. When loading an account with an unreadable 
 
 Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror syncs and remote pushes reach other Git servers. Gelato checks each remote before git connects to it:
 
-- `http`, `https` and `git` remotes must resolve to public addresses. Loopback, private, shared, link-local (including cloud metadata) and reserved addresses are refused for every user, server admins included, as are IPv6 addresses that carry an IPv4 address (6to4, NAT64, Teredo, IPv4-compatible). Git does not follow HTTP redirects for these remotes, so name a moved repository by its new URL.
+- `http`, `https` and `git` remotes must resolve to public addresses. Loopback, private, shared, link-local (including cloud metadata) and reserved addresses are refused for every user, server admins included, as are IPv6 addresses that carry an IPv4 address (6to4, NAT64, Teredo, IPv4-compatible). Git does not follow HTTP redirects for these remotes, so name a moved repository by its new URL, and it connects to the address that was checked.
 - `ssh` remotes, including scp-style `user@host:path`, are reached with the server's client key. When `ssh.client_allowed_hosts` is set, they must name one of its hosts, for everyone. When it is empty, only server admins may use them. Set `ssh.client_allowed_hosts` to use an ssh host inside your network.
-- `file://`, `ext::` and local paths are refused.
+- `file://`, `ext::` and local paths are refused, and so is a remote whose host part reads two ways: percent-encoding, `?` or `#` in the host part of a URL, a user in a `git://` URL, or brackets after an `@` anywhere but around the host.
 - An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
 
 An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. It fetches every object the repository points to. With LFS off, the endpoint is recorded and a mirror sync fetches the objects once LFS is on. A mirror sync fetches only the objects that are not stored yet. An object is stored and recorded only if it is one that was asked for and its content matches its ID; a stored file with no record counts as missing and is replaced.

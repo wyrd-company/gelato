@@ -29,8 +29,8 @@ const (
 	// GitTransportHTTP is an http or https remote. Its address is checked and
 	// pinned to the address that was checked.
 	GitTransportHTTP GitRemoteTransport = iota
-	// GitTransportGit is a git:// remote. Its address is checked but cannot
-	// be pinned, since git dials it itself rather than through libcurl.
+	// GitTransportGit is a git:// remote. Its address is checked and, for a
+	// hostname, pinned by rewriting the remote to the checked address.
 	GitTransportGit
 	// GitTransportSSH is an ssh remote. Which hosts it may name is set by the
 	// GitRemotePolicy, since git authenticates to it with the server's own
@@ -48,6 +48,10 @@ type GitConfigEntry struct {
 type ValidatedGitRemote struct {
 	// Transport is how git reaches the remote.
 	Transport GitRemoteTransport
+	// Host and Port are the host and port git connects to (for ssh, the
+	// host and port ssh connects to). Port is a plain decimal number; the
+	// transport's default port when the remote names none.
+	Host, Port string
 	// Config is the git configuration the check depends on, such as pinning
 	// a hostname to the address that was checked. Render it with GitEnv,
 	// which adds the settings every remote needs.
@@ -85,31 +89,46 @@ func GitEnv(remotes ...ValidatedGitRemote) []string {
 // The result must be rendered with GitEnv and applied to every git command
 // that reaches the remote; the check depends on it.
 //
+// For ssh and git:// remotes the host and port are read the way git reads
+// them (see parseGitTarget). A URL whose authority Go and git could read
+// differently is refused rather than interpreted.
+//
 // ssh remotes are not checked against address ranges: git authenticates to
 // them with the server's own client key, so which hosts they may name is the
 // operator's policy, applied here from policy.
-//
-// git:// remotes cannot be pinned, since git dials them itself rather than
-// through libcurl. git resolves the hostname again on every fetch, so a name
-// whose answer changes between the check and the connection is not caught
-// for that transport.
 func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemote, error) {
 	if remote == "" {
 		return ValidatedGitRemote{}, ErrInvalidURL
 	}
 
-	// scp-like syntax is recognised by git's own rules, never as "whatever
-	// url.Parse rejects", since Go and libcurl disagree about what parses.
-	if user, host, ok := parseBareSSHRemote(remote); ok {
-		// The bracketed form [user@host:port]:path carries a port.
-		host, port := splitHostPort(host)
-		if err := validateSSHHost(user, host); err != nil {
-			return ValidatedGitRemote{}, err
+	// "<transport>::<address>" selects a git remote helper, such as ext::,
+	// which runs a command.
+	if helper := remoteHelperName(remote); helper != "" {
+		return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrUnsupportedRemoteScheme, helper)
+	}
+
+	if target, ok := parseGitTarget(remote); ok {
+		if gitIsURL(remote) {
+			// A URL remote: Go must read the same authority as git.
+			u, err := url.Parse(remote)
+			if err != nil {
+				return ValidatedGitRemote{}, fmt.Errorf("%w: cannot parse remote", ErrInvalidURL)
+			}
+			if !authorityIsPlain(remote, u) || u.Hostname() != target.host ||
+				normalizePort(u.Port(), "") != normalizePort(target.port, "") ||
+				(target.transport == GitTransportSSH && u.User.Username() != target.user) {
+				return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, urlAuthority(remote))
+			}
+		} else if !scpIsPlain(remote) {
+			return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, target.hostAndPort)
 		}
-		if err := policy.checkSSH(host, port); err != nil {
-			return ValidatedGitRemote{}, err
+
+		switch target.transport {
+		case GitTransportSSH:
+			return validateSSHTarget(target, policy)
+		default:
+			return validateGitDaemonTarget(remote, target)
 		}
-		return ValidatedGitRemote{Transport: GitTransportSSH}, nil
 	}
 
 	// The parser's message is not passed on: the typed error and a fixed
@@ -120,40 +139,96 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 	}
 
 	switch u.Scheme {
-	case "ssh", "git+ssh", "ssh+git":
-		if err := validateSSHHost(u.User.Username(), u.Hostname()); err != nil {
-			return ValidatedGitRemote{}, err
-		}
-		if err := policy.checkSSH(u.Hostname(), u.Port()); err != nil {
-			return ValidatedGitRemote{}, err
-		}
-		return ValidatedGitRemote{Transport: GitTransportSSH}, nil
-
-	case "git":
-		// git:// connects to any host and port, so it gets the same
-		// address check as http.
-		if _, err := validateRemoteHost(u.Hostname()); err != nil {
-			return ValidatedGitRemote{}, err
-		}
-		return ValidatedGitRemote{Transport: GitTransportGit}, nil
-
 	case "http", "https":
 		addr, err := validateRemoteHost(u.Hostname())
 		if err != nil {
 			return ValidatedGitRemote{}, err
 		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
 		// Pin the checked address so git's own lookup cannot reach a
 		// different one.
 		return ValidatedGitRemote{
 			Transport: GitTransportHTTP,
+			Host:      u.Hostname(),
+			Port:      port,
 			Config:    curlResolvePin(u, addr),
 		}, nil
 
 	default:
-		// file://, ext:: and local paths end up here. None is a network
-		// remote, and ext:: runs a command.
+		// file://, local paths and schemes git hands to other programs end
+		// up here. None is a network remote this server reaches.
 		return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrUnsupportedRemoteScheme, u.Scheme)
 	}
+}
+
+// remoteHelperName returns the helper a "<transport>::<address>" remote
+// selects, as git's transport_get reads it, or "".
+func remoteHelperName(remote string) string {
+	i := 0
+	for i < len(remote) && isURLSchemeChar(i == 0, remote[i]) {
+		i++
+	}
+	if i > 0 && strings.HasPrefix(remote[i:], "::") {
+		return remote[:i]
+	}
+	return ""
+}
+
+// validateSSHTarget checks an ssh remote's user, host and port, and applies
+// the policy.
+func validateSSHTarget(target gitTarget, policy GitRemotePolicy) (ValidatedGitRemote, error) {
+	if err := validateSSHHost(target.user, target.host); err != nil {
+		return ValidatedGitRemote{}, err
+	}
+	port := normalizePort(target.port, "22")
+	if port == "0" {
+		return ValidatedGitRemote{}, fmt.Errorf("%w: invalid port", ErrInvalidURL)
+	}
+	if err := policy.checkSSH(target.host, port); err != nil {
+		return ValidatedGitRemote{}, err
+	}
+	return ValidatedGitRemote{Transport: GitTransportSSH, Host: target.host, Port: port}, nil
+}
+
+// validateGitDaemonTarget checks a git:// remote's host against address
+// ranges and pins a hostname to the address that was checked.
+func validateGitDaemonTarget(remote string, target gitTarget) (ValidatedGitRemote, error) {
+	port := normalizePort(target.port, "9418")
+	if port == "0" {
+		return ValidatedGitRemote{}, fmt.Errorf("%w: invalid port", ErrInvalidURL)
+	}
+	addr, err := validateRemoteHost(target.host)
+	if err != nil {
+		return ValidatedGitRemote{}, err
+	}
+	return ValidatedGitRemote{
+		Transport: GitTransportGit,
+		Host:      target.host,
+		Port:      port,
+		Config:    gitDaemonPin(remote, target.host, port, addr),
+	}, nil
+}
+
+// gitDaemonPin returns git configuration that makes git connect a git://
+// remote to the checked address: git looks the hostname up again itself,
+// and url.<base>.insteadOf rewrites the remote to the address before it
+// does. An IP literal needs no pin.
+func gitDaemonPin(remote, host, port string, addr netip.Addr) []GitConfigEntry {
+	if !addr.IsValid() || isIPLiteral(host) {
+		return nil
+	}
+	// The remote's authority is plain (see authorityIsPlain), so this prefix
+	// is the text git matches.
+	rest := remote[len("git://"):]
+	prefix := remote
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		prefix = remote[:len("git://")+i+1]
+	}
+	pinned := "git://" + net.JoinHostPort(addr.String(), port) + "/"
+	return []GitConfigEntry{{Key: "url." + pinned + ".insteadOf", Value: prefix}}
 }
 
 // validateRemoteHost checks that a remote host is on a public address and
@@ -271,31 +346,34 @@ func isIPLiteral(host string) bool {
 	return err == nil
 }
 
-// parseBareSSHRemote recognises git's scp-like remote syntax
-// (user@host:path, [user@host:port]:path, user@[v6:addr]:path) and returns
-// the user and host. The rules follow git's connect.c: "://" makes a URL, a
-// slash before the first colon makes a local path, "::" selects a remote
-// helper, and brackets count only at the start or right after "user@".
-func parseBareSSHRemote(remote string) (user, host string, ok bool) {
-	colon, slash := strings.IndexByte(remote, ':'), strings.IndexByte(remote, '/')
-	if strings.Contains(remote, "://") || colon < 0 || (slash >= 0 && slash < colon) {
-		return "", "", false
-	}
-	userHost, rest := remote[:colon], remote[colon:]
-	if open := strings.IndexByte(remote, '['); open == 0 || (open > 0 && open < colon && remote[open-1] == '@') {
-		end := strings.IndexByte(remote, ']')
-		if end < 0 {
-			return "", "", false
+// scpIsPlain reports whether an scp-style remote is free of forms git reads
+// in surprising ways: spaces or control characters, and brackets other than
+// one pair around the start of the host part ("[user@host:port]:path",
+// "[host]:path", "user@[host]:path") right before the colon that starts the
+// path.
+func scpIsPlain(remote string) bool {
+	for i := range len(remote) {
+		if remote[i] <= ' ' || remote[i] == 0x7f {
+			return false
 		}
-		userHost, rest = remote[:open]+remote[open+1:end], remote[end+1:]
 	}
-	if !strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "::") {
-		return "", "", false
+	open, closing := strings.IndexByte(remote, '['), strings.IndexByte(remote, ']')
+	if open < 0 && closing < 0 {
+		return true
 	}
-	if at := strings.LastIndexByte(userHost, '@'); at >= 0 {
-		return userHost[:at], userHost[at+1:], true
+	if strings.Count(remote, "[") != 1 || strings.Count(remote, "]") != 1 || closing < open {
+		return false
 	}
-	return "", userHost, true
+	if !strings.HasPrefix(remote[closing+1:], ":") {
+		return false
+	}
+	if open == 0 {
+		return true
+	}
+	// user@[host]: the bracket follows the only "@" before it, and no colon
+	// comes before it.
+	return remote[open-1] == '@' && strings.IndexByte(remote[:open], ':') < 0 &&
+		strings.IndexByte(remote[:open-1], '@') < 0
 }
 
 // validateSSHHost refuses ssh remotes with no host, whose user or host would
@@ -309,8 +387,25 @@ func validateSSHHost(user, host string) error {
 	if strings.HasPrefix(host, "-") || strings.HasPrefix(user, "-") {
 		return fmt.Errorf("%w: ssh user or host looks like a command-line option", ErrInvalidURL)
 	}
+	if !isPlainSSHUser(user) {
+		return fmt.Errorf("%w: ssh user %q", ErrInvalidURL, user)
+	}
 	if !isDNSName(host) && !isIPLiteral(host) {
 		return fmt.Errorf("%w: %q", ErrAmbiguousHost, host)
 	}
 	return nil
+}
+
+// isPlainSSHUser reports whether an ssh user name is empty or made of
+// letters, digits and ".", "_", "~", "+" and "-" only.
+func isPlainSSHUser(user string) bool {
+	for i := range len(user) {
+		c := user[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '~' || c == '+' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

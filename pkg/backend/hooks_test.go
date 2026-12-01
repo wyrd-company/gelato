@@ -64,6 +64,7 @@ func TestPushUpdatedRefRefusesInternalRemote(t *testing.T) {
 	cases = append(cases,
 		pushCase{"database user over ssh", "ssh://git@" + addr + "/x.git", users["database user"]},
 		pushCase{"database user over scp-style ssh", "[git@" + addr + "]:x.git", users["database user"]},
+		pushCase{"database user, encoded slash", "git://" + addr + "%2F@1.1.1.1/x.git", users["database user"]},
 	)
 
 	for i, tc := range cases {

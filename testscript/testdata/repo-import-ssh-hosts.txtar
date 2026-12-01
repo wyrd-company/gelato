@@ -35,6 +35,15 @@ stderr 'remote host is not allowed'
 ! usoft repo import denied3 git@127.0.0.1:x.git
 stderr 'remote host is not allowed'
 
+# a remote that names the allowed host where git reads another host is
+# refused
+! usoft repo import denied4 'ssh://127.0.0.1:1?@127.0.0.2/x.git'
+stderr 'remote host is not a canonical IP or DNS name'
+! usoft repo import denied5 'ssh://127.0.0.2:22%2F@127.0.0.1:1/x.git'
+stderr 'remote host is not a canonical IP or DNS name'
+! usoft repo import denied6 '[git@127.0.0.1:1]:x@[127.0.0.2]:repo'
+stderr 'remote host is not a canonical IP or DNS name'
+
 soft repo list
 ! stdout 'allowed'
 ! stdout 'denied'

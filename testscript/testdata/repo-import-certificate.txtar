@@ -60,6 +60,8 @@ stderr 'remote must be a network URL'
 stderr 'remote must be a network URL'
 ! wsoft repo import writer-repo 'http://[::ffff:127.0.0.1]:'$HTTP_PORT'/repo1.git'
 stderr 'remote must be a network URL'
+! gwsoft repo import local-import 'git://127.0.0.1:'$HTTP_PORT'%2F@1.1.1.1/repo1.git'
+stderr 'remote must be a network URL'
 
 # with no allowed ssh hosts configured, only an admin certificate may name
 # an ssh host

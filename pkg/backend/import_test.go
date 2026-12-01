@@ -350,3 +350,83 @@ func TestImportRepositoryLFSDisabled(t *testing.T) {
 		})
 	}
 }
+
+// TestImportRepositoryRefusesAmbiguousRemotes checks that a remote whose host
+// git and Go could read differently is refused before anything connects, for
+// users who are not admins, with and without allowed ssh hosts.
+func TestImportRepositoryRefusesAmbiguousRemotes(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	host, port, _ := strings.Cut(addr, ":")
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", "allowed.invalid")
+	be, _ := newImportBackend(t)
+
+	remotes := []string{
+		"git://" + addr + "%2F@1.1.1.1/repo",
+		"git://" + host + "%2F@1.1.1.1:" + port + "/repo",
+		"git://1.1.1.1?@" + addr + "/repo",
+		"git://1.1.1.1/x@[" + host + "]:" + port + "/repo",
+		"ssh://allowed.invalid?@" + addr + "/repo",
+		"ssh://allowed.invalid#@" + addr + "/repo",
+		"ssh://" + addr + "%2F@allowed.invalid/repo",
+		"ssh://git@" + host + ":" + port + "%2F@allowed.invalid/repo",
+		"ssh://allowed.invalid/x@[" + host + "]:" + port + "/repo",
+		"[git@allowed.invalid:22]:x@[" + host + "]:repo",
+		"git@allowed.invalid:x@[" + host + "]:repo",
+	}
+	for kind, user := range importers(t, be, false) {
+		t.Run(kind, func(t *testing.T) {
+			for _, remote := range remotes {
+				_, err := importWithin(t, 30*time.Second, be, "ambiguous", user, remote, proto.RepositoryOptions{})
+				if !errors.Is(err, proto.ErrInvalidRemote) {
+					t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrInvalidRemote)
+				}
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("refused imports made %d connections, want 0", n)
+	}
+}
+
+// TestImportRepositoryAllowedHostIsTheHostReached checks that with allowed
+// ssh hosts configured, a user who is not an admin cannot import from
+// another host by naming an allowed host in a form git reads differently.
+func TestImportRepositoryAllowedHostIsTheHostReached(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", "allowed.invalid")
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	for kind, user := range importers(t, be, false) {
+		t.Run(kind, func(t *testing.T) {
+			for _, remote := range []string{
+				"ssh://git@" + srv.Addr + "/source.git",
+				"ssh://allowed.invalid?@" + srv.Addr + "/source.git",
+				"ssh://git@allowed.invalid#@" + srv.Addr + "/source.git",
+			} {
+				repo, err := importWithin(t, 30*time.Second, be, "elsewhere", user, remote, proto.RepositoryOptions{})
+				if err == nil {
+					t.Errorf("import from %q succeeded (%s), want it refused", remote, repo.Name())
+					_ = be.DeleteRepository(context.Background(), "elsewhere")
+					continue
+				}
+				if !errors.Is(err, proto.ErrInvalidRemote) {
+					t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrInvalidRemote)
+				}
+			}
+		})
+	}
+	if n := srv.Connections(); n != 0 {
+		t.Errorf("refused imports made %d ssh connections, want 0", n)
+	}
+}

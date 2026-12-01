@@ -50,6 +50,12 @@ stderr 'remote must be a network URL'
 ! usoft repo import bad11 git://127.0.0.1:$HTTP_PORT/local.git
 stderr 'remote must be a network URL'
 
+# a host part that git reads differently from its plain reading is refused
+! usoft repo import bad11a 'git://127.0.0.1:'$HTTP_PORT'%2F@1.1.1.1/local.git'
+stderr 'remote must be a network URL'
+! usoft repo import bad11b 'git://1.1.1.1/x@[127.0.0.1]:'$HTTP_PORT'/local.git'
+stderr 'remote must be a network URL'
+
 # IPv4 addresses written in forms that Go and git read differently
 ! usoft repo import bad12 http://0177.0.0.1:$HTTP_PORT/local.git
 stderr 'remote must be a network URL'
