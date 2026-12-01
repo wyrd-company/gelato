@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/certauth"
@@ -523,5 +524,79 @@ func TestLFSTransferServesOnlyRecordedObjects(t *testing.T) {
 	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != data {
 		t.Fatalf("stored file: %q, %v", b, err)
+	}
+}
+
+// TestLFSTransferUploadBatchNeedsWriteAccess checks that a batch in a
+// session opened for upload needs write access, for a user signed in with a
+// plain key, an anonymous caller and a certificate identity who may only
+// read: it is refused, whatever the object.
+func TestLFSTransferUploadBatchNeedsWriteAccess(t *testing.T) {
+	f := newTransferFixture(t)
+	data := "lfs object\n"
+	writer := f.session(t, f.owner, access.AdminAccess, lfs.OperationUpload, putData(data))
+	wantAnswer(t, "put-object", writer[0], 200, "")
+
+	callers := map[string]proto.User{
+		"user":        f.user(t, "reader"),
+		"anonymous":   nil,
+		"certificate": certificateIdentity("certreader", "repo:repo1:read"),
+	}
+	for name, user := range callers {
+		t.Run(name, func(t *testing.T) {
+			got := f.session(t, user, access.ReadOnlyAccess, lfs.OperationUpload,
+				batchCmd(oidOf(data), len(data)),
+				batchCmd(oidOf("new object\n"), len("new object\n")),
+			)
+			wantAnswer(t, "batch, stored object", got[0], 403, "error: forbidden: write access required")
+			wantAnswer(t, "batch, new object", got[1], 403, "error: forbidden: write access required")
+		})
+	}
+}
+
+// TestLFSTransferLockLookupsNeedReadAccess checks that looking a lock up by
+// ID or by path needs read access to the repository: a user who holds a
+// lock from when they had access, and a certificate identity, get no lock
+// from either lookup, and listing locks by path is refused in a session.
+func TestLFSTransferLockLookupsNeedReadAccess(t *testing.T) {
+	f := newTransferFixture(t)
+	former := f.user(t, "former")
+	formerLock := f.takeLock(t, former, "assets/former.bin")
+	f.takeLock(t, f.owner, "assets/owner.bin")
+
+	callers := map[string]proto.User{
+		"user":        former,
+		"certificate": certificateIdentity("certformer", "repo:other:read"),
+	}
+	for name, user := range callers {
+		t.Run(name, func(t *testing.T) {
+			ctx := proto.WithUserContext(f.ctx, user)
+			ctx = proto.WithRepositoryContext(ctx, f.repo)
+			transfer := &lfsTransfer{
+				ctx:    ctx,
+				cfg:    config.FromContext(ctx),
+				dbx:    f.dbx,
+				store:  f.store,
+				logger: log.New(io.Discard),
+				repo:   f.repo,
+				access: access.NoAccess,
+			}
+			locks := transfer.LockBackend(nil)
+			if lock, err := locks.FromID(strconv.FormatInt(formerLock, 10)); lock != nil || !errors.Is(err, errReadAccess) {
+				t.Errorf("FromID() = %v, %v; want no lock and %v", lock, err, errReadAccess)
+			}
+			for _, path := range []string{"assets/former.bin", "assets/owner.bin"} {
+				if lock, err := locks.FromPath(path); lock != nil || !errors.Is(err, errReadAccess) {
+					t.Errorf("FromPath(%q) = %v, %v; want no lock and %v", path, lock, err, errReadAccess)
+				}
+			}
+
+			got := f.session(t, user, access.NoAccess, lfs.OperationDownload,
+				listLocksForPath("assets/former.bin"),
+				listLocksForPath("assets/owner.bin"),
+			)
+			wantAnswer(t, "list-lock by path, own lock", got[0], 403, "error: forbidden: read access required")
+			wantAnswer(t, "list-lock by path, another's lock", got[1], 403, "error: forbidden: read access required")
+		})
 	}
 }
