@@ -170,28 +170,45 @@ soft repo branch list repo1
 # one server log entry names the hook's path and the error that stopped it
 grep 'failed to run custom hook .*path=\S*/hooks/update .*err=.*no such file or directory' $DATA_PATH/log/hooks.log
 
-# failing post-receive and post-update hooks run after the refs are updated:
-# the push stays accepted, and their output and failure reach the pusher
+# post-receive and post-update run after the refs are updated. A failing
+# custom post-receive hook leaves the push accepted, and its output and
+# failure reach the pusher.
 chmod 644 $DATA_PATH/hooks/pre-receive
 chmod 644 $DATA_PATH/hooks/update
 cp post-receive-fail $DATA_PATH/hooks/post-receive
 chmod 755 $DATA_PATH/hooks/post-receive
-cp post-update-fail $DATA_PATH/hooks/post-update
-chmod 755 $DATA_PATH/hooks/post-update
 
 git -C admin push origin HEAD:admin-6
 stderr 'policy: post-receive failed refs/heads/admin-6'
-stderr 'policy: post-update failed refs/heads/admin-6'
 stderr 'Error: custom hook failed'
 
 git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-6
 stderr 'policy: post-receive failed refs/heads/admin-http-6'
-stderr 'policy: post-update failed refs/heads/admin-http-6'
 stderr 'Error: custom hook failed'
 
 soft repo branch list repo1
 stdout 'admin-6'
 stdout 'admin-http-6'
+
+# a failing custom post-update hook, on its own, leaves the push accepted,
+# and its output and failure reach the pusher
+chmod 644 $DATA_PATH/hooks/post-receive
+cp post-update-fail $DATA_PATH/hooks/post-update
+chmod 755 $DATA_PATH/hooks/post-update
+
+git -C admin push origin HEAD:admin-7
+stderr 'policy: post-update failed refs/heads/admin-7'
+stderr 'Error: custom hook failed'
+! stderr 'post-receive failed'
+
+git -C admin push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:admin-http-7
+stderr 'policy: post-update failed refs/heads/admin-http-7'
+stderr 'Error: custom hook failed'
+! stderr 'post-receive failed'
+
+soft repo branch list repo1
+stdout 'admin-7'
+stdout 'admin-http-7'
 
 # a custom hook that is not executable is not run
 cp pre-receive-fail $DATA_PATH/hooks/pre-receive
@@ -203,6 +220,45 @@ git -C admin push origin HEAD:admin-4
 ! stderr 'custom hook failed'
 soft repo branch list repo1
 stdout 'admin-4'
+
+# each post hook command exits nonzero when its own custom hook fails, and
+# zero when it passes; the hook commands run as Git runs them on the server
+env SOFT_SERVE_REPO_NAME=repo1
+env SOFT_SERVE_LOG_PATH=$WORK/hook-commands.log
+cp post-receive-fail $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-receive
+
+stdin post-receive-input
+! exec soft hook post-receive
+stderr 'policy: post-receive failed refs/heads/main'
+stderr 'Error: custom hook failed'
+
+exec soft hook post-update refs/heads/main
+! stderr 'policy:|custom hook failed'
+
+chmod 644 $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-update
+
+! exec soft hook post-update refs/heads/main
+stderr 'policy: post-update failed refs/heads/main'
+stderr 'Error: custom hook failed'
+
+stdin post-receive-input
+exec soft hook post-receive
+! stderr 'policy:|custom hook failed'
+
+cp post-receive-pass $DATA_PATH/hooks/post-receive
+chmod 755 $DATA_PATH/hooks/post-receive
+cp post-update-pass $DATA_PATH/hooks/post-update
+
+stdin post-receive-input
+exec soft hook post-receive
+stderr 'policy: post-receive passed refs/heads/main'
+! stderr 'custom hook failed'
+
+exec soft hook post-update refs/heads/main
+stderr 'policy: post-update passed refs/heads/main'
+! stderr 'custom hook failed'
 
 # stop the server
 [windows] stopserver
@@ -239,3 +295,15 @@ exit 1
 #!/bin/sh
 echo "policy: post-update failed $1" >&2
 exit 1
+-- post-receive-pass --
+#!/bin/sh
+while read old new ref; do
+	echo "policy: post-receive passed $ref" >&2
+done
+exit 0
+-- post-update-pass --
+#!/bin/sh
+echo "policy: post-update passed $1" >&2
+exit 0
+-- post-receive-input --
+0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/main
