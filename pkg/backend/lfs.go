@@ -74,8 +74,10 @@ type missingLFSObject struct {
 
 // StoreRepoMissingLFSObjects fetches and stores the LFS objects a repository
 // points to that are not in its LFS storage yet. An object that is stored
-// and recorded is skipped; one that is stored but not recorded is recorded;
-// one that is recorded but not stored is fetched and stored.
+// and recorded is skipped. Any other is fetched, and stored and recorded only
+// once its content matches its pointer: a stored file with no record is
+// replaced, and an object recorded but not stored is stored without a second
+// record.
 func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx *db.DB, store store.Store, lfsClient lfs.Client) error {
 	cfg := config.FromContext(ctx)
 	repoID := strconv.FormatInt(repo.ID(), 10)
@@ -142,13 +144,10 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 			return err
 		}
 
-		switch {
-		case exist && recorded:
-			continue
-		case exist:
-			if err := store.CreateLFSObject(ctx, dbx, repo.ID(), pointer.Oid, pointer.Size); err != nil {
-				return db.WrapError(err)
-			}
+		// An object is present once it is stored and recorded. A stored
+		// file with no record is left from a write that did not finish, so
+		// it counts as missing and is replaced.
+		if exist && recorded {
 			continue
 		}
 
@@ -200,8 +199,9 @@ func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg sto
 			err = fmt.Errorf("%w: %s", errLFSObjectMismatch, p.Oid)
 		}
 		if err != nil {
-			// The object was missing before this download, so what is at
-			// its name now is this download's.
+			// The object was missing before this download (at most a file
+			// with no record was left at its name), so what is there now is
+			// this download's.
 			if derr := strg.Delete(name); derr != nil && !errors.Is(derr, fs.ErrNotExist) {
 				err = errors.Join(err, derr)
 			}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -305,5 +306,58 @@ func TestStoreRepoMissingLFSObjectsRefetchesMissingFile(t *testing.T) {
 	}
 	if len(recorded) != len(recordedBefore) {
 		t.Errorf("recorded %d objects, want %d", len(recorded), len(recordedBefore))
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsReplacesUnrecordedFile checks that a stored
+// file with no record, left by a write that did not finish, counts as
+// missing: the object is fetched again, and stored and recorded only once
+// its content matches the pointer.
+func TestStoreRepoMissingLFSObjectsReplacesUnrecordedFile(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		leftover func(o lfsObject) string
+	}{
+		{"partial content", func(o lfsObject) string { return o.content[:len(o.content)/2] }},
+		{"other content of the same size", func(o lfsObject) string { return strings.Repeat("x", len(o.content)) }},
+		{"matching content", func(o lfsObject) string { return o.content }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, cfg := newImportBackend(t)
+			objects := lfsObjects("leftover", 3)
+			repo := repositoryWithLFSPointers(t, be, "lfs-leftover", objects)
+
+			left := objects[1]
+			root := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+			leftPath := filepath.Join(root, "objects", filepath.FromSlash(left.pointer.RelativePath()))
+			if err := os.MkdirAll(filepath.Dir(leftPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(leftPath, []byte(tc.leftover(left)), 0o644); err != nil { //nolint:gosec
+				t.Fatal(err)
+			}
+
+			client := &fakeLFSClient{answer: answerWith(objects)}
+			if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+				t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+			}
+			if got := requestedOids(client); !slices.Contains(got, left.pointer.Oid) {
+				t.Errorf("requested %v, want it to include the unrecorded object %s", got, left.pointer.Oid)
+			}
+			got, err := os.ReadFile(leftPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != left.content {
+				t.Errorf("stored content = %q, want %q", got, left.content)
+			}
+			recorded, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recorded) != len(objects) {
+				t.Errorf("recorded %d objects, want %d", len(recorded), len(objects))
+			}
+		})
 	}
 }

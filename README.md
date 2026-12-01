@@ -75,7 +75,7 @@ Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror
 - `file://`, `ext::` and local paths are refused.
 - An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
 
-An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. It fetches every object the repository points to. With LFS off, the endpoint is recorded and a mirror sync fetches the objects once LFS is on. A mirror sync fetches only the objects that are not stored yet. An object is stored only if it is one that was asked for and its content matches its ID.
+An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. It fetches every object the repository points to. With LFS off, the endpoint is recorded and a mirror sync fetches the objects once LFS is on. A mirror sync fetches only the objects that are not stored yet. An object is stored and recorded only if it is one that was asked for and its content matches its ID; a stored file with no record counts as missing and is replaced.
 
 A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's. A refused sync or push is skipped and logged.
 
