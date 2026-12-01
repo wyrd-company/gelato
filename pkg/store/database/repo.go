@@ -135,11 +135,21 @@ func (*repoStore) SetRepoIsHiddenByName(ctx context.Context, tx db.Handler, name
 }
 
 // SetRepoIsPrivateByName implements store.RepositoryStore.
-func (*repoStore) SetRepoIsPrivateByName(ctx context.Context, tx db.Handler, name string, isPrivate bool) error {
+//
+// The update matches only a row whose flag differs, so of several concurrent
+// updates to the same value exactly one reports a change.
+func (*repoStore) SetRepoIsPrivateByName(ctx context.Context, tx db.Handler, name string, isPrivate bool) (bool, error) {
 	name = utils.SanitizeRepo(name)
-	query := tx.Rebind("UPDATE repos SET private = ? WHERE name = ?;")
-	_, err := tx.ExecContext(ctx, query, isPrivate, name)
-	return db.WrapError(err)
+	query := tx.Rebind("UPDATE repos SET private = ? WHERE name = ? AND private <> ?;")
+	res, err := tx.ExecContext(ctx, query, isPrivate, name, isPrivate)
+	if err != nil {
+		return false, db.WrapError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, db.WrapError(err)
+	}
+	return n > 0, nil
 }
 
 // SetRepoNameByName implements store.RepositoryStore.

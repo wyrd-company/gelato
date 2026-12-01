@@ -21,7 +21,10 @@ type RepositoryStore interface {
 	GetRepoDescriptionByName(ctx context.Context, h db.Handler, name string) (string, error)
 	SetRepoDescriptionByName(ctx context.Context, h db.Handler, name string, description string) error
 	GetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string) (bool, error)
-	SetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string, isPrivate bool) error
+	// SetRepoIsPrivateByName sets the private flag and reports whether it
+	// changed. It reports false when the flag already had the value or the
+	// repository does not exist.
+	SetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string, isPrivate bool) (bool, error)
 	GetRepoIsHiddenByName(ctx context.Context, h db.Handler, name string) (bool, error)
 	SetRepoIsHiddenByName(ctx context.Context, h db.Handler, name string, isHidden bool) error
 	GetRepoIsMirrorByName(ctx context.Context, h db.Handler, name string) (bool, error)

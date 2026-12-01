@@ -670,11 +670,19 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 	var changed bool
 	if err := db.WrapError(
 		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-			m, err := d.store.GetRepoByName(ctx, tx, name)
+			// Save first: the update reports whether this request changed
+			// the visibility, also when others set it at the same time.
+			var err error
+			changed, err = d.store.SetRepoIsPrivateByName(ctx, tx, name, private)
 			if err != nil {
 				return err
 			}
-			changed = m.Private != private
+			if !changed {
+				// Unchanged, or no such repository.
+				if _, err := d.store.GetRepoByName(ctx, tx, name); err != nil {
+					return err
+				}
+			}
 
 			fp := filepath.Join(rp, "git-daemon-export-ok")
 			if !private {
@@ -682,16 +690,12 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 					d.logger.Error("failed to write git-daemon-export-ok", "repo", name, "err", err)
 					return err
 				}
-			} else {
-				if _, err := os.Stat(fp); err == nil {
-					if err := os.Remove(fp); err != nil {
-						d.logger.Error("failed to remove git-daemon-export-ok", "repo", name, "err", err)
-						return err
-					}
-				}
+			} else if err := os.Remove(fp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				d.logger.Error("failed to remove git-daemon-export-ok", "repo", name, "err", err)
+				return err
 			}
 
-			return d.store.SetRepoIsPrivateByName(ctx, tx, name, private)
+			return nil
 		}),
 	); err != nil {
 		if errors.Is(err, db.ErrRecordNotFound) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/db"
@@ -88,6 +89,41 @@ func (s *testServer) watchVisibilityWebhook(t *testing.T, repo proto.Repository)
 			private = append(private, payload.Repository.Private)
 		}
 		return private
+	}
+}
+
+// Setting the same visibility at the same time from several requests, on
+// one server or on two that share the database, sends one webhook per change.
+func TestVisibilityWebhookOnceForConcurrentSets(t *testing.T) {
+	s := newTestServer(t)
+	repo := s.createTestRepo(t, "repo", proto.RepositoryOptions{})
+	newDeliveries := s.watchVisibilityWebhook(t, repo)
+	servers := []*testServer{s, s.another(t)}
+
+	const requestsPerServer = 4
+	for _, private := range []bool{true, false, true, false} {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errs := make(chan error, len(servers)*requestsPerServer)
+		for _, srv := range servers {
+			for range requestsPerServer {
+				wg.Go(func() {
+					<-start
+					errs <- srv.be.SetPrivate(srv.ctx, "repo", private)
+				})
+			}
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Errorf("setting private=%t: %v", private, err)
+			}
+		}
+		if got := newDeliveries(); !slices.Equal(got, []bool{private}) {
+			t.Errorf("setting private=%t from %d requests sent %v, want [%t]", private, len(servers)*requestsPerServer, got, private)
+		}
 	}
 }
 

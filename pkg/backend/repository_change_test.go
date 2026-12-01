@@ -179,7 +179,7 @@ type readWhileSaving struct {
 	read func(ctx context.Context, name string)
 }
 
-func (s readWhileSaving) SetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string, private bool) error {
+func (s readWhileSaving) SetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string, private bool) (bool, error) {
 	s.read(ctx, name)
 	return s.Store.SetRepoIsPrivateByName(ctx, h, name, private)
 }
