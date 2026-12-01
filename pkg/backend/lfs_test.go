@@ -649,3 +649,47 @@ func TestStoreRepoMissingLFSObjectsRequiresEveryObjectOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestDeleteRepositoryRemovesLFSStorage checks that deleting a repository
+// removes all of its LFS storage: stored and recorded objects, a stored file
+// with no record, a staging file, and the directories that held them.
+func TestDeleteRepositoryRemovesLFSStorage(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("delete", 2)
+	repo := repositoryWithLFSPointers(t, be, "lfs-delete", objects)
+	other := repositoryWithLFSPointers(t, be, "lfs-keep", objects)
+	for _, r := range []proto.Repository{repo, other} {
+		if err := StoreRepoMissingLFSObjects(be.ctx, r, be.db, be.store, &fakeLFSClient{answer: answerWith(objects)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+	unrecorded := newLFSObject("stored with no record\n")
+	for _, name := range []string{
+		filepath.Join("objects", filepath.FromSlash(unrecorded.pointer.RelativePath())),
+		filepath.Join("incomplete", unrecorded.pointer.Oid+"0011"),
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(unrecorded.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	admin, err := be.User(be.ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := be.DeleteRepository(proto.WithUserContext(be.ctx, admin), repo.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("LFS storage of the deleted repository: %v, want it gone; holds %q", err, storedLFSFiles(t, cfg, repo))
+	}
+	if got := len(storedLFSFiles(t, cfg, other)); got != len(objects) {
+		t.Errorf("the other repository holds %d LFS files, want %d", got, len(objects))
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,7 +24,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
-	"github.com/wyrd-company/gelato/pkg/storage"
 	"github.com/wyrd-company/gelato/pkg/utils"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
@@ -364,8 +362,7 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it
-			// goes, including staging files and empty directories that
-			// deleting the repository leaves.
+			// goes, even when deleting the repository failed.
 			lfsRoot := filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(r.ID(), 10))
 			if rerr := os.RemoveAll(lfsRoot); rerr != nil {
 				d.logger.Error("failed to remove lfs storage", "err", rerr, "name", imp.name)
@@ -439,6 +436,8 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 		}
 	}
 
+	// lfsRoot is the repository's LFS storage, once its row is found.
+	var lfsRoot string
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		repom, dberr := d.store.GetRepoByName(ctx, tx, name)
 		_, ferr := os.Stat(rp)
@@ -453,25 +452,7 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 			return db.WrapError(dberr)
 		}
 
-		repoID := strconv.FormatInt(repom.ID, 10)
-		strg := storage.NewLocalStorage(filepath.Join(d.cfg.DataPath, "lfs", repoID))
-		objs, err := d.store.GetLFSObjectsByName(ctx, tx, name)
-		if err != nil {
-			return db.WrapError(err)
-		}
-
-		for _, obj := range objs {
-			p := lfs.Pointer{
-				Oid:  obj.Oid,
-				Size: obj.Size,
-			}
-
-			d.logger.Debug("deleting lfs object", "repo", name, "oid", obj.Oid)
-			if err := strg.Delete(path.Join("objects", p.RelativePath())); err != nil {
-				d.logger.Error("failed to delete lfs object", "repo", name, "err", err, "oid", obj.Oid)
-			}
-		}
-
+		lfsRoot = filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(repom.ID, 10))
 		if err := d.store.DeleteRepoByName(ctx, tx, name); err != nil {
 			return db.WrapError(err)
 		}
@@ -483,6 +464,14 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 		}
 
 		return db.WrapError(err)
+	}
+
+	// The LFS storage goes whole once the records are gone: recorded
+	// objects, files with no record, staging files and their directories.
+	if lfsRoot != "" {
+		if err := os.RemoveAll(lfsRoot); err != nil {
+			d.logger.Error("failed to remove lfs storage", "repo", name, "err", err)
+		}
 	}
 
 	if r == nil {
