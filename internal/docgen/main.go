@@ -47,13 +47,13 @@ func main() {
 }
 
 func run(root string, check bool, out io.Writer) error {
-	files, err := generate(root)
+	generated, err := generate(root)
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(root, filepath.FromSlash(outDir))
 	if check {
-		problems, err := compare(dir, files)
+		problems, err := compare(dir, generated)
 		if err != nil {
 			return err
 		}
@@ -61,16 +61,23 @@ func run(root string, check bool, out io.Writer) error {
 			for _, p := range problems {
 				fmt.Fprintln(out, p)
 			}
-			return fmt.Errorf("%s is out of date with the source (%d files); run task docs:generate and commit the result", outDir, len(problems))
+			return fmt.Errorf("%s is out of date with the source (%s); run task docs:generate and commit the result", outDir, files(len(problems)))
 		}
-		fmt.Fprintf(out, "%s matches the source (%d files)\n", outDir, len(files))
+		fmt.Fprintf(out, "%s matches the source (%s)\n", outDir, files(len(generated)))
 		return nil
 	}
-	if err := write(dir, files); err != nil {
+	if err := write(dir, generated); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "wrote %d files to %s\n", len(files), outDir)
+	fmt.Fprintf(out, "wrote %s to %s\n", files(len(generated)), outDir)
 	return nil
+}
+
+func files(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
 }
 
 // generate returns every file docgen owns, keyed by its slash-separated path
