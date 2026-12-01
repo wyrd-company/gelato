@@ -75,12 +75,54 @@ func newAdminHarness(t *testing.T, private bool) *collabHarness {
 	return h
 }
 
-// adminResult is what a command did on an adminHarness: its error and output,
-// then the server's state (see serverState).
+// adminResult is what a command did on an adminHarness: its error and output
+// (see stableOutput), then the server's state (see serverState).
 func adminResult(t *testing.T, h *collabHarness, ctx context.Context, args []string) string {
 	t.Helper()
 	stdout, stderr, err := runRepoOutput(ctx, withRepoName(args, collabTestRepo)...)
-	return fmt.Sprintf("error: %v\nstdout: %q\nstderr: %q\n", err, stdout, stderr) + serverState(t, h, ctx)
+	return fmt.Sprintf("error: %v\nstdout: %q\nstderr: %q\n", err, stableOutput(stdout), stderr) + serverState(t, h, ctx)
+}
+
+// timeColumns are the table columns that say how long ago something
+// happened, such as "now" or "1 second ago", and so depend on when a command
+// runs.
+var timeColumns = map[string]bool{"Created At": true, "Updated At": true}
+
+// stableOutput returns command output without what depends on when the
+// command ran. A table is written one row per line with its cells trimmed and
+// without its time columns, whose width also sets the other cells' padding.
+// Other lines are kept as they are.
+func stableOutput(out string) string {
+	var b strings.Builder
+	var drop map[int]bool
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "┌"):
+			// A new table: its first row names the columns.
+			drop = nil
+			continue
+		case strings.HasPrefix(line, "├"), strings.HasPrefix(line, "└"):
+			continue
+		case !strings.HasPrefix(line, "│"):
+			b.WriteString(line + "\n")
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "│"), "│")
+		if drop == nil {
+			drop = map[int]bool{}
+			for i, c := range cells {
+				drop[i] = timeColumns[strings.TrimSpace(c)]
+			}
+		}
+		var kept []string
+		for i, c := range cells {
+			if !drop[i] {
+				kept = append(kept, strings.TrimSpace(c))
+			}
+		}
+		b.WriteString(strings.Join(kept, " | ") + "\n")
+	}
+	return b.String()
 }
 
 // serverState describes the repositories of an adminHarness, with their
@@ -157,14 +199,18 @@ func serverState(t *testing.T, h *collabHarness, ctx context.Context) string {
 			if err != nil {
 				t.Fatal(err)
 			}
-			slices.SortFunc(dels, func(a, b webhook.Delivery) int { return a.CreatedAt.Compare(b.CreatedAt) })
+			// Deliveries are listed in a fixed order, whatever times
+			// they were made at.
+			var lines []string
 			for _, d := range dels {
 				full, err := h.be.WebhookDelivery(h.ctx, r, hook.ID, d.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				fmt.Fprintf(&b, "    delivery %s: %s\n", d.Event, normalizePayload(t, full.RequestBody, who))
+				lines = append(lines, fmt.Sprintf("    delivery %s: %s\n", d.Event, normalizePayload(t, full.RequestBody, who)))
 			}
+			slices.Sort(lines)
+			b.WriteString(strings.Join(lines, ""))
 		}
 	}
 	return b.String()
