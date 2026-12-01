@@ -157,7 +157,8 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	}
 
 	// LFS objects are fetched only when the import asks for them (--lfs or
-	// --lfs-endpoint), and then a failure to fetch them fails the import.
+	// --lfs-endpoint) and LFS is on, and then a failure to fetch them fails
+	// the import.
 	// The endpoint is read before anything is created, so a remote with no
 	// usable LFS endpoint (scp syntax, IPv6 literals) imports without LFS
 	// objects instead of being cloned and then removed.
@@ -290,6 +291,13 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 	if err := rr.SetConfig(rcfg); err != nil {
 		d.logger.Error("failed to set repository config", "err", err, "path", imp.path)
 		return nil, err
+	}
+
+	// With LFS turned off on this server, the endpoint is recorded but no
+	// objects are fetched; a mirror sync fetches them once LFS is on.
+	if !d.cfg.LFS.Enabled {
+		d.logger.Info("lfs is disabled; not fetching lfs objects", "name", imp.name)
+		return r, nil
 	}
 
 	client := lfs.NewClient(imp.lfs)

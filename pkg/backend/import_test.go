@@ -309,3 +309,44 @@ func TestImportRepositoryFromSSHRemote(t *testing.T) {
 		t.Errorf("known_hosts after an ssh import: %v (%d bytes), want the host key recorded", err, len(knownHosts))
 	}
 }
+
+// TestImportRepositoryLFSDisabled checks that with LFS turned off an import
+// that asks for LFS objects records the endpoint but fetches nothing. The
+// endpoint is a public address that does not serve this repository, so a
+// fetch would fail the import.
+func TestImportRepositoryLFSDisabled(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_LFS_ENABLED", "false")
+	be, cfg := newImportBackend(t)
+	if cfg.LFS.Enabled {
+		t.Fatal("LFS is on, want it off")
+	}
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	files := make(map[string]string, lfsBatch)
+	for i, o := range lfsObjects("source", lfsBatch) {
+		files[fmt.Sprintf("object-%02d.bin", i)] = o.pointer.String()
+	}
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), files)
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	endpoint := "https://1.1.1.1/x.git/info/lfs"
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "lfs-off-" + strings.ReplaceAll(kind, " ", "-")
+			repo, err := importWithin(t, 30*time.Second, be, name, user, "ssh://git@"+srv.Addr+"/source.git", proto.RepositoryOptions{LFSEndpoint: endpoint})
+			if err != nil {
+				t.Fatalf("import with LFS off: %v", err)
+			}
+			if got := strings.TrimSpace(test.RunGit(t, be.repoPath(repo.Name()), "config", "lfs.url")); got != endpoint {
+				t.Errorf("lfs.url = %q, want %q", got, endpoint)
+			}
+			if files := storedLFSFiles(t, cfg, repo); len(files) != 0 {
+				t.Errorf("stored LFS objects %q, want none", files)
+			}
+		})
+	}
+}

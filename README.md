@@ -75,6 +75,8 @@ Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror
 - `file://`, `ext::` and local paths are refused.
 - An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
 
+An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. With LFS off, the endpoint is recorded and a mirror sync fetches the objects once LFS is on. An object is stored only if it is one that was asked for and its content matches its ID.
+
 A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's. A refused sync or push is skipped and logged.
 
 These checks need git 2.33 or newer on the server. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
@@ -172,7 +174,7 @@ Create repository:
 }
 ```
 
-When `remote` is present, create is functionally an import. `mirror` imports as a mirror. Git LFS objects are fetched only when the request sets `lfs` or `lfsEndpoint`. An import that fails responds with the error `import failed`; the cause is in the server log.
+When `remote` is present, create is functionally an import. `mirror` imports as a mirror. Git LFS objects are fetched only when the request sets `lfs` or `lfsEndpoint` and LFS is enabled. An import that fails responds with the error `import failed`; the cause is in the server log.
 
 Rename repository:
 
