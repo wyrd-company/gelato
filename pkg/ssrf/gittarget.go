@@ -226,6 +226,15 @@ func urlAuthority(remote string) string {
 	return authority
 }
 
+// withoutUserInfo replaces the user information of a URL authority, which
+// may hold a password, so the authority can appear in an error.
+func withoutUserInfo(authority string) string {
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		return "..." + authority[at:]
+	}
+	return authority
+}
+
 // authorityIsPlain reports whether a URL remote's authority (between "://"
 // and the next "/") is free of anything git and Go read differently: percent
 // signs, "?", "#", backslashes, brackets other than around an IPv6 host, and

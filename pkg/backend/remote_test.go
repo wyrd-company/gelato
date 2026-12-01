@@ -3,8 +3,10 @@ package backend
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/certauth"
@@ -231,5 +233,66 @@ func TestValidateRepositoryRemotes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestURLRewriteRulesEmptyAndMissingPrefix checks, from git configuration
+// alone, that an insteadOf or pushInsteadOf rule with an empty value counts
+// as a prefix of every URL, as git applies it, and that one written with no
+// value, which git refuses as bad configuration, is not a prefix.
+func TestURLRewriteRulesEmptyAndMissingPrefix(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, config string
+		refused      bool
+	}{
+		{"empty insteadOf", "[url \"ssh://git@10.0.0.1/\"]\n\tinsteadOf = \"\"\n", true},
+		{"empty pushInsteadOf", "[url \"ssh://git@10.0.0.1/\"]\n\tpushInsteadOf =\n", true},
+		{"insteadOf with no value", "[url \"ssh://git@10.0.0.1/\"]\n\tinsteadOf\n", false},
+		{"no rule", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo.git")
+			test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+			cfgFile := filepath.Join(repo, "config")
+			existing, err := os.ReadFile(cfgFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgFile, append(existing, tc.config...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			rules, err := urlRewriteRules(ctx, repo, true)
+			if err != nil {
+				t.Fatalf("urlRewriteRules() = %v", err)
+			}
+			err = refuseRewrittenURLs(rules, "https://1.1.1.1/x.git")
+			if tc.refused && !errors.Is(err, errRewrittenURL) {
+				t.Errorf("rules %q: error = %v, want %v", rules, err, errRewrittenURL)
+			}
+			if !tc.refused && err != nil {
+				t.Errorf("rules %q: error = %v, want nil", rules, err)
+			}
+		})
+	}
+}
+
+// TestRemoteErrorsOmitUserInformation checks that the errors for a
+// rewritten remote, and for a remote whose host part reads two ways, carry
+// no part of the URL's user information.
+func TestRemoteErrorsOmitUserInformation(t *testing.T) {
+	err := refuseRewrittenURLs([]string{"https://"}, "https://user:secret-word@1.1.1.1/x.git")
+	if err == nil || strings.Contains(err.Error(), "secret-word") || strings.Contains(err.Error(), "1.1.1.1") {
+		t.Errorf("rewrite refusal = %v, want a fixed message", err)
+	}
+	for _, remote := range []string{
+		"ssh://user:secret-word@allowed.example?@other.test/x.git",
+		"ssh://user:secret-word@allowed.example/x.git",
+	} {
+		_, err := validateImportRemote(remote, ssrf.GitRemotePolicy{AllowAnySSHHost: true})
+		if err == nil || strings.Contains(err.Error(), "secret-word") {
+			t.Errorf("validateImportRemote(%q) = %v, want an error without the password", remote, err)
+		}
 	}
 }

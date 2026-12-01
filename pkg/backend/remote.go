@@ -140,13 +140,16 @@ func urlRewriteRules(ctx context.Context, dir string, local bool) ([]string, err
 		return nil, fmt.Errorf("reading url rewrite rules: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	// Each entry is "<scope>\0<key>\n<value>\0".
+	// Each entry is "<scope>\0<key>\n<value>\0", or "<scope>\0<key>\0" for a
+	// key written with no value. git refuses a rule with no value as bad
+	// configuration, so it rewrites nothing; an empty value is a prefix
+	// every URL starts with.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	var prefixes []string
 	for i := 0; i+1 < len(fields); i += 2 {
 		scope := fields[i]
-		_, value, _ := strings.Cut(fields[i+1], "\n")
-		if !local && (scope == "local" || scope == "worktree") {
+		_, value, hasValue := strings.Cut(fields[i+1], "\n")
+		if !hasValue || (!local && (scope == "local" || scope == "worktree")) {
 			continue
 		}
 		prefixes = append(prefixes, value)
@@ -155,12 +158,14 @@ func urlRewriteRules(ctx context.Context, dir string, local bool) ([]string, err
 }
 
 // refuseRewrittenURLs returns errRewrittenURL if any rule prefix (see
-// urlRewriteRules) matches the start of any of urls, as git matches them.
+// urlRewriteRules) is a prefix of any of urls, as git's alias_url matches
+// them; an empty prefix matches every URL. The error names no URL, since a
+// URL can carry credentials and the error reaches logs and callers.
 func refuseRewrittenURLs(prefixes []string, urls ...string) error {
 	for _, u := range urls {
 		for _, p := range prefixes {
-			if p != "" && strings.HasPrefix(u, p) {
-				return fmt.Errorf("%w: %q", errRewrittenURL, u)
+			if strings.HasPrefix(u, p) {
+				return errRewrittenURL
 			}
 		}
 	}

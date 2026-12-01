@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
@@ -277,5 +278,32 @@ func mirrorSyncWithOldGit(t *testing.T) {
 	}
 	if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "refs/heads/main")); got != "" {
 		t.Errorf("mirror synced main (%s) with an old git", got)
+	}
+}
+
+// TestMirrorSyncRefusalLogOmitsCredentials checks that the warning logged
+// for a mirror whose remote git configuration would rewrite carries no part
+// of the remote URL, which can hold a password.
+func TestMirrorSyncRefusalLogOmitsCredentials(t *testing.T) {
+	h := newMirrorHarness(t)
+	var logs bytes.Buffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := h.mirror(t, "rewritten", admin, [2]string{"origin", "https://mirror-user:secret-word@1.1.1.1/x.git"})
+	test.RunGit(t, path, "config", "url.https://1.0.0.1/.insteadOf", "https://mirror-user:secret-word@1.1.1.1/")
+
+	h.sync()
+
+	if !strings.Contains(logs.String(), "skipping mirror sync") {
+		t.Fatalf("no refusal logged:\n%s", logs.String())
+	}
+	for _, part := range []string{"secret-word", "mirror-user", "1.1.1.1"} {
+		if strings.Contains(logs.String(), part) {
+			t.Errorf("log contains %q:\n%s", part, logs.String())
+		}
 	}
 }

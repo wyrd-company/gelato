@@ -124,7 +124,7 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 			if !authorityIsPlain(remote, u) || u.Hostname() != target.host ||
 				normalizePort(u.Port(), "") != normalizePort(target.port, "") ||
 				(target.transport == GitTransportSSH && u.User.Username() != target.user) {
-				return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, urlAuthority(remote))
+				return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, withoutUserInfo(urlAuthority(remote)))
 			}
 		} else if !scpIsPlain(remote) {
 			return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrAmbiguousHost, target.hostAndPort)
@@ -398,7 +398,8 @@ func validateSSHHost(user, host string) error {
 		return fmt.Errorf("%w: ssh user or host looks like a command-line option", ErrInvalidURL)
 	}
 	if !isPlainSSHUser(user) {
-		return fmt.Errorf("%w: ssh user %q", ErrInvalidURL, user)
+		// The user part is not repeated: it may hold a password.
+		return fmt.Errorf("%w: ssh user name is not plain", ErrInvalidURL)
 	}
 	if !isDNSName(host) && !isIPLiteral(host) {
 		return fmt.Errorf("%w: %q", ErrAmbiguousHost, host)
