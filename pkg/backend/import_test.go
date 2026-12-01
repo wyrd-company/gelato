@@ -206,12 +206,13 @@ func TestImportRepositorySSHRemotesNeedAdmin(t *testing.T) {
 					t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrUnauthorized)
 				}
 			}
-			// An ssh LFS endpoint is held to the same rule.
+			// An ssh LFS endpoint is refused too: LFS objects are fetched
+			// only from http and https endpoints.
 			_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, "https://1.1.1.1/x.git", proto.RepositoryOptions{
 				LFSEndpoint: remotes[0],
 			})
-			if !errors.Is(err, proto.ErrUnauthorized) {
-				t.Errorf("import with an ssh LFS endpoint: error = %v, want %v", err, proto.ErrUnauthorized)
+			if !errors.Is(err, proto.ErrUnsupportedLFSEndpoint) {
+				t.Errorf("import with an ssh LFS endpoint: error = %v, want %v", err, proto.ErrUnsupportedLFSEndpoint)
 			}
 		})
 	}
