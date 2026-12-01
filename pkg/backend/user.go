@@ -28,10 +28,8 @@ func (d *Backend) AccessLevel(ctx context.Context, repo string, username string)
 //
 // It implements backend.Backend.
 func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ssh.PublicKey) access.AccessLevel {
-	if user := proto.UserFromContext(ctx); user != nil {
-		if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-			return level
-		}
+	if identity, ok := proto.UserFromContext(ctx).(*certauth.Identity); ok && identity != nil {
+		return d.AccessLevelForUser(ctx, repo, identity)
 	}
 
 	for _, k := range d.cfg.AdminKeys() {
@@ -51,16 +49,6 @@ func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ss
 // AccessLevelForUser returns the access level of a user for a repository.
 // TODO: user repository ownership
 func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user proto.User) access.AccessLevel {
-	var username string
-	anon := d.AnonAccess(ctx)
-	if user != nil {
-		username = user.Username()
-	}
-
-	if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-		return level
-	}
-
 	// If the user is an admin, they have admin access.
 	if user != nil && user.IsAdmin() {
 		return access.AdminAccess
@@ -79,15 +67,30 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 		}
 	}
 
+	// Evaluate grants against the name of the repository that was looked up.
+	// A missing repository uses the same name a creation request would use.
+	var name string
 	if r != nil {
+		name = r.Name()
+	} else {
+		name = utils.SanitizeRepo(repo)
+	}
+	if level, ok := certauth.AccessLevelForUser(user, name); ok {
+		return level
+	}
+
+	anon := d.AnonAccess(ctx)
+	if r != nil {
+		var username string
 		if user != nil {
 			// If the user is the owner, they have admin access.
 			if r.UserID() == user.ID() {
 				return access.AdminAccess
 			}
+			username = user.Username()
 		}
 
-		collabAccess, isCollab, err := d.IsCollaborator(ctx, repo, username)
+		collabAccess, isCollab, err := d.isCollaborator(ctx, name, username)
 		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 			d.logger.Error("cannot read collaborator to decide access", "repo", repo, "username", username, "err", err)
 			return access.NoAccess

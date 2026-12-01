@@ -74,11 +74,14 @@ func (d *Backend) Collaborators(ctx context.Context, repo string) ([]string, err
 //
 // It implements backend.Backend.
 func (d *Backend) IsCollaborator(ctx context.Context, repo string, username string) (access.AccessLevel, bool, error) {
+	return d.isCollaborator(ctx, utils.SanitizeRepo(repo), username)
+}
+
+func (d *Backend) isCollaborator(ctx context.Context, repo string, username string) (access.AccessLevel, bool, error) {
 	if username == "" {
 		return -1, false, nil
 	}
 
-	repo = utils.SanitizeRepo(repo)
 	var m models.Collab
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error

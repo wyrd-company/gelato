@@ -3,9 +3,11 @@ package certauth
 import (
 	"fmt"
 	"hash/fnv"
+	"path"
 	"strings"
 
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/utils"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -78,6 +80,7 @@ func AccessLevelForUser(user interface{}, repo string) (access.AccessLevel, bool
 	return identity.AccessLevel(repo), true
 }
 
+// AccessLevel returns the certificate's access for the resolved repository name.
 func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 	if i == nil {
 		return access.NoAccess
@@ -85,6 +88,7 @@ func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 	if i.admin {
 		return access.AdminAccess
 	}
+	repo = strings.ToLower(repo)
 
 	globalLevel := access.NoAccess
 	repoLevel := access.NoAccess
@@ -164,7 +168,6 @@ func globalAccessPrincipal(principal string) (access.AccessLevel, bool) {
 
 func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(principal))
-	repo = strings.ToLower(strings.TrimSuffix(repo, ".git"))
 	value, ok := strings.CutPrefix(normalized, principalRepoPrefix)
 	if !ok {
 		return access.NoAccess, false
@@ -174,10 +177,17 @@ func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
 	if !ok {
 		return access.NoAccess, false
 	}
-	if repoName != repo {
-		return access.NoAccess, false
+	parsed, ok := parsePrincipalAccess(level)
+	if !ok || repoName == repo {
+		return parsed, ok
 	}
-	return parsePrincipalAccess(level)
+	// Accept alternate spellings for no-access principals. Positive grants
+	// still require the repository's name.
+	if parsed == access.NoAccess {
+		cleaned := path.Clean("/" + utils.SanitizeRepo(repoName))
+		return parsed, cleaned[1:] == repo
+	}
+	return access.NoAccess, false
 }
 
 func parsePrincipalAccess(value string) (access.AccessLevel, bool) {

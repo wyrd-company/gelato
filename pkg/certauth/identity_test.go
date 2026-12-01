@@ -8,19 +8,23 @@ import (
 )
 
 func TestIdentityMapsAdminPrincipal(t *testing.T) {
-	identity := NewIdentity(&ssh.Certificate{
-		KeyId:           "key-id",
-		ValidPrincipals: []string{"user:alice", "role:admin"},
-	})
+	for _, principal := range []string{"admin", "role:admin", "TEAM:ADMIN", "access-level:admin", "ACCESS-LEVEL:ADMIN-ACCESS"} {
+		t.Run(principal, func(t *testing.T) {
+			identity := NewIdentity(&ssh.Certificate{
+				KeyId:           "key-id",
+				ValidPrincipals: []string{"user:alice", "repo:private/repo:none", principal},
+			})
 
-	if got := identity.Username(); got != "alice" {
-		t.Fatalf("Username() = %q, want alice", got)
-	}
-	if !identity.IsAdmin() {
-		t.Fatal("IsAdmin() = false, want true")
-	}
-	if got := identity.AccessLevel("private/repo"); got != access.AdminAccess {
-		t.Fatalf("AccessLevel() = %s, want %s", got, access.AdminAccess)
+			if got := identity.Username(); got != "alice" {
+				t.Fatalf("Username() = %q, want alice", got)
+			}
+			if !identity.IsAdmin() {
+				t.Fatal("IsAdmin() = false, want true")
+			}
+			if got := identity.AccessLevel("private/repo"); got != access.AdminAccess {
+				t.Fatalf("AccessLevel() = %s, want %s", got, access.AdminAccess)
+			}
+		})
 	}
 }
 
