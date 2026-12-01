@@ -94,3 +94,33 @@ func TestRemoveStagingTakesThePathLiterally(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveStagingKeepsALinkedLFSRoot checks that RemoveStaging stays
+// inside the data path when its LFS directory is a symbolic link to
+// somewhere else: what the link points to, staging files included, is left
+// alone.
+func TestRemoveStagingKeepsALinkedLFSRoot(t *testing.T) {
+	dataPath := t.TempDir()
+	outside := t.TempDir()
+	staged := filepath.Join(outside, "1", "incomplete", "a")
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dataPath, "lfs")); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := RemoveStaging(dataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Errorf("removed %d files, want 0", removed)
+	}
+	if _, err := os.Stat(staged); err != nil {
+		t.Errorf("staging file outside the data path: %v, want it kept", err)
+	}
+}

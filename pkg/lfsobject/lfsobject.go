@@ -176,14 +176,22 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 // under dataPath, with their directories, and returns how many files it
 // removed. A server calls it at startup, before it serves any upload, so
 // the files it removes are left by a process that stopped mid-upload. It
-// reads dataPath as a name, not a pattern, and does not follow a
-// repository directory or staging directory that is a symbolic link.
+// reads dataPath as a name, not a pattern, and stays inside it: it does not
+// follow an LFS directory, repository directory or staging directory that
+// is a symbolic link.
 func RemoveStaging(dataPath string) (int, error) {
 	root := filepath.Join(dataPath, "lfs")
-	repos, err := os.ReadDir(root)
+	info, err := os.Lstat(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() {
+		return 0, nil
+	}
+	repos, err := os.ReadDir(root)
 	if err != nil {
 		return 0, err
 	}
