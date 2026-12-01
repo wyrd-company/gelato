@@ -102,6 +102,14 @@ func TestIdleTimeout(t *testing.T) {
 // line of its answer, or the error it sent.
 func requestUploadPack(t *testing.T, repo string) string {
 	t.Helper()
+	// The test daemon takes few connections at once; wait until those of
+	// earlier requests are closed.
+	for deadline := time.Now().Add(5 * time.Second); testDaemon.conns.Size() > 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon still has %d connections", testDaemon.conns.Size())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	var dialer net.Dialer
 	c, err := dialer.DialContext(t.Context(), "tcp", testDaemon.addr)
 	if err != nil {
