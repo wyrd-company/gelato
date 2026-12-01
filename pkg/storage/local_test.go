@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,5 +109,38 @@ func TestLocalStorageRoundTrip(t *testing.T) {
 
 	if got := f.Name(); !strings.HasPrefix(got, root) {
 		t.Errorf("Name %q is not under root %q", got, root)
+	}
+}
+
+// closeFailure is a file whose writes succeed and whose close fails, as a
+// write the filesystem reports only at close does.
+type closeFailure struct{ f *os.File }
+
+func (c closeFailure) Write(p []byte) (int, error) { return c.f.Write(p) }
+
+func (c closeFailure) Close() error {
+	_ = c.f.Close()
+	return errClose
+}
+
+var errClose = errors.New("close failed")
+
+// TestLocalStoragePutReportsCloseError checks that Put returns the error of
+// closing the file it wrote, so a short write reported at close is not
+// taken for a stored object.
+func TestLocalStoragePutReportsCloseError(t *testing.T) {
+	create := createFile
+	t.Cleanup(func() { createFile = create })
+	createFile = func(name string) (io.WriteCloser, error) {
+		f, err := os.Create(name)
+		if err != nil {
+			return nil, err
+		}
+		return closeFailure{f}, nil
+	}
+
+	s := NewLocalStorage(t.TempDir())
+	if _, err := s.Put("objects/a", strings.NewReader("content")); !errors.Is(err, errClose) {
+		t.Errorf("Put() error = %v, want %v", err, errClose)
 	}
 }

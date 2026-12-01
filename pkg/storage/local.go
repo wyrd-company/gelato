@@ -54,8 +54,8 @@ func (l *LocalStorage) Stat(name string) (fs.FileInfo, error) {
 }
 
 // Put implements Storage.
-func (l *LocalStorage) Put(name string, r io.Reader) (int64, error) {
-	name, err := l.fixPath(name)
+func (l *LocalStorage) Put(name string, r io.Reader) (n int64, err error) {
+	name, err = l.fixPath(name)
 	if err != nil {
 		return 0, err
 	}
@@ -63,12 +63,23 @@ func (l *LocalStorage) Put(name string, r io.Reader) (int64, error) {
 		return 0, err
 	}
 
-	f, err := os.Create(name)
+	f, err := createFile(name)
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close() //nolint: errcheck
+	// A write the filesystem reports only when the file is closed fails
+	// the Put too.
+	defer func() {
+		if cerr := f.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
 	return io.Copy(f, r)
+}
+
+// createFile creates the file Put writes to. Tests replace it.
+var createFile = func(name string) (io.WriteCloser, error) {
+	return os.Create(name)
 }
 
 // Exists implements Storage.
