@@ -10,6 +10,7 @@ import (
 	"charm.land/wish/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -143,6 +144,10 @@ var cliCommandCounter = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Total times each command was called",
 }, []string{"command"})
 
+// testCommands are added to the commands of every SSH session. Only test
+// builds add any (see testscript.go).
+var testCommands []func() *cobra.Command
+
 // CommandMiddleware handles git commands and CLI commands.
 // This middleware must be run after the ContextMiddleware.
 func CommandMiddleware(sh ssh.Handler) ssh.Handler {
@@ -159,6 +164,9 @@ func CommandMiddleware(sh ssh.Handler) ssh.Handler {
 		args := s.Command()
 		cliCommandCounter.WithLabelValues(cmd.CommandName(args)).Inc()
 		rootCmd := cmd.RootCommand(cfg)
+		for _, c := range testCommands {
+			rootCmd.AddCommand(c())
+		}
 		rootCmd.SetArgs(args)
 		if len(args) == 0 {
 			// otherwise it'll default to os.Args, which is not what we want.

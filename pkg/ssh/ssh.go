@@ -12,7 +12,6 @@ import (
 	"charm.land/ssh"
 	"charm.land/wish/v2"
 	bm "charm.land/wish/v2/bubbletea"
-	rm "charm.land/wish/v2/recover"
 	"github.com/charmbracelet/keygen"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -69,7 +68,7 @@ func NewSSHServer(ctx context.Context) (*SSHServer, error) {
 	}
 
 	mw := []wish.Middleware{
-		rm.MiddlewareWithLogger(
+		RecoverMiddleware(
 			logger,
 			// BubbleTea middleware.
 			bm.MiddlewareWithProgramHandler(SessionHandler),
