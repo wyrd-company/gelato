@@ -505,3 +505,49 @@ func TestGoGetBearerTokenReachesOnlyItsRepositories(t *testing.T) {
 	is.Equal(private.code, http.StatusNotFound)
 	is.Equal(missing, private)
 }
+
+// A bearer token that names no account, such as one issued to a certificate
+// identity, leaves its caller anonymous on go-get and still reaches only the
+// repositories its audience names.
+func TestGoGetCertificateTokenReachesOnlyItsRepositories(t *testing.T) {
+	is := is.New(t)
+	f := newOracleFixture(t)
+	_, err := f.be.CreateRepository(proto.WithUserContext(f.ctx, f.owner), "open/inner", f.owner, proto.RepositoryOptions{Private: true})
+	is.NoErr(err)
+	cert := certauth.NewIdentity(&ssh.Certificate{
+		CertType:        ssh.UserCert,
+		KeyId:           "certwriter",
+		ValidPrincipals: []string{"user:certwriter", "repo:open:write", "repo:open/inner:write"},
+	})
+	get := func(path, authorization string) answer {
+		return f.do(t, oracleRequest{http.MethodGet, "%s", "", ""}, path, authorization)
+	}
+	goImport := `content="localhost:23232/open git http://localhost:23232/open.git"`
+
+	for _, tt := range []struct {
+		name     string
+		audience []string
+		path     string
+		found    bool
+	}{
+		{"token for the repository selected", []string{"open"}, "/open/pkg", true},
+		{"token for the parent of a private repository", []string{"open"}, "/open/inner/pkg", true},
+		{"token for another repository", []string{"elsewhere"}, "/open/pkg", false},
+		{"token for the path only", []string{"open/inner/pkg"}, "/open/inner/pkg", false},
+		{"token for the private repository", []string{"open/inner"}, "/open/inner/pkg", false},
+		{"token for no repository", nil, "/open/pkg", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := get(tt.path+"?go-get=1", mintJWT(f.ctx, t, cert, tt.audience...))
+			if tt.found {
+				if a.code != http.StatusOK || !strings.Contains(a.body, goImport) {
+					t.Errorf("status %d, body %q; want the go-import of open", a.code, a.body)
+				}
+				return
+			}
+			if a.code != http.StatusNotFound || strings.Contains(a.body, "go-import") {
+				t.Errorf("status %d, body %q; want not found", a.code, a.body)
+			}
+		})
+	}
+}

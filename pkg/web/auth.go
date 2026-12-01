@@ -32,7 +32,9 @@ func authenticateCaller(r *http.Request) (user proto.User, audience []string, sc
 }
 
 // authenticateFor authenticates the user from the request. When repo is not
-// nil, a bearer token's audience must name it.
+// nil, a bearer token's audience must name it. A bearer token that is valid
+// but names no account leaves the caller anonymous, and still limits them to
+// the repositories its audience names, which are returned with it.
 func authenticateFor(r *http.Request, repo *string) (proto.User, []string, error) {
 	// Prefer the Authorization header
 	user, audience, err := parseAuthHdr(r, repo)
@@ -40,7 +42,7 @@ func authenticateFor(r *http.Request, repo *string) (proto.User, []string, error
 		if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword) {
 			return nil, nil, err
 		}
-		return nil, nil, proto.ErrUserNotFound
+		return nil, audience, proto.ErrUserNotFound
 	}
 
 	return user, audience, nil
@@ -86,8 +88,9 @@ func parseUsernamePassword(ctx context.Context, username, password string) (prot
 var ErrInvalidHeader = errors.New("invalid authorization header")
 
 // parseAuthHdr authenticates the user from the Authorization header. For a
-// bearer token it also returns the token's audience, never nil, and when
-// repo is not nil it refuses a token whose audience does not name it.
+// bearer token it also returns the token's audience, never nil, also when
+// the token names no account, and when repo is not nil it refuses a token
+// whose audience does not name it.
 func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 	// Check for auth header
 	header := r.Header.Get("Authorization")
@@ -133,23 +136,24 @@ func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 			return nil, nil, ErrInvalidToken
 		}
 
-		// Find the user
+		// Find the user. A token whose subject is not an account, such
+		// as one issued to a certificate identity, keeps its audience.
 		parts := strings.SplitN(claims.Subject, "#", 2)
 		if len(parts) != 2 {
 			logger.Error("invalid jwt subject", "subject", claims.Subject)
-			return nil, nil, errors.New("invalid jwt subject")
+			return nil, audience, errors.New("invalid jwt subject")
 		}
 
 		user, err := be.User(ctx, parts[0])
 		if err != nil {
 			logger.Error("failed to get user", "err", err)
-			return nil, nil, err
+			return nil, audience, err
 		}
 
 		expectedSubject := fmt.Sprintf("%s#%d", user.Username(), user.ID())
 		if expectedSubject != claims.Subject {
 			logger.Error("invalid jwt subject", "subject", claims.Subject, "expected", expectedSubject)
-			return nil, nil, errors.New("invalid jwt subject")
+			return nil, audience, errors.New("invalid jwt subject")
 		}
 
 		return user, audience, nil
