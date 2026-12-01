@@ -526,9 +526,11 @@ func TestStoreRepoMissingLFSObjectsPublishesOnlyVerifiedObjects(t *testing.T) {
 // TestStoreRepoMissingLFSObjectsDownloadsOutsideTransaction checks that an
 // object is downloaded and verified with no database transaction open, and
 // that it is recorded and moved to its name together afterwards. While the
-// download is paused midway, another write to the database completes, no
-// connection to the test's PostgreSQL database is in a transaction, and the
-// object is neither recorded nor at its name.
+// download is paused midway, the fetch holds no database connection (a
+// transaction holds one from its start, before it writes anything), another
+// write to the database completes, no connection to the test's PostgreSQL
+// database is in a transaction, and the object is neither recorded nor at
+// its name.
 func TestStoreRepoMissingLFSObjectsDownloadsOutsideTransaction(t *testing.T) {
 	be, cfg := newImportBackend(t)
 	objects := lfsObjects("boundary", 1)
@@ -548,6 +550,9 @@ func TestStoreRepoMissingLFSObjectsDownloadsOutsideTransaction(t *testing.T) {
 	half := len(o.content) / 2
 	send(o.content[:half])
 
+	if n := be.db.Stats().InUse; n != 0 {
+		t.Errorf("%d database connections in use during the download, want 0", n)
+	}
 	wrote := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(be.ctx, 10*time.Second)
