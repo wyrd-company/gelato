@@ -21,11 +21,12 @@ The data path holds the repositories, the database and the default configuration
 
 ## Errors
 
-Every `gelato` command loads the configuration before it runs, even with `--help`, and stops with an error at the first problem. Gelato loads the sources in the order above, so a later source cannot repair an error that stops an earlier one:
+Every `gelato` command loads the configuration before it runs, even with `--help`, and stops with an error at the first problem. Gelato loads it in these steps, so a later step cannot repair an error that stops an earlier one:
 
-- Gelato checks the defaults and the file together before it reads any environment variable. A file that sets an invalid combination, such as `openbao.enabled: true` with an `http` `openbao.public_key_url`, stops Gelato even when `GELATO_OPENBAO_PUBLIC_KEY_URL` holds an `https` URL.
-- Gelato reads every `SOFT_SERVE_` variable before any `GELATO_` variable. A `SOFT_SERVE_` value that is not of its setting's type, such as `SOFT_SERVE_NATS_ENABLED=yes-please`, stops Gelato even when the `GELATO_` variable for the same setting is valid.
-- Gelato checks the combined settings again after it reads both kinds of variable. A `GELATO_` variable can therefore correct a combination that `SOFT_SERVE_` variables made invalid.
+1. Gelato finds the configuration file. It reads `GELATO_DATA_PATH` and `GELATO_CONFIG_LOCATION`, or their `SOFT_SERVE_` names, before it reads the file or the variables for the settings. Neither value is validated: a location that names no file falls back to `config.yaml` in the data path.
+2. Gelato checks the defaults and the file together. A file that sets an invalid combination, such as `openbao.enabled: true` with an `http` `openbao.public_key_url`, stops Gelato even when `GELATO_OPENBAO_PUBLIC_KEY_URL` holds an `https` URL.
+3. Gelato reads the `SOFT_SERVE_` variables for the settings, then the `GELATO_` variables. A `SOFT_SERVE_` value that is not of its setting's type, such as `SOFT_SERVE_NATS_ENABLED=yes-please`, stops Gelato even when the `GELATO_` variable for the same setting is valid.
+4. Gelato checks the combined settings again. A `GELATO_` variable can therefore correct a combination that `SOFT_SERVE_` variables made invalid.
 
 ## Environment variables outside the configuration file
 
