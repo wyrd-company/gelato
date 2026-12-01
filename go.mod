@@ -1,6 +1,6 @@
 module github.com/wyrd-company/gelato
 
-go 1.25.9
+go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.1.0
