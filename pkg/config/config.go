@@ -239,10 +239,11 @@ type LFSConfig struct {
 	// applies only while `lfs.enabled` is true.
 	SSHEnabled bool `env:"SSH_ENABLED" yaml:"ssh_enabled"`
 
-	// MaxObjectBytes is the largest LFS object, in bytes, the server
-	// accepts in an upload over HTTP or SSH. Zero means
-	// DefaultLFSMaxObjectBytes. It must be at most MaxPostgresLFSObjectBytes
-	// with the postgres driver.
+	// MaxObjectBytes is the largest Git LFS object, in bytes, an upload over
+	// HTTP or SSH may store. A larger upload is refused, but an object already
+	// stored is still acknowledged. Imports and mirror syncs are not limited
+	// by it. `0` means the default, 1073741824 (1 GiB). With the `postgres`
+	// driver it can be at most 2147483647.
 	MaxObjectBytes int64 `env:"MAX_OBJECT_BYTES" yaml:"max_object_bytes"`
 }
 

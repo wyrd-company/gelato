@@ -340,6 +340,14 @@ Turns the Git LFS SSH transfer protocol on or off. It applies only while `lfs.en
 - Default: `false`
 - Environment variable: `GELATO_LFS_SSH_ENABLED`, or `SOFT_SERVE_LFS_SSH_ENABLED` for compatibility
 
+### `lfs.max_object_bytes`
+
+The largest Git LFS object, in bytes, an upload over HTTP or SSH may store. A larger upload is refused, but an object already stored is still acknowledged. Imports and mirror syncs are not limited by it. `0` means the default, 1073741824 (1 GiB). With the `postgres` driver it can be at most 2147483647.
+
+- Type: integer
+- Default: `1073741824`
+- Environment variable: `GELATO_LFS_MAX_OBJECT_BYTES`, or `SOFT_SERVE_LFS_MAX_OBJECT_BYTES` for compatibility
+
 ## `jobs`
 
 The configuration for scheduled jobs.
