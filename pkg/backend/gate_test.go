@@ -24,8 +24,8 @@ func TestImportsDisabledWithOldGit(t *testing.T) {
 		disabled bool
 	}{
 		{"too old", git.Version{Major: 2, Minor: 30, Patch: 2}, nil, true},
-		{"just below", git.Version{Major: 2, Minor: 32, Patch: 9}, nil, true},
-		{"minimum", git.Version{Major: 2, Minor: 33}, nil, false},
+		{"2.36, without address pinning", git.Version{Major: 2, Minor: 36, Patch: 6}, nil, true},
+		{"2.37, the minimum", git.Version{Major: 2, Minor: 37}, nil, false},
 		{"current", git.Version{Major: 2, Minor: 47}, nil, false},
 		{"unreadable", git.Version{}, errors.New("exec: git: not found"), true},
 	}

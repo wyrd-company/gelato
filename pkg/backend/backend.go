@@ -51,11 +51,11 @@ func (d *Backend) ImportsDisabledReason() string {
 }
 
 // minRemoteGitVersion is the oldest git that honours the settings the remote
-// checks depend on: http.curloptResolve (git 2.33), which pins a checked
+// checks depend on: http.curloptResolve (git 2.37), which pins a checked
 // address, and http.followRedirects through GIT_CONFIG_* (git 2.31). Older
-// git ignores both without an error, which would leave the checks without
+// git ignores them without an error, which would leave the checks without
 // effect.
-var minRemoteGitVersion = git.Version{Major: 2, Minor: 33}
+var minRemoteGitVersion = git.Version{Major: 2, Minor: 37}
 
 // binVersion reads the installed git version. Tests replace it.
 var binVersion = git.BinVersion

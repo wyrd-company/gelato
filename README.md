@@ -86,7 +86,7 @@ An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-
 
 A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's: with no `ssh.client_allowed_hosts`, it may sync from and push to any ssh host, as a server admin's repository may. Its remote was checked with the importer's access when it was imported. A refused sync or push is skipped and logged.
 
-These checks need git 2.33 or newer on the server. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
+These checks need git 2.37 or newer on the server, the first release that can pin a checked address for HTTP. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
 
 ## Certificate Principals
 
