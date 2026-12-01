@@ -124,6 +124,10 @@ Certificate identities have no access when no principal grants it. On public rep
 
 On a public repository, an explicit collaborator level or certificate restriction below `anon-access` limits the account or certificate. The same person can still use any anonymous Git access the server allows. Anonymous Git over HTTP and the Git daemon requires `allow-keyless`. When `openbao.enabled` is false (the default), SSH gives `anon-access` to a key that belongs to no account. SSH also gives that level to a connection without a key when `allow-keyless` is on. By default, `allow-keyless` is on and `anon-access` is read-only. Make the repository private to restrict anonymous access to that repository, or lower `anon-access` to change anonymous access across the server.
 
+`anon-access` grants anonymous callers Git access and read-only repository commands, never changes: clone and fetch over SSH, HTTP and the Git daemon, push over SSH and HTTP from `read-write` up, and the SSH repository commands that only read, such as `repo info` or `repo branch list`. Whatever its value, an anonymous caller cannot create a repository, change one or its settings by command, or manage its webhooks. Commands such as `repo create`, `repo delete`, `repo rename`, `repo private REPOSITORY true` and `repo collab add` need an account, a certificate identity or a configured admin key.
+
+A key listed in `initial_admin_keys` makes its holder a server administrator, with admin access for every repository command. This holds whatever account the key belongs to, and also when it belongs to none, such as a key added to the configuration after the first start. A repository created or imported with a key that belongs to no account has no owner.
+
 Traditional user, public key, JWT, and token SSH management commands are hidden when OpenBao auth is enabled.
 
 ## NATS Admin
@@ -275,6 +279,16 @@ Published event types:
 - `repository.tagged`
 - `repository.remote.pushed`
 - `repository.remote.pulled`
+
+## Webhooks
+
+A repository's admins manage its webhooks with `repo webhook`. Each delivery carries the event, the repository and a `sender`: the user whose action caused the event.
+
+- For a database account, `sender.id` and `sender.username` are the account's ID and username.
+- For an OpenBao certificate identity, `sender.id` is negative and `sender.username` is the identity's username, taken from its `user:`, `username:` or `email:` principal or its key ID.
+- For a caller with no stored user, the holder of a configured admin key that belongs to no account, the sender is empty: `sender.id` is 0 and `sender.username` is empty.
+
+`repository.owner` is empty in the same way for a repository with no owner, such as one a certificate identity created.
 
 ## Remote Push On Update
 
