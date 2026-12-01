@@ -1,8 +1,8 @@
 # Demo recording
 
 `task demo` records [`docs/user/assets/demo.gif`](../user/assets/demo.gif),
-the animated recording at the top of the README. Commit the new GIF with the
-change that made it stale.
+the recording for the README. Commit the new GIF with the change that made it
+stale.
 
 The recording shows Gelato refusing a plain SSH key, OpenBao signing the key
 with read access, and the certificate opening Gelato's terminal UI. The user
