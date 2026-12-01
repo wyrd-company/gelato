@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"github.com/spf13/cobra"
-	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/utils"
 )
@@ -13,7 +12,7 @@ func renameCommand() *cobra.Command {
 		Aliases:           []string{"mv", "move"},
 		Short:             "Rename an existing repository",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
+		PersistentPreRunE: requireRepoChange,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)

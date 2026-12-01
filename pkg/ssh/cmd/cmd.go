@@ -161,10 +161,27 @@ func CommandName(args []string) string {
 // signed-in one. Nothing is hidden from server admins, who are told the
 // repository is not found.
 func denyRead(ctx context.Context) error {
-	if proto.UserFromContext(ctx) == nil && !isServerAdmin(ctx) {
+	if isAnonymous(ctx) {
 		return proto.ErrUnauthorized
 	}
 	return proto.ErrRepoNotFound
+}
+
+// isAnonymous reports whether the caller is anonymous: they have no account
+// and no certificate identity, and their key, if they have one, is not a
+// configured admin key.
+func isAnonymous(ctx context.Context) bool {
+	return commandUser(ctx) == nil
+}
+
+// requireIdentified refuses an anonymous caller. Anonymous callers have Git
+// access up to the anonymous access level, but whatever that level is, they
+// never change a repository or its settings by command, nor administer one.
+func requireIdentified(ctx context.Context) error {
+	if isAnonymous(ctx) {
+		return proto.ErrUnauthorized
+	}
+	return nil
 }
 
 // repoContextKey is the context key for the repoGate a command's gate stored.
@@ -207,16 +224,30 @@ func requireRepoAdmin(cmd *cobra.Command, args []string) error {
 	if err := requireRepo(access.AdminAccess)(cmd, args); err != nil {
 		return err
 	}
-
-	ctx := cmd.Context()
-	if proto.UserFromContext(ctx) == nil && !isServerAdmin(ctx) {
-		return proto.ErrUnauthorized
-	}
-	return nil
+	return requireIdentified(cmd.Context())
 }
 
-// requireLevel checks the level requireRepo stored against need. Commands
-// that both read and change a setting check the change with it.
+// requireRepoChange is requireRepo for commands that change the repository or
+// its settings: the caller needs read-write access and must not be
+// anonymous, whatever anonymous access allows.
+func requireRepoChange(cmd *cobra.Command, args []string) error {
+	if err := requireRepo(access.ReadWriteAccess)(cmd, args); err != nil {
+		return err
+	}
+	return requireIdentified(cmd.Context())
+}
+
+// requireChange is the check for a change made by a command whose gate let
+// it read the setting it changes: as requireRepoChange, the caller needs
+// read-write access and must not be anonymous.
+func requireChange(ctx context.Context) error {
+	if err := requireLevel(ctx, access.ReadWriteAccess); err != nil {
+		return err
+	}
+	return requireIdentified(ctx)
+}
+
+// requireLevel checks the level requireRepo stored against need.
 func requireLevel(ctx context.Context, need access.AccessLevel) error {
 	if _, level, _ := repoFromContext(ctx); level < need {
 		return proto.ErrUnauthorized
@@ -276,10 +307,13 @@ func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
 
 // requireCreate is the check for a command that gives a repository the name
 // name, which should not exist yet: create, import, and rename for its new
-// name. The user the command acts as (see commandUser) needs write access to
-// that name. It cannot hide whether the name is taken, because a name that
-// is taken cannot be created.
+// name. The caller must not be anonymous, and the user the command acts as
+// (see commandUser) needs write access to that name. It cannot hide whether
+// the name is taken, because a name that is taken cannot be created.
 func requireCreate(ctx context.Context, name string) error {
+	if err := requireIdentified(ctx); err != nil {
+		return err
+	}
 	if backend.FromContext(ctx).AccessLevelForUser(ctx, name, commandUser(ctx)) < access.ReadWriteAccess {
 		return proto.ErrUnauthorized
 	}

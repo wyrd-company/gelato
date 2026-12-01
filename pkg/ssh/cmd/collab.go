@@ -87,7 +87,7 @@ func collabAddCommand() *cobra.Command {
 		Short:             "Add a collaborator to a repo",
 		Long:              "Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write. You can give up to your own access level on the repository; server admins can give any level.",
 		Args:              cobra.RangeArgs(2, 3),
-		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
+		PersistentPreRunE: requireRepoChange,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -128,7 +128,7 @@ func collabRemoveCommand() *cobra.Command {
 		Args:              cobra.ExactArgs(2),
 		Short:             "Remove a collaborator from a repo",
 		Long:              "Remove a collaborator from a repo. You can remove collaborators up to your own access level on the repository; server admins can remove any collaborator.",
-		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
+		PersistentPreRunE: requireRepoChange,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)

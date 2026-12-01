@@ -30,7 +30,7 @@ func privateCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := requireLevel(ctx, access.ReadWriteAccess); err != nil {
+				if err := requireChange(ctx); err != nil {
 					return err
 				}
 				if err := be.SetPrivate(ctx, rr.Name(), isPrivate); err != nil {

@@ -83,7 +83,7 @@ func branchDefaultCommand() *cobra.Command {
 
 				cmd.Println(head.Name().Short())
 			case 2:
-				if err := requireLevel(ctx, access.ReadWriteAccess); err != nil {
+				if err := requireChange(ctx); err != nil {
 					return err
 				}
 
@@ -137,7 +137,7 @@ func branchDeleteCommand() *cobra.Command {
 		Aliases:           []string{"remove", "rm", "del"},
 		Short:             "Delete a branch",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: requireRepo(access.ReadWriteAccess),
+		PersistentPreRunE: requireRepoChange,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			rr, _, err := repoFromContext(ctx)

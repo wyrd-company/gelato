@@ -25,7 +25,7 @@ func hiddenCommand() *cobra.Command {
 			case 1:
 				cmd.Println(rr.IsHidden())
 			case 2:
-				if err := requireLevel(ctx, access.ReadWriteAccess); err != nil {
+				if err := requireChange(ctx); err != nil {
 					return err
 				}
 

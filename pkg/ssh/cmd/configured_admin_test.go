@@ -76,15 +76,22 @@ func newAdminHarness(t *testing.T, private bool) *collabHarness {
 }
 
 // adminResult is what a command did on an adminHarness: its error and output,
-// then the server's state and the webhook deliveries made. In the state and
-// deliveries, the caller's own account (or, for a caller with no account, no
-// owner and an empty sender) reads as CALLER, so that results for different
-// callers compare equal when they did the same.
+// then the server's state (see serverState).
 func adminResult(t *testing.T, h *collabHarness, ctx context.Context, args []string) string {
 	t.Helper()
 	stdout, stderr, err := runRepoOutput(ctx, withRepoName(args, collabTestRepo)...)
+	return fmt.Sprintf("error: %v\nstdout: %q\nstderr: %q\n", err, stdout, stderr) + serverState(t, h, ctx)
+}
+
+// serverState describes the repositories of an adminHarness, with their
+// settings, collaborators, refs, webhooks and the webhook deliveries made. The
+// account of the caller signed in to ctx (or, for a caller with no account,
+// no owner and an empty sender) reads as CALLER, so that the states of
+// harnesses used by different callers compare equal when the callers did the
+// same.
+func serverState(t *testing.T, h *collabHarness, ctx context.Context) string {
+	t.Helper()
 	var b strings.Builder
-	fmt.Fprintf(&b, "error: %v\nstdout: %q\nstderr: %q\n", err, stdout, stderr)
 
 	// who names the user with ID id, and gives the username a payload
 	// should carry for them.

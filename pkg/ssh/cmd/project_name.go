@@ -27,7 +27,7 @@ func projectName() *cobra.Command {
 			case 1:
 				cmd.Println(rr.ProjectName())
 			default:
-				if err := requireLevel(ctx, access.ReadWriteAccess); err != nil {
+				if err := requireChange(ctx); err != nil {
 					return err
 				}
 				if err := be.SetProjectName(ctx, rr.Name(), strings.Join(args[1:], " ")); err != nil {
