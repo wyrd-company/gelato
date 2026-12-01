@@ -32,13 +32,15 @@ import (
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	"golang.org/x/crypto/ssh"
 	_ "modernc.org/sqlite"
 )
 
 // newLFSTestContext returns a context wired with a config and a migrated
-// SQLite-backed backend, plus the backend and datastore so tests can create
-// users, repositories and locks.
+// backend, plus the backend and datastore so tests can create users,
+// repositories and locks. The database is SQLite unless the environment
+// selects PostgreSQL; see testdb.Open.
 func newLFSTestContext(t *testing.T) (context.Context, *backend.Backend, store.Store) {
 	t.Helper()
 	is := is.New(t)
@@ -47,14 +49,11 @@ func newLFSTestContext(t *testing.T) (context.Context, *backend.Backend, store.S
 	dp := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.DataPath = dp
-	cfg.DB.Driver = "sqlite"
-	cfg.DB.DataSource = dp + "/test.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	is.NoErr(cfg.ParseEnv())
 	cfg.LFS.Enabled = true
 
 	ctx = config.WithContext(ctx, cfg)
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	is.NoErr(err)
-	t.Cleanup(func() { _ = dbx.Close() })
+	dbx := testdb.Open(ctx, t, cfg)
 
 	is.NoErr(migrate.Migrate(ctx, dbx))
 	ctx = db.WithContext(ctx, dbx)
