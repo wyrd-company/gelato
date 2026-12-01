@@ -341,12 +341,15 @@ func lfsRequest(ctx context.Context, router http.Handler, method, target, author
 }
 
 // TestLFSDisabledAnswersNotFoundOnEveryRoute checks that with LFS turned off
-// every LFS route answers not found, whatever service query parameter the
-// request carries.
+// every LFS route answers not found and changes nothing, whatever service
+// query parameter the request carries: batch (download and upload), basic
+// download, upload and verify, and the lock list, create, verify and unlock
+// routes. With LFS on, the same requests succeed.
 func TestLFSDisabledAnswersNotFoundOnEveryRoute(t *testing.T) {
 	is := is.New(t)
-	ctx, be, _ := newLFSTestContext(t)
-	config.FromContext(ctx).LFS.Enabled = false
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+	cfg := config.FromContext(ctx)
 
 	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
 	is.NoErr(err)
@@ -355,15 +358,67 @@ func TestLFSDisabledAnswersNotFoundOnEveryRoute(t *testing.T) {
 	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
 	is.NoErr(err)
 
+	// A stored object and a held lock for the routes that read or remove one.
+	stored := strings.Repeat("e", 64)
+	putAtObjectPath(ctx, t, repo, stored)
+	is.NoErr(datastore.CreateLFSObject(ctx, dbx, repo.ID(), stored, int64(len("payload"))))
+	is.NoErr(datastore.CreateLFSLockForUser(ctx, dbx, repo.ID(), owner.ID(), "assets/held.bin", "refs/heads/main"))
+	held, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/held.bin")
+	is.NoErr(err)
+	uploaded := strings.Repeat("a", 64)
+
+	batch := func(op string) string {
+		body, err := json.Marshal(lfs.BatchRequest{
+			Operation: op,
+			Objects:   []lfs.Pointer{{Oid: stored, Size: int64(len("payload"))}},
+		})
+		is.NoErr(err)
+		return string(body)
+	}
+	base := "/shared-name.git/info/lfs/"
+	routes := []struct {
+		name, method, path, contentType, body string
+		// status is the answer with LFS on.
+		status int
+	}{
+		{"batch download", http.MethodPost, base + "objects/batch", lfs.MediaType, batch(lfs.OperationDownload), http.StatusOK},
+		{"batch upload", http.MethodPost, base + "objects/batch", lfs.MediaType, batch(lfs.OperationUpload), http.StatusOK},
+		{"basic download", http.MethodGet, base + "objects/basic/" + stored, "", "", http.StatusOK},
+		{"basic upload", http.MethodPut, base + "objects/basic/" + uploaded, "application/octet-stream", "payload", http.StatusOK},
+		{"basic verify", http.MethodPost, base + "objects/basic/verify", lfs.MediaType, `{"oid":"` + stored + `","size":7}`, http.StatusOK},
+		{"lock list", http.MethodGet, base + "locks", "", "", http.StatusOK},
+		{"lock create", http.MethodPost, base + "locks", lfs.MediaType, `{"path":"assets/new.bin","ref":{"name":"refs/heads/main"}}`, http.StatusCreated},
+		{"lock verify", http.MethodPost, base + "locks/verify", lfs.MediaType, `{"ref":{"name":"refs/heads/main"}}`, http.StatusOK},
+		{"unlock", http.MethodPost, base + "locks/" + strconv.FormatInt(held.ID, 10) + "/unlock", lfs.MediaType, `{}`, http.StatusOK},
+	}
+
 	router := lfsTestRouter(ctx)
-	oid := strings.Repeat("a", 64)
-	for _, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/" + oid) {
-		w := basicUpload(ctx, router, target, "token "+token, "payload")
-		if w.Code != http.StatusNotFound {
-			t.Errorf("%s: got status %d, want 404 with LFS disabled: %s", target, w.Code, w.Body.String())
+	cfg.LFS.Enabled = false
+	for _, route := range routes {
+		for _, target := range withServiceNames(route.path) {
+			w := lfsRequest(ctx, router, route.method, target, "token "+token, route.contentType, route.body)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s: got status %d, want 404 with LFS disabled: %s", route.name, target, w.Code, w.Body.String())
+			}
 		}
 	}
-	assertNoObject(ctx, t, repo, oid)
+	assertNoObject(ctx, t, repo, uploaded)
+	if _, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/new.bin"); err == nil {
+		t.Error("lock created with LFS disabled")
+	}
+	if _, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/held.bin"); err != nil {
+		t.Errorf("lock removed with LFS disabled: %v", err)
+	}
+
+	// The not found answers come from LFS being off: with it on, each
+	// request succeeds.
+	cfg.LFS.Enabled = true
+	for _, route := range routes {
+		w := lfsRequest(ctx, router, route.method, route.path, "token "+token, route.contentType, route.body)
+		if w.Code != route.status {
+			t.Errorf("%s with LFS enabled: got status %d, want %d: %s", route.name, w.Code, route.status, w.Body.String())
+		}
+	}
 }
 
 // TestLFSCertificateTokenIsAuthorizedByRoute checks the LFS token that SSH
