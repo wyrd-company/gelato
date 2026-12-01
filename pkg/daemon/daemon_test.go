@@ -151,3 +151,38 @@ func readPktline(c net.Conn) (string, error) {
 	}
 	return strings.TrimSpace(string(pktout.Bytes())), nil
 }
+
+// The daemon serves the repository access was decided for. Beside a public
+// repository "dshared" there is a private repository stored as
+// "dshared.git", whose Git directory is "dshared.git.git". A request for
+// that directory's name is refused, as for a repository that does not exist,
+// while "dshared" is served under its names.
+func TestDaemonServesTheRepositoryDecidedFor(t *testing.T) {
+	ctx := t.Context()
+	owner, err := testBackend.CreateUser(ctx, "downer", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testBackend.CreateRepository(ctx, "dshared", owner, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testBackend.CreateRepository(ctx, "dshared.git.git.git", owner, proto.RepositoryOptions{Private: true}); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := testBackend.Repository(ctx, "dshared.git.git.git"); err != nil || second.Name() != "dshared.git" {
+		t.Fatalf("second repository = %v, %v; want it stored as dshared.git", second, err)
+	}
+
+	// requestUploadPack asks for "/NAME.git".
+	want := git.ErrNotAuthed.Error()
+	for _, repo := range []string{"dshared", "/dshared"} {
+		if got := requestUploadPack(t, repo); got == want || got == git.ErrInvalidRepo.Error() {
+			t.Errorf("%s.git: refused with %q, want it served", repo, got)
+		}
+	}
+	for _, repo := range []string{"dshared.git", "/dshared.git", "dshared.git.git"} {
+		if got := requestUploadPack(t, repo); got != want {
+			t.Errorf("%s.git: got %q, want %q", repo, got, want)
+		}
+	}
+}

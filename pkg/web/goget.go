@@ -73,8 +73,10 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 				renderNotFound(w, r)
 				return
 			}
+			// The answer names the cleaned-up name, so access is decided
+			// for that name.
 			if _, err := be.Repository(ctx, repo); err == nil {
-				if readable, _ := be.Readable(ctx, repo, user); readable != nil {
+				if readable, _ := be.Readable(ctx, utils.SanitizeRepo(repo), user); readable != nil {
 					break
 				}
 			}

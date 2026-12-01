@@ -175,11 +175,15 @@ func requireLevel(ctx context.Context, need access.AccessLevel) error {
 }
 
 // readableRepo looks a repository up for the caller (see backend.Readable).
-// Server admins have admin access to every repository that can be read.
+// Server admins have admin access to every repository that can be read,
+// under the name it is stored under.
 func readableRepo(ctx context.Context, name string) (proto.Repository, access.AccessLevel) {
 	be := backend.FromContext(ctx)
 	if isServerAdmin(ctx) {
 		repo, _ := be.Repository(ctx, name)
+		if repo == nil || repo.Name() != name {
+			return nil, access.AdminAccess
+		}
 		return repo, access.AdminAccess
 	}
 	return be.Readable(ctx, name, proto.UserFromContext(ctx))

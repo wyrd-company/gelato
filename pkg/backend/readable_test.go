@@ -129,3 +129,38 @@ func TestReadableByPublicKey(t *testing.T) {
 		})
 	}
 }
+
+// Readable decides for exactly the name it is given, which is the name the
+// caller acts on: a repository is returned only under the name it is stored
+// under, so a name the lookup cleans up into another stored name is refused,
+// as is a missing name that would be stored under another name.
+func TestReadableDecidesForTheNameGiven(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "shared", proto.RepositoryOptions{Private: true})
+	s.createTestRepo(t, "shared.git.git.git", proto.RepositoryOptions{Private: true})
+	if second, err := s.be.Repository(s.ctx, "shared.git.git.git"); err != nil || second.Name() != "shared.git" {
+		t.Fatalf("second repository = %v, %v; want it stored as shared.git", second, err)
+	}
+	owner := proto.UserFromContext(s.ctx)
+	cert := certificateIdentity("cert", "repo:shared:admin", "repo:new:write")
+
+	for _, user := range []proto.User{owner, cert} {
+		if r, level := s.be.Readable(s.ctx, "shared", user); r == nil || r.Name() != "shared" || level != access.AdminAccess {
+			t.Errorf("%s: Readable(shared) = %v, %s; want shared, admin", user.Username(), r, level)
+		}
+		for _, name := range []string{"shared.git", "/shared", "shared.git.git", "shared.git.git.git"} {
+			if r, level := s.be.Readable(s.ctx, name, user); r != nil || level != access.NoAccess {
+				t.Errorf("%s: Readable(%s) = %v, %s; want none, no-access", user.Username(), name, r, level)
+			}
+		}
+	}
+
+	// A missing name keeps the level for a missing repository only when a
+	// repository created from it is stored under it.
+	if _, level := s.be.Readable(s.ctx, "new", cert); level != access.ReadWriteAccess {
+		t.Errorf("Readable(new) level = %s, want read-write", level)
+	}
+	if _, level := s.be.Readable(s.ctx, "new.git", cert); level != access.NoAccess {
+		t.Errorf("Readable(new.git) level = %s, want no-access", level)
+	}
+}

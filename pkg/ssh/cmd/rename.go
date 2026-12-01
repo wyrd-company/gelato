@@ -19,15 +19,16 @@ func renameCommand() *cobra.Command {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
 			oldName := repoArg(args)
-			newName := utils.SanitizeRepo(args[1])
 
 			// The new name is checked as for creating a repository: the
-			// caller needs write access to it.
-			if be.AccessLevelForUser(ctx, newName, proto.UserFromContext(ctx)) < access.ReadWriteAccess && !isServerAdmin(ctx) {
+			// caller needs write access to it. The repository is then
+			// renamed to that name as given, which the rename cleans up
+			// once, as the check did.
+			if be.AccessLevelForUser(ctx, utils.SanitizeRepo(args[1]), proto.UserFromContext(ctx)) < access.ReadWriteAccess && !isServerAdmin(ctx) {
 				return proto.ErrUnauthorized
 			}
 
-			return be.RenameRepository(ctx, oldName, newName)
+			return be.RenameRepository(ctx, oldName, args[1])
 		},
 	}
 

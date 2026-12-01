@@ -140,6 +140,8 @@ func TestScript(t *testing.T) {
 	// Repository admin principals, without the server-admin role.
 	_, certRepoAdmin := mkcert("certrepoadmin", "user:certrepoadmin", "repo:false:admin", "repo:read-write:admin")
 	_, certOwnAdmin := mkcert("certownadmin", "user:certownadmin", "repo:own-repo:admin")
+	// An admin principal for the repository named shared only.
+	certSharedAdminKey, certSharedAdmin := mkcert("certsharedadmin", "user:certsharedadmin", "repo:shared:admin")
 
 	// keyless logs in with keyboard-interactive and no key, which the server
 	// accepts as anonymous when allow-keyless is on.
@@ -188,6 +190,8 @@ func TestScript(t *testing.T) {
 			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
 			"rasoft":                 cmdSoft("certrepoadmin", certRepoAdmin),
 			"oasoft":                 cmdSoft("certownadmin", certOwnAdmin),
+			"sasoft":                 cmdSoft("certsharedadmin", certSharedAdmin),
+			"sagit":                  cmdGit(certSharedAdminKey),
 			"ksoft":                  cmdSSH("keyless", keyless),
 			"login-refused-soft":     cmdLoginRefused("admin", admin1.Signer()),
 		},

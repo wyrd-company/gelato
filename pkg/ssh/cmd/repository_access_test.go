@@ -95,8 +95,10 @@ func TestRepositoryCommandsKeepCertificateAccessWithinRepository(t *testing.T) {
 	if err := runUploadPack("shared.git"); err != nil || advertised.Len() == 0 {
 		t.Fatalf("upload-pack for permitted repository: got %d bytes, %v", advertised.Len(), err)
 	}
-	if err := runUploadPack("shared.git.git"); !errors.Is(err, git.ErrNotAuthed) || advertised.Len() != 0 {
-		t.Errorf("upload-pack: got %d bytes, %v, want authorization refusal", advertised.Len(), err)
+	// A signed-in caller who may not read a repository is told it is not
+	// a valid repository, as for one that does not exist.
+	if err := runUploadPack("shared.git.git"); !errors.Is(err, git.ErrInvalidRepo) || advertised.Len() != 0 {
+		t.Errorf("upload-pack: got %d bytes, %v, want refusal", advertised.Len(), err)
 	}
 }
 
