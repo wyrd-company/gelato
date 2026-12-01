@@ -202,21 +202,21 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 		// A tab chosen with the keyboard or the mouse is shown once its
 		// read check passes; until then the tabs show the tab shown
 		// before. Keyboard navigation starts from the tab waiting for
-		// its check, if there is one.
+		// its check, if there is one. The tab chosen is taken here: the
+		// tabs component's own command would report the tab it shows
+		// when the command runs, which is put back below.
 		from := r.activeTab
 		if r.pendingTab >= 0 {
 			from = r.pendingTab
 		}
 		t, _ := r.tabs.Update(tabs.SelectTabMsg(from))
-		t, cmd := t.(*tabs.Tabs).Update(msg)
+		t, _ = t.(*tabs.Tabs).Update(msg)
 		r.tabs = t.(*tabs.Tabs)
-		after := r.tabs.Active()
+		chosen := r.tabs.Active()
 		t, _ = r.tabs.Update(tabs.SelectTabMsg(r.activeTab))
 		r.tabs = t.(*tabs.Tabs)
-		if after != from {
-			cmds = append(cmds, r.requestTab(after))
-		} else if cmd != nil {
-			cmds = append(cmds, cmd)
+		if chosen != from {
+			cmds = append(cmds, r.requestTab(chosen))
 		}
 		if r.selectedRepo != nil {
 			urlID := fmt.Sprintf("%s-url", r.selectedRepo.Name())

@@ -326,3 +326,30 @@ func TestUITabCheckForAnEarlierRepositoryIsIgnored(t *testing.T) {
 		})
 	}
 }
+
+// Choosing again the tab that waits for its check keeps it chosen: two clicks
+// on a tab before its check finishes show that tab once the check passes,
+// whichever check result arrives first.
+func TestUITabChosenAgainStaysChosen(t *testing.T) {
+	for _, order := range []string{"second result first", "first result first"} {
+		t.Run(order, func(t *testing.T) {
+			_, ui := openForReader(t)
+			click := clickTab(t, ui, "Files")
+			_, first := ui.Update(click)
+			_, second := ui.Update(click)
+			if view := render(ui); !strings.Contains(view, "loading") || strings.Contains(view, filesMarker) {
+				t.Errorf("while the check runs, the UI shows:\n%s\nwant it loading", view)
+			}
+			if order == "second result first" {
+				pump(ui, second)
+				pump(ui, first)
+			} else {
+				pump(ui, first)
+				pump(ui, second)
+			}
+			if view := render(ui); !strings.Contains(view, filesMarker) || strings.Contains(view, "loading") {
+				t.Errorf("after the checks, the UI shows:\n%s\nwant the Files tab", view)
+			}
+		})
+	}
+}
