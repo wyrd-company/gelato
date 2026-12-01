@@ -430,3 +430,51 @@ func TestImportRepositoryAllowedHostIsTheHostReached(t *testing.T) {
 		t.Errorf("refused imports made %d ssh connections, want 0", n)
 	}
 }
+
+// TestImportRepositoryKeepsExistingRepository checks that an import that
+// names an existing repository, or a name another import has claimed, is
+// refused with "repository already exists" before anything is cloned, and
+// leaves what is there untouched.
+func TestImportRepositoryKeepsExistingRepository(t *testing.T) {
+	be, _ := newImportBackend(t)
+	ctx := context.Background()
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "taken-" + strings.ReplaceAll(kind, " ", "-")
+			if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			head := test.CommitToBareRepository(t, be.repoPath(name), "README.md", "# taken\n")
+
+			// Nothing listens on port 1, so a clone would fail and clean up.
+			_, err := importWithin(t, 30*time.Second, be, name, user, "ssh://127.0.0.1:1/x.git", proto.RepositoryOptions{})
+			if !errors.Is(err, proto.ErrRepoExist) {
+				t.Errorf("import onto an existing repository: error = %v, want %v", err, proto.ErrRepoExist)
+			}
+			if got := strings.TrimSpace(test.RunGit(t, be.repoPath(name), "rev-parse", "refs/heads/main")); got != head {
+				t.Errorf("existing repository's main = %q, want %s", got, head)
+			}
+			if _, err := be.Repository(ctx, name); err != nil {
+				t.Errorf("existing repository after the import: %v", err)
+			}
+
+			// A name another import has claimed but not recorded yet.
+			claimed := "claimed-" + strings.ReplaceAll(kind, " ", "-")
+			if err := claimRepoPath(be.repoPath(claimed)); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(be.repoPath(claimed), "being-cloned")
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = importWithin(t, 30*time.Second, be, claimed, user, "ssh://127.0.0.1:1/x.git", proto.RepositoryOptions{})
+			if !errors.Is(err, proto.ErrRepoExist) {
+				t.Errorf("import of a claimed name: error = %v, want %v", err, proto.ErrRepoExist)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Errorf("claimed directory after the import: %v", err)
+			}
+		})
+	}
+}
