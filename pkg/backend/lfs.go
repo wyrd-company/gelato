@@ -116,8 +116,9 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 			pointers[i] = o.pointer
 			requested[o.pointer.Oid] = o
 		}
+		stored := make(map[string]bool, len(objects))
 
-		return lfsClient.Download(ctx, pointers, func(p lfs.Pointer, content io.ReadCloser, objectError error) error {
+		err := lfsClient.Download(ctx, pointers, func(p lfs.Pointer, content io.ReadCloser, objectError error) error {
 			if content != nil {
 				defer content.Close() //nolint: errcheck
 			}
@@ -126,14 +127,32 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 			}
 
 			// The LFS server names the objects it returns. Store only an
-			// object that was asked for, under the ID and size from the
-			// repository's own pointer, and only if its content matches.
+			// object that was asked for, once, under the ID and size from
+			// the repository's own pointer, and only if its content matches.
 			want, ok := requested[p.Oid]
 			if !ok || !want.pointer.IsValid() {
 				return fmt.Errorf("%w: %q", errUnrequestedLFSObject, p.Oid)
 			}
-			return storeLFSObject(ctx, dbx, store, strg, repo.ID(), want, content)
+			if stored[p.Oid] {
+				return fmt.Errorf("%w: %q", errRepeatedLFSObject, p.Oid)
+			}
+			if err := storeLFSObject(ctx, dbx, store, strg, repo.ID(), want, content); err != nil {
+				return err
+			}
+			stored[p.Oid] = true
+			return nil
 		})
+		if err != nil {
+			return err
+		}
+
+		// The fetch succeeds only if every object asked for was stored.
+		for _, o := range objects {
+			if !stored[o.pointer.Oid] {
+				return fmt.Errorf("%w: %q", errMissingLFSObject, o.pointer.Oid)
+			}
+		}
+		return nil
 	}
 
 	seen := make(map[string]bool)
@@ -186,6 +205,12 @@ var (
 	// errUnrequestedLFSObject is returned when an LFS server returns an
 	// object that was not asked for.
 	errUnrequestedLFSObject = errors.New("LFS server returned an object that was not requested")
+	// errRepeatedLFSObject is returned when an LFS server returns an object
+	// more than once in a fetch.
+	errRepeatedLFSObject = errors.New("LFS server returned an object more than once")
+	// errMissingLFSObject is returned when an LFS server does not return an
+	// object that was asked for.
+	errMissingLFSObject = errors.New("LFS server did not return a requested object")
 	// errLFSObjectMismatch is returned when an object's content does not
 	// match its ID or size.
 	errLFSObjectMismatch = errors.New("LFS object content does not match its ID")

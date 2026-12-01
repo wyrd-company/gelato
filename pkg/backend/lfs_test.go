@@ -513,3 +513,30 @@ func TestStoreRepoMissingLFSObjectsMismatchKeepsExistingFile(t *testing.T) {
 		t.Errorf("file at the object's name = %q, %v; want it unchanged (%q)", got, err, o.content)
 	}
 }
+
+// TestStoreRepoMissingLFSObjectsRequiresEveryObjectOnce checks that a fetch
+// fails when the LFS server leaves out an object that was asked for, or
+// returns one twice.
+func TestStoreRepoMissingLFSObjectsRequiresEveryObjectOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		client     func(objects []lfsObject) *fakeLFSClient
+	}{
+		{"object left out", "did not return", func(objects []lfsObject) *fakeLFSClient {
+			return &fakeLFSClient{answer: answerWith(objects), omit: map[string]bool{objects[1].pointer.Oid: true}}
+		}},
+		{"object returned twice", "more than once", func(objects []lfsObject) *fakeLFSClient {
+			return &fakeLFSClient{answer: answerWith(objects), repeat: map[string]bool{objects[1].pointer.Oid: true}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, _ := newImportBackend(t)
+			objects := lfsObjects("every", 3)
+			repo := repositoryWithLFSPointers(t, be, "lfs-every", objects)
+			err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, tc.client(objects))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("StoreRepoMissingLFSObjects() = %v, want an error saying %q", err, tc.want)
+			}
+		})
+	}
+}
