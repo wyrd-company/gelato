@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/migrate"
+	"github.com/wyrd-company/gelato/pkg/events"
+	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/store"
@@ -496,11 +499,39 @@ func mirrorReadme(t *testing.T, path, ref string) string {
 	return string(out)
 }
 
+// eventRecorder records the repository events published through it.
+type eventRecorder struct {
+	mu     sync.Mutex
+	events []messages.RepositoryEvent
+}
+
+func (r *eventRecorder) PublishRepositoryEvent(_ context.Context, event messages.RepositoryEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+	return nil
+}
+
+func (r *eventRecorder) Close() error { return nil }
+
+// pulled counts the remote-pulled events published for the repository.
+func (r *eventRecorder) pulled(repo string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.events {
+		if e.Type == messages.EventRepositoryRemotePulled && e.Repository == repo {
+			n++
+		}
+	}
+	return n
+}
+
 // TestMirrorSyncWithARemoteNamedDefault checks that a mirror with two
 // remotes, one of them named "default", syncs from both, whether "default"
 // comes first or last in the mirror's list of remotes: after each of two
 // syncs, each remote's branch holds the content last committed to that
-// remote's source.
+// remote's source, and the sync has published its remote-pulled event.
 func TestMirrorSyncWithARemoteNamedDefault(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -509,6 +540,8 @@ func TestMirrorSyncWithARemoteNamedDefault(t *testing.T) {
 	h := newMirrorHarness(t)
 	var logs bytes.Buffer
 	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	published := &eventRecorder{}
+	h.ctx = events.WithPublisher(h.ctx, published)
 	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
 	if err != nil {
 		t.Fatal(err)
@@ -544,6 +577,9 @@ func TestMirrorSyncWithARemoteNamedDefault(t *testing.T) {
 		}
 		h.sync()
 		for name, remotes := range cases {
+			if n := published.pulled(name); n != round {
+				t.Errorf("after sync %d, %s has %d remote-pulled events, want %d", round, name, n, round)
+			}
 			for _, remote := range remotes {
 				want := fmt.Sprintf("# %s %s %d\n", name, remote, round)
 				if got := mirrorReadme(t, paths[name], "refs/remotes/"+remote+"/main"); got != want {
