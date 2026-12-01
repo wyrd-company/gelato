@@ -2,4 +2,4 @@
 gelato: patch
 ---
 
-User commands require server-admin access.
+User commands and server settings require server-admin access.
