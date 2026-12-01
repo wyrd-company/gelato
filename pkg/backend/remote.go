@@ -56,31 +56,53 @@ func (d *Backend) RepositoryRemotePolicy(ctx context.Context, repo proto.Reposit
 // of a remote a mirror sync fetches from.
 var errRemoteGroupName = errors.New("a remotes.<group> setting has the name of a remote")
 
+// errNoRemoteToUpdate is returned when every remote of a mirror is set to be
+// left out of remote updates.
+var errNoRemoteToUpdate = errors.New("every remote is set to be skipped by remote updates")
+
 // MirrorSyncCommands returns the git commands a mirror sync runs in the
 // repository at path, and the checked remotes they reach, for RemoteGitEnv.
 //
-// Each command names the repository's remotes, so git fetches from those
-// remotes and no other. With no remote named, git chooses where to fetch
-// from itself: the current branch's branch.<name>.remote, or for remote
-// update the remotes.default group, either of which may name a URL rather
-// than a configured remote. Every URL of every remote is checked first (see
+// The sync fetches from the remotes git's remote update fetches from: every
+// remote except those whose remote.<name>.skipDefaultUpdate or
+// remote.<name>.skipFetchAll is true. It names them on the command line, so
+// git fetches from those remotes and no other: with no remote named, git
+// chooses where to fetch from itself, from branch.<name>.remote or a
+// remotes.default group, which may name a URL rather than a configured
+// remote. git remote update is not used, because it reads a last remote
+// named "default" as a request to fetch from every remote.
+//
+// Every URL of each of those remotes is checked first (see
 // ValidateRepositoryRemotes). git reads a name as a remote group before a
 // remote, so the sync is refused while a remotes.<group> setting has the
-// name of one of the remotes, and a remote whose name could be read as an
-// option is refused too.
+// name of one of the remotes. A remote whose name starts with a dash is
+// refused too: git fetch passes each remote's name on to another git fetch,
+// where it would be read as an option.
 func MirrorSyncCommands(ctx context.Context, path string, policy ssrf.GitRemotePolicy) ([][]string, []ssrf.ValidatedGitRemote, error) {
 	out, err := git.NewCommand("remote").WithContext(ctx).RunInDir(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing remotes: %w", err)
 	}
-	names := strings.Fields(string(out))
-	if len(names) == 0 {
+	all := strings.Fields(string(out))
+	if len(all) == 0 {
 		return nil, nil, errors.New("no remote configured")
 	}
-	for _, name := range names {
+	skipped, err := remotesSkippedByUpdates(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var names []string
+	for _, name := range all {
+		if skipped[name] {
+			continue
+		}
 		if strings.HasPrefix(name, "-") {
 			return nil, nil, fmt.Errorf("remote %q: name starts with a dash", name)
 		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil, nil, errNoRemoteToUpdate
 	}
 
 	remotes, err := ValidateRepositoryRemotes(ctx, path, policy, false, names...)
@@ -104,8 +126,34 @@ func MirrorSyncCommands(ctx context.Context, path string, policy ssrf.GitRemoteP
 
 	return [][]string{
 		append([]string{"fetch", "--prune", "--multiple", "--"}, names...),
-		append([]string{"remote", "update", "--prune"}, names...),
 	}, remotes, nil
+}
+
+// remotesSkippedByUpdates returns the names of the remotes of the
+// repository at path that git's remote update leaves out: those whose
+// remote.<name>.skipDefaultUpdate or remote.<name>.skipFetchAll is true. As
+// in git, the two settings are one switch, and the last one read decides.
+func remotesSkippedByUpdates(ctx context.Context, path string) (map[string]bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--includes", "-z", "--type=bool",
+		"--get-regexp", `^remote\..+\.(skipdefaultupdate|skipfetchall)$`)
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading remote update settings: %w", err)
+	}
+	skipped := map[string]bool{}
+	for _, entry := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		name := strings.TrimPrefix(key, "remote.")
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			skipped[name[:i]] = value == "true"
+		}
+	}
+	return skipped, nil
 }
 
 // ValidateRepositoryRemotes checks every URL git uses for the named remotes

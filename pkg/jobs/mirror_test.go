@@ -129,7 +129,7 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 	h.mirror(t, "git-origin-admin", admin, [2]string{"origin", "git://" + addr + "/x.git"})
 	h.mirror(t, "git-origin-encoded-admin", admin, [2]string{"origin", "git://" + addr + "%2F@1.1.1.1/x.git"})
 	h.mirror(t, "ssh-origin-user", user, [2]string{"origin", "ssh://git@" + addr + "/x.git"})
-	// `remote update` fetches every remote, so an internal second remote
+	// The sync fetches from every remote, so an internal second remote
 	// stops the sync of an allowed origin too.
 	h.mirror(t, "second-remote-admin", admin,
 		[2]string{"origin", source},
@@ -352,8 +352,9 @@ func TestMirrorSyncChecksRedirectSettings(t *testing.T) {
 
 // TestMirrorSyncPinsTheCheckedAddress checks that a mirror sync is given the
 // address that was checked: for mirrors of https and git:// remotes on a
-// made-up hostname, the sync runs both git fetch and git remote update for
-// the mirror's remote, and each receives every pin the check produced.
+// made-up hostname, the sync runs one git fetch naming the mirror's remote,
+// and no git remote update, and the fetch receives every pin the check
+// produced.
 func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 	t.Cleanup(ssrf.SetLookupHostForTesting(func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
@@ -403,9 +404,9 @@ func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 		}
 	}
 	for dir, remote := range mirrors {
-		for _, name := range []string{"fetch", "remote update"} {
-			if n := ran[command{dir, name}]; n != 1 {
-				t.Errorf("mirror of %s ran git %s %d times, want once", remote, name, n)
+		for name, want := range map[string]int{"fetch": 1, "remote update": 0} {
+			if n := ran[command{dir, name}]; n != want {
+				t.Errorf("mirror of %s ran git %s %d times, want %d", remote, name, n, want)
 			}
 		}
 	}
@@ -459,5 +460,141 @@ func TestMirrorSyncFetchesOnlyFromItsRemotes(t *testing.T) {
 		return strings.Contains(line, "skipping mirror sync: remote not allowed") && strings.Contains(line, "repo=same-name-group")
 	}) {
 		t.Errorf("mirror sync with a remote group named like its remote was not skipped:\n%s", logs.String())
+	}
+}
+
+// syncSources serves bare repositories over ssh for mirror sync tests, with
+// the server's client key, and returns the ssh URL of each and a function
+// that adds a commit writing content to README.md in one of them.
+func syncSources(t *testing.T, h *mirrorHarness, names ...string) (map[string]string, func(name, content string)) {
+	t.Helper()
+
+	clientKey := test.WriteClientKey(t, h.cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	urls := map[string]string{}
+	for _, name := range names {
+		urls[name] = "ssh://git@" + srv.Addr + "/" + name + ".git"
+	}
+	commit := func(name, content string) {
+		t.Helper()
+		test.CommitToBareRepository(t, filepath.Join(root, name+".git"), "README.md", content)
+	}
+	return urls, commit
+}
+
+// mirrorReadme returns README.md at ref in the mirror at path, or "" if the
+// ref does not exist.
+func mirrorReadme(t *testing.T, path, ref string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", "show", ref+":README.md")
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+// TestMirrorSyncWithARemoteNamedDefault checks that a mirror with two
+// remotes, one of them named "default", syncs from both, whether "default"
+// comes first or last in the mirror's list of remotes: after each of two
+// syncs, each remote's branch holds the content last committed to that
+// remote's source.
+func TestMirrorSyncWithARemoteNamedDefault(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	h := newMirrorHarness(t)
+	var logs bytes.Buffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// git remote lists remotes by name: "backup" comes before "default",
+	// "origin" after it.
+	cases := map[string][]string{"default-last": {"backup", "default"}, "default-first": {"default", "origin"}}
+	var sources []string
+	for name, remotes := range cases {
+		for _, remote := range remotes {
+			sources = append(sources, name+"-"+remote)
+		}
+	}
+	urls, commit := syncSources(t, h, sources...)
+	paths := map[string]string{}
+	for name, remotes := range cases {
+		path := h.mirror(t, name, admin)
+		for _, remote := range remotes {
+			commit(name+"-"+remote, "# "+name+" "+remote+" 1\n")
+			test.RunGit(t, path, "remote", "add", remote, urls[name+"-"+remote])
+		}
+		paths[name] = path
+	}
+
+	for round := 1; round <= 2; round++ {
+		if round == 2 {
+			for name, remotes := range cases {
+				for _, remote := range remotes {
+					commit(name+"-"+remote, fmt.Sprintf("# %s %s %d\n", name, remote, round))
+				}
+			}
+		}
+		h.sync()
+		for name, remotes := range cases {
+			for _, remote := range remotes {
+				want := fmt.Sprintf("# %s %s %d\n", name, remote, round)
+				if got := mirrorReadme(t, paths[name], "refs/remotes/"+remote+"/main"); got != want {
+					t.Errorf("sync %d of %s: %s's main has README %q, want %q", round, name, remote, got, want)
+				}
+			}
+		}
+	}
+	if strings.Contains(logs.String(), "error running git fetch") || strings.Contains(logs.String(), "skipping mirror sync") {
+		t.Errorf("mirror sync logged an error:\n%s", logs.String())
+	}
+}
+
+// TestMirrorSyncSkipsRemotesLeftOutOfUpdates checks that a mirror sync
+// fetches from the remotes git's remote update fetches from: a remote whose
+// remote.<name>.skipDefaultUpdate or remote.<name>.skipFetchAll is true is
+// left out, so its branch is not fetched and nothing connects to it, while
+// the mirror's other remote syncs.
+func TestMirrorSyncSkipsRemotesLeftOutOfUpdates(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	h := newMirrorHarness(t)
+	addr, connections := test.CountConnections(t)
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls, commit := syncSources(t, h, "origin", "skipped-update", "skipped-fetch-all")
+	path := h.mirror(t, "opted-out", admin)
+	for name, url := range urls {
+		commit(name, "# "+name+"\n")
+		test.RunGit(t, path, "remote", "add", name, url)
+	}
+	test.RunGit(t, path, "config", "remote.skipped-update.skipDefaultUpdate", "true")
+	test.RunGit(t, path, "config", "remote.skipped-fetch-all.skipFetchAll", "yes")
+	test.RunGit(t, path, "remote", "add", "skipped-internal", "http://"+addr+"/x.git")
+	test.RunGit(t, path, "config", "remote.skipped-internal.skipDefaultUpdate", "true")
+
+	h.sync()
+
+	if got := mirrorReadme(t, path, "refs/remotes/origin/main"); got != "# origin\n" {
+		t.Errorf("origin's main has README %q, want it synced", got)
+	}
+	for _, name := range []string{"skipped-update", "skipped-fetch-all"} {
+		if got := mirrorReadme(t, path, "refs/remotes/"+name+"/main"); got != "" {
+			t.Errorf("%s's main was fetched (README %q), want it left out", name, got)
+		}
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("mirror sync made %d connections to a remote left out of updates, want 0", n)
 	}
 }

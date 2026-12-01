@@ -87,7 +87,7 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						cmd.AddEnvs(syncEnv...)
 
 						if _, err := cmd.RunInDir(r.Path); err != nil {
-							logger.Error("error running git remote update", "repo", name, "err", err)
+							logger.Error("error running git fetch", "repo", name, "err", err)
 							updateErr = err
 						}
 					}
