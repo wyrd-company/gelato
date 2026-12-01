@@ -541,8 +541,10 @@ func (l *LFSLock) AsLockSpec(ownerID bool) ([]string, error) {
 	}
 
 	if ownerID {
+		// "ours" means the lock belongs to the caller, as the HTTP locks
+		// verify route splits them.
 		who := "theirs"
-		if l.lock.UserID == l.owner.ID {
+		if userID, ok := l.backend.ownerID(); ok && l.lock.UserID == userID {
 			who = "ours"
 		}
 

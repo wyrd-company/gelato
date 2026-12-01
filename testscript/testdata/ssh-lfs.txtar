@@ -81,9 +81,11 @@ soft git-lfs-transfer repo3 download <check.pkt
 stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 download\n'
 stdout 'status 200\n[0-9a-f]{4}size=11\n0001[0-9a-f]{4}lfs object\n0000'
 stdout 'lock 1\n'
-# the lock is the user's own
+# the lock is the user's own, and another user's to everyone else
 usoft git-lfs-transfer repo3 upload <locks.pkt
 stdout 'owner 1 ours\n'
+soft git-lfs-transfer repo3 upload <locks.pkt
+stdout 'owner 1 theirs\n'
 # a keyless login, which can only read, cannot remove it
 ksoft git-lfs-transfer repo3 download <unlock.pkt
 stdout 'status 404\n0001[0-9a-f]{4}lock 1 not found\n0000'

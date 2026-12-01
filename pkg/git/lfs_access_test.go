@@ -398,6 +398,8 @@ func TestLFSTransferWritersStoreObjectsAndLock(t *testing.T) {
 
 	got = f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload, listLocks())
 	wantAnswer(t, "list-lock by the holder", got[0], 200, "owner "+id+" ours")
+	got = f.session(t, f.owner, access.AdminAccess, lfs.OperationUpload, listLocks())
+	wantAnswer(t, "list-lock by another user", got[0], 200, "owner "+id+" theirs")
 
 	got = f.session(t, f.user(t, "reader"), access.ReadOnlyAccess, lfs.OperationDownload,
 		batchCmd(oidOf(data), len(data)),
@@ -440,7 +442,7 @@ func TestLFSTransferLocksNeedAStoredUser(t *testing.T) {
 			)
 			wantAnswer(t, "put-object", got[0], 200, "")
 			wantAnswer(t, "lock", got[1], 403, "error: forbidden: locks need a user account on this server")
-			wantAnswer(t, "list-lock", got[2], 200, "path "+strconv.FormatInt(ownerLock, 10)+" assets/owner.bin")
+			wantAnswer(t, "list-lock", got[2], 200, "owner "+strconv.FormatInt(ownerLock, 10)+" theirs")
 			wantAnswer(t, "unlock another's lock", got[3], 404, "")
 			if _, err := f.store.GetLFSObjectByOid(f.ctx, f.dbx, f.repo.ID(), oidOf(data)); err != nil {
 				t.Errorf("object not recorded: %v", err)
