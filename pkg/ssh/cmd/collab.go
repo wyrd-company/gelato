@@ -1,9 +1,15 @@
 package cmd
 
 import (
+	"context"
+	"errors"
+
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 func collabCommand() *cobra.Command {
@@ -22,6 +28,59 @@ func collabCommand() *cobra.Command {
 	return cmd
 }
 
+// checkCollabGrant reports whether the caller may give a collaborator level on
+// repo. Server admins may give any level. Other callers must be signed in and
+// may give at most their own access level on the repository, so a read-write
+// collaborator cannot make anyone an admin.
+func checkCollabGrant(ctx context.Context, repo string, level access.AccessLevel) error {
+	if isServerAdmin(ctx) {
+		return nil
+	}
+
+	user := proto.UserFromContext(ctx)
+	if user == nil {
+		return proto.ErrUnauthorized
+	}
+
+	if level > backend.FromContext(ctx).AccessLevelForUser(ctx, repo, user) {
+		return proto.ErrExceedsAccessLevel
+	}
+
+	return nil
+}
+
+// checkCollabDemote reports whether the caller may remove or replace
+// username's collaborator entry on repo. Server admins may change any entry.
+// Other callers must be signed in and may change only entries at or below
+// their own access level on the repository.
+func checkCollabDemote(ctx context.Context, repo string, username string) error {
+	if isServerAdmin(ctx) {
+		return nil
+	}
+
+	user := proto.UserFromContext(ctx)
+	if user == nil {
+		return proto.ErrUnauthorized
+	}
+
+	be := backend.FromContext(ctx)
+	current, isCollab, err := be.IsCollaborator(ctx, repo, username)
+	if err != nil {
+		// No entry means the user is not a collaborator yet. Any other error
+		// refuses the change.
+		if errors.Is(err, db.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+
+	if isCollab && current > be.AccessLevelForUser(ctx, repo, user) {
+		return proto.ErrExceedsAccessLevel
+	}
+
+	return nil
+}
+
 func collabAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "add REPOSITORY USERNAME [LEVEL]",
@@ -32,7 +91,7 @@ func collabAddCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
-			repo := args[0]
+			repo := utils.SanitizeRepo(args[0])
 			username := args[1]
 			level := access.ReadWriteAccess
 			if len(args) > 2 {
@@ -40,6 +99,20 @@ func collabAddCommand() *cobra.Command {
 				if level < 0 {
 					return access.ErrInvalidAccessLevel
 				}
+			}
+
+			// A missing repository is reported before the level checks, so
+			// it gets the same answer whatever level is asked for.
+			if _, err := be.Repository(ctx, repo); err != nil {
+				return err
+			}
+
+			if err := checkCollabGrant(ctx, repo, level); err != nil {
+				return err
+			}
+
+			if err := checkCollabDemote(ctx, repo, username); err != nil {
+				return err
 			}
 
 			return be.AddCollaborator(ctx, repo, username, level)
@@ -58,8 +131,16 @@ func collabRemoveCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
-			repo := args[0]
+			repo := utils.SanitizeRepo(args[0])
 			username := args[1]
+
+			if _, err := be.Repository(ctx, repo); err != nil {
+				return err
+			}
+
+			if err := checkCollabDemote(ctx, repo, username); err != nil {
+				return err
+			}
 
 			return be.RemoveCollaborator(ctx, repo, username)
 		},
