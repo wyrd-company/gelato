@@ -55,6 +55,9 @@ ssh:
   client_strict_host_key_checking: "accept-new"
   # The ssh hosts repositories may be imported from, mirrored from or pushed
   # to: hostnames, IP addresses or CIDR ranges, each with an optional port.
+  # "git.internal.example" allows remotes naming that host on any port;
+  # "10.0.0.0/8:2222" allows only remotes written as an address in 10.0.0.0/8
+  # on port 2222, such as ssh://git@10.1.2.3:2222/repo.git, and no hostname.
   # When empty, only server admins may use ssh remotes.
   client_allowed_hosts:
     - "git.internal.example"
@@ -71,13 +74,13 @@ Gelato refuses DSA (`ssh-dss`) keys. When loading an account with an unreadable 
 Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror syncs and remote pushes reach other Git servers. Gelato checks each remote before git connects to it:
 
 - `http`, `https` and `git` remotes must resolve to public addresses. Loopback, private, shared, link-local (including cloud metadata) and reserved addresses are refused for every user, server admins included, as are IPv6 addresses that carry an IPv4 address (6to4, NAT64, Teredo, IPv4-compatible). Git does not follow HTTP redirects for these remotes, so name a moved repository by its new URL, and it connects to the address that was checked.
-- `ssh` remotes, including scp-style `user@host:path`, are reached with the server's client key. When `ssh.client_allowed_hosts` is set, they must name one of its hosts, for everyone. When it is empty, only server admins may use them. Set `ssh.client_allowed_hosts` to use an ssh host inside your network.
+- `ssh` remotes, including scp-style `user@host:path`, are reached with the server's client key. When `ssh.client_allowed_hosts` is set, they must match one of its entries, for everyone: a hostname entry matches remotes that name that host, and an address or network entry matches only remotes written as an IP address inside it, never a hostname, since nothing is looked up. When it is empty, only server admins may use them. Set `ssh.client_allowed_hosts` to use an ssh host inside your network.
 - `file://`, `ext::` and local paths are refused, and so is a remote whose host part reads two ways: percent-encoding, `?` or `#` in the host part of a URL, a user in a `git://` URL, or brackets after an `@` anywhere but around the host.
 - An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
 
 An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. It fetches every object the repository points to. With LFS off, the endpoint is recorded; for a mirror, a later sync fetches the objects once LFS is on, while a plain import does not fetch them later. A mirror sync fetches only the objects that are not stored yet. An object is stored and recorded only if it is one that was asked for and its content matches its ID; a stored file with no record counts as missing and is replaced.
 
-A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's. A refused sync or push is skipped and logged.
+A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's: with no `ssh.client_allowed_hosts`, it may sync from and push to any ssh host, as a server admin's repository may. Its remote was checked with the importer's access when it was imported. A refused sync or push is skipped and logged.
 
 These checks need git 2.33 or newer on the server. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
 

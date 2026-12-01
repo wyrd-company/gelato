@@ -53,8 +53,10 @@ type SSHConfig struct {
 	// ClientAllowedHosts lists the ssh hosts repositories may be imported
 	// from, mirrored from or pushed to. The server's client key is presented
 	// to each of them. Entries are hostnames, IP addresses or CIDR ranges,
-	// each with an optional port. When the list is empty, only server admins
-	// may use ssh remotes.
+	// each with an optional port. A hostname entry allows remotes that name
+	// that host; an address or CIDR entry allows only remotes written as an
+	// IP address inside it. When the list is empty, only server admins may
+	// use ssh remotes.
 	ClientAllowedHosts []string `env:"CLIENT_ALLOWED_HOSTS" yaml:"client_allowed_hosts"`
 
 	// MaxTimeout is the maximum number of seconds a connection can take.

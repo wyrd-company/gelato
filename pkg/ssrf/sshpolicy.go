@@ -1,7 +1,6 @@
 package ssrf
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -109,17 +108,11 @@ func parseAllowedHost(raw string) (allowedHost, error) {
 	return allowedHost{name: canonicalHostname(host), port: port}, nil
 }
 
-// lookupIPAddr resolves hostnames for matching against network entries.
-// Tests replace it so matching runs without DNS.
-var lookupIPAddr = net.DefaultResolver.LookupIPAddr
-
 // Match reports whether host (and port, "" meaning the ssh default) is
-// allowed. A hostname matches a hostname entry by name. Otherwise the host
-// must resolve, and every address it resolves to must fall inside an allowed
-// network. A hostname that does not resolve is not allowed.
-//
-// ssh resolves the name again itself, so a network match only says where the
-// name pointed when it was checked. Hostname entries do not depend on that.
+// allowed. A hostname matches only hostname entries, by name. An IP address
+// matches only address and network entries. Nothing is looked up: ssh
+// connects to the host it is given, so a hostname is allowed only by name,
+// and an address or network entry allows only remotes written as addresses.
 func (a AllowedHosts) Match(host, port string) error {
 	if port == "" {
 		port = "22"
@@ -132,9 +125,6 @@ func (a AllowedHosts) Match(host, port string) error {
 			candidates = append(candidates, h)
 		}
 	}
-	if len(candidates) == 0 {
-		return notAllowed
-	}
 
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if containsAddr(candidates, addr) {
@@ -144,28 +134,12 @@ func (a AllowedHosts) Match(host, port string) error {
 	}
 
 	name := canonicalHostname(host)
-	hasPrefix := false
 	for _, h := range candidates {
 		if h.name != "" && h.name == name {
 			return nil
 		}
-		hasPrefix = hasPrefix || h.prefix.IsValid()
 	}
-	if !hasPrefix {
-		return notAllowed
-	}
-
-	ips, err := lookupIPAddr(context.Background(), host)
-	if err != nil || len(ips) == 0 {
-		return fmt.Errorf("%w: %q does not resolve", ErrSSHHostNotAllowed, host)
-	}
-	for _, ip := range ips {
-		addr, ok := netip.AddrFromSlice(ip.IP)
-		if !ok || !containsAddr(candidates, addr) {
-			return fmt.Errorf("%w: %q resolves outside the allowed networks", ErrSSHHostNotAllowed, host)
-		}
-	}
-	return nil
+	return notAllowed
 }
 
 func containsAddr(hosts []allowedHost, addr netip.Addr) bool {

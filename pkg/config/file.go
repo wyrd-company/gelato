@@ -50,10 +50,11 @@ ssh:
   # The ssh hosts repositories may be imported from, mirrored from or pushed
   # to. The client key above is presented to each of them, so list only hosts
   # you trust with it. Entries are hostnames, IP addresses or CIDR ranges,
-  # each with an optional port. When the list is empty, only server admins
-  # may use ssh remotes. A CIDR entry is checked against what the name
-  # resolves to at import, sync or push time, and ssh looks the name up
-  # again, so prefer hostnames for hosts you do not control.
+  # each with an optional port (host:port, [address]:port, [network]:port).
+  # A hostname entry allows remotes that name that host; an address or CIDR
+  # entry allows only remotes written as an IP address inside it, never a
+  # hostname, whatever the name resolves to. When the list is empty, only
+  # server admins may use ssh remotes.
   client_allowed_hosts:
 {{- range .SSH.ClientAllowedHosts }}
     - "{{ . }}"

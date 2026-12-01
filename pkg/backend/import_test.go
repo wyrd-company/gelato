@@ -478,3 +478,43 @@ func TestImportRepositoryKeepsExistingRepository(t *testing.T) {
 		})
 	}
 }
+
+// TestImportRepositoryNetworkEntriesAllowAddressesOnly checks that allowed
+// address and network entries allow ssh remotes written as addresses inside
+// them, and never a hostname, even one that resolves inside them.
+func TestImportRepositoryNetworkEntriesAllowAddressesOnly(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	_, port, _ := strings.Cut(srv.Addr, ":")
+
+	// localhost resolves to the loopback addresses these entries name.
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", "127.0.0.0/8:"+port+",[::1/128]:"+port)
+	be, _ := newImportBackend(t)
+
+	for kind, user := range importers(t, be, false) {
+		t.Run(kind, func(t *testing.T) {
+			name := strings.ReplaceAll(kind, " ", "-")
+
+			before := srv.Connections()
+			_, err := importWithin(t, 30*time.Second, be, "by-name-"+name, user, "ssh://git@localhost:"+port+"/source.git", proto.RepositoryOptions{})
+			if !errors.Is(err, proto.ErrInvalidRemote) {
+				t.Errorf("import from a hostname under network entries: error = %v, want %v", err, proto.ErrInvalidRemote)
+			}
+			if n := srv.Connections() - before; n != 0 {
+				t.Errorf("refused import made %d ssh connections, want 0", n)
+			}
+
+			if _, err := importWithin(t, 30*time.Second, be, "by-address-"+name, user, "ssh://git@"+srv.Addr+"/source.git", proto.RepositoryOptions{}); err != nil {
+				t.Errorf("import from an address inside the network: %v", err)
+			}
+		})
+	}
+}

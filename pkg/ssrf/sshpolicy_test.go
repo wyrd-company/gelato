@@ -1,9 +1,7 @@
 package ssrf
 
 import (
-	"context"
 	"errors"
-	"net"
 	"testing"
 )
 
@@ -17,33 +15,7 @@ func mustAllowedHosts(t *testing.T, entries ...string) AllowedHosts {
 	return a
 }
 
-// fakeResolver answers from a fixed table and reports anything else as not
-// found, so network entries can be tested without DNS.
-func fakeResolver(t *testing.T, table map[string][]string) {
-	t.Helper()
-	orig := lookupIPAddr
-	lookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
-		ips, ok := table[host]
-		if !ok {
-			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-		}
-		var out []net.IPAddr
-		for _, ip := range ips {
-			out = append(out, net.IPAddr{IP: net.ParseIP(ip)})
-		}
-		return out, nil
-	}
-	t.Cleanup(func() { lookupIPAddr = orig })
-}
-
 func TestAllowedHostsMatch(t *testing.T) {
-	fakeResolver(t, map[string][]string{
-		"inside.example":  {"10.1.2.3"},
-		"split.example":   {"10.1.2.3", "203.0.113.9"},
-		"outside.example": {"203.0.113.9"},
-		"v6.example":      {"fd00::1"},
-	})
-
 	tests := []struct {
 		name    string
 		allow   []string
@@ -54,10 +26,10 @@ func TestAllowedHostsMatch(t *testing.T) {
 		// Hostnames match by name, case-insensitively, trailing dot ignored.
 		{"hostname match", []string{"git.internal.example"}, "git.internal.example", "", nil},
 		{"hostname case", []string{"Git.Internal.Example"}, "git.internal.example.", "", nil},
-		{"hostname mismatch", []string{"git.internal.example"}, "evil.example", "", ErrSSHHostNotAllowed},
+		{"hostname mismatch", []string{"git.internal.example"}, "other.example", "", ErrSSHHostNotAllowed},
 		{"hostname subdomain is not a match", []string{"internal.example"}, "git.internal.example", "", ErrSSHHostNotAllowed},
 
-		// IP literals and CIDRs.
+		// IP literals and CIDRs match remotes written as addresses.
 		{"ip literal entry", []string{"10.1.2.3"}, "10.1.2.3", "", nil},
 		{"ip literal other", []string{"10.1.2.3"}, "10.1.2.4", "", ErrSSHHostNotAllowed},
 		{"cidr match", []string{"10.0.0.0/8"}, "10.20.30.40", "", nil},
@@ -66,14 +38,11 @@ func TestAllowedHostsMatch(t *testing.T) {
 		{"ipv4-mapped matches v4 cidr", []string{"10.0.0.0/8"}, "::ffff:10.1.1.1", "", nil},
 		{"ip literal not covered by hostname entry", []string{"git.internal.example"}, "10.0.0.1", "", ErrSSHHostNotAllowed},
 
-		// A hostname not named by an entry must resolve, with every address
-		// inside an allowed network.
-		{"resolves inside cidr", []string{"10.0.0.0/8"}, "inside.example", "", nil},
-		{"resolves inside v6 cidr", []string{"fd00::/8"}, "v6.example", "", nil},
-		{"resolves outside cidr", []string{"10.0.0.0/8"}, "outside.example", "", ErrSSHHostNotAllowed},
-		{"resolves partly outside cidr", []string{"10.0.0.0/8"}, "split.example", "", ErrSSHHostNotAllowed},
-		{"unresolvable host is not allowed", []string{"10.0.0.0/8"}, "does-not-exist.invalid", "", ErrSSHHostNotAllowed},
-		{"name entry does not trigger lookup", []string{"outside.example"}, "outside.example", "", nil},
+		// A hostname matches only hostname entries: address and network
+		// entries never allow a name, whatever it resolves to.
+		{"hostname under network entry", []string{"10.0.0.0/8"}, "inside.example", "", ErrSSHHostNotAllowed},
+		{"hostname under v6 network entry", []string{"fd00::/8"}, "v6.example", "", ErrSSHHostNotAllowed},
+		{"hostname under address entry", []string{"127.0.0.1"}, "localhost", "", ErrSSHHostNotAllowed},
 
 		// Ports. No port on the entry means any port; a port on the entry
 		// must match, with a missing remote port meaning 22.
@@ -82,6 +51,7 @@ func TestAllowedHostsMatch(t *testing.T) {
 		{"entry port mismatch", []string{"gitlab.corp:2222"}, "gitlab.corp", "22", ErrSSHHostNotAllowed},
 		{"entry port 22 matches default", []string{"gitlab.corp:22"}, "gitlab.corp", "", nil},
 		{"entry port mismatch default", []string{"gitlab.corp:2222"}, "gitlab.corp", "", ErrSSHHostNotAllowed},
+		{"entry port with leading zero", []string{"gitlab.corp:02222"}, "gitlab.corp", "2222", nil},
 		{"cidr with port match", []string{"10.0.0.0/8:2222"}, "10.1.1.1", "2222", nil},
 		{"cidr with port mismatch", []string{"10.0.0.0/8:2222"}, "10.1.1.1", "", ErrSSHHostNotAllowed},
 		{"bracketed v6 cidr with port", []string{"[fd00::/8]:2222"}, "fd00::1", "2222", nil},
@@ -100,22 +70,6 @@ func TestAllowedHostsMatch(t *testing.T) {
 				t.Fatalf("Match(%q, %q) = %v, want %v", tt.host, tt.port, err, tt.wantErr)
 			}
 		})
-	}
-}
-
-// TestAllowedHostsMatchResolved covers the real resolver, which the table
-// above replaces so it runs offline.
-func TestAllowedHostsMatchResolved(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires DNS")
-	}
-
-	// localhost resolves to loopback on every platform this runs on.
-	if err := mustAllowedHosts(t, "127.0.0.0/8", "::1/128").Match("localhost", ""); err != nil {
-		t.Errorf("localhost should resolve inside loopback: %v", err)
-	}
-	if err := mustAllowedHosts(t, "10.0.0.0/8").Match("localhost", ""); !errors.Is(err, ErrSSHHostNotAllowed) {
-		t.Errorf("localhost resolved outside 10/8 but was allowed: %v", err)
 	}
 }
 
@@ -140,8 +94,6 @@ func TestParseAllowedHostsRejectsBadEntries(t *testing.T) {
 // TestValidateGitRemotePolicy covers the ssh policy as applied through
 // ValidateGitRemote, for both URL and scp-style remotes.
 func TestValidateGitRemotePolicy(t *testing.T) {
-	fakeResolver(t, nil)
-
 	listed := GitRemotePolicy{AllowedSSHHosts: mustAllowedHosts(t, "git.internal.example", "10.0.0.0/8", "gitlab.corp:2222")}
 	// Allowed hosts, once configured, apply to admins too.
 	listedAdmin := GitRemotePolicy{AllowedSSHHosts: listed.AllowedSSHHosts, AllowAnySSHHost: true}
