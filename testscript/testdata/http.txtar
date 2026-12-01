@@ -102,16 +102,91 @@ curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: applicat
 cmp stdout http3.txt
 
 # deny access private
-curl http://localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+curl -XPOST http://localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
 stdout '.*credentials needed.*'
-curl http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
-stdout '.*credentials needed.*'
-curl http://0$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+curl -XPOST http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+stdout '.*repository not found.*'
+curl -XPOST http://0$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
 cmp stdout http3.txt
+
+# a wrong method is refused before anything else, for any repository
+curl http://localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+stdout '.*Method Not Allowed.*'
+cp stdout private.txt
+curl http://localhost:$HTTP_PORT/nope.git/info/lfs/objects/batch
+cmp stdout private.txt
+curl http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+cmp stdout private.txt
 
 # deny dumb http git
 curl -XGET http://localhost:$HTTP_PORT/repo2.git/info/refs
+stdout '401.*'
+curl -XGET http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/refs
 stdout '404.*'
+
+# a private repository and a missing one get the same answer
+curl http://localhost:$HTTP_PORT/repo2.git/info/refs?service=git-upload-pack
+stdout '401.*'
+cp stdout private.txt
+curl http://localhost:$HTTP_PORT/nope.git/info/refs?service=git-upload-pack
+cmp stdout private.txt
+curl http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/refs?service=git-upload-pack
+stdout '404.*'
+cp stdout private.txt
+curl http://$UTOKEN@localhost:$HTTP_PORT/nope.git/info/refs?service=git-upload-pack
+cmp stdout private.txt
+curl http://someuser:somepassword@localhost:$HTTP_PORT/repo2.git/info/refs?service=git-upload-pack
+stdout '403.*'
+cp stdout private.txt
+curl http://someuser:somepassword@localhost:$HTTP_PORT/nope.git/info/refs?service=git-upload-pack
+cmp stdout private.txt
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' http://localhost:$HTTP_PORT/repo2.git/info/lfs/objects/batch
+stdout '.*credentials needed.*'
+cp stdout private.txt
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' http://localhost:$HTTP_PORT/nope.git/info/lfs/objects/batch
+cmp stdout private.txt
+curl -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/repo2.git/info/refs?service=git-upload-pack
+stdout '403.*'
+cp stdout private.txt
+curl -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/nope.git/info/refs?service=git-upload-pack
+cmp stdout private.txt
+curl -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/repo2.git/HEAD
+stdout '403.*'
+cp stdout private.txt
+curl -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/nope.git/HEAD
+cmp stdout private.txt
+curl -XPOST -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/repo2.git/info/lfs/locks
+stdout '.*bad credentials.*'
+cp stdout private.txt
+curl -XPOST -H 'Authorization: Bearer garbage' http://localhost:$HTTP_PORT/nope.git/info/lfs/locks
+cmp stdout private.txt
+curl -XPOST http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/lfs/locks
+stdout '.*repository not found.*'
+cp stdout private.txt
+curl -XPOST http://$UTOKEN@localhost:$HTTP_PORT/nope.git/info/lfs/locks
+cmp stdout private.txt
+
+# a push by a caller who cannot read answers like a missing repository, and a
+# push service named on another route changes nothing
+curl http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/info/refs?service=git-receive-pack
+stdout '404.*'
+curl http://$UTOKEN@localhost:$HTTP_PORT/repo2.git/HEAD?service=git-receive-pack
+stdout '404.*'
+cp stdout private.txt
+curl http://$UTOKEN@localhost:$HTTP_PORT/nope.git/HEAD?service=git-receive-pack
+cmp stdout private.txt
+curl http://localhost:$HTTP_PORT/repo2.git/HEAD?service=git-receive-pack
+stdout '401.*'
+cp stdout private.txt
+curl http://localhost:$HTTP_PORT/nope.git/HEAD?service=git-receive-pack
+cmp stdout private.txt
+curl http://localhost:$HTTP_PORT/repo2.git/info/refs?service=git-receive-pack
+stdout '401.*'
+cp stdout private.txt
+curl http://localhost:$HTTP_PORT/nope.git/info/refs?service=git-receive-pack
+cmp stdout private.txt
+soft repo list
+! stdout 'nope'
 
 # deny access ask for credentials
 # this means the server responded with a 401 and prompted for credentials
@@ -136,6 +211,31 @@ stdout '404.*'
 # go-get with creds
 curl http://$TOKEN@localhost:$HTTP_PORT/repo2.git?go-get=1
 cmpenv stdout goget.txt
+
+# go-get inside a private repository does not name it to a caller who cannot
+# read it
+curl http://localhost:$HTTP_PORT/repo2/subpackage?go-get=1
+stdout '404.*'
+! stdout 'go-import'
+curl http://$UTOKEN@localhost:$HTTP_PORT/repo2/sub/package?go-get=1
+stdout '404.*'
+! stdout 'go-import'
+curl http://$TOKEN@localhost:$HTTP_PORT/repo2/subpackage?go-get=1
+cmpenv stdout goget.txt
+
+# go-get finds a readable repository inside an unreadable one
+soft repo create outer -p
+soft repo create outer/inner
+curl http://localhost:$HTTP_PORT/outer/inner/pkg?go-get=1
+stdout 'go-import.*/outer/inner git'
+curl http://localhost:$HTTP_PORT/outer/pkg?go-get=1
+stdout '404.*'
+
+# go-get does not let a request past the checks on other routes
+curl http://localhost:$HTTP_PORT/nope.git/info/lfs/objects/basic/0000000000000000000000000000000000000000000000000000000000000000?go-get=1
+stdout '.*credentials needed.*'
+curl http://localhost:$HTTP_PORT/nope.git/objects/info/packs?go-get=1
+stdout '401.*'
 
 # stop the server
 [windows] stopserver

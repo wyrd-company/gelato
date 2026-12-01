@@ -35,8 +35,9 @@ func (s unreadableRepos) GetRepoByName(ctx context.Context, h db.Handler, name s
 	return s.Store.GetRepoByName(ctx, h, name)
 }
 
-// A Git request for a repository that cannot be read is refused with a
-// server error, whoever makes it.
+// A Git request for a repository that cannot be read is refused, whoever
+// makes it, with the answer the caller gets for a private repository they
+// cannot read, which is also their answer for a missing one.
 func TestGitRequestForUnreadableRepositoryIsRefused(t *testing.T) {
 	is := is.New(t)
 	ctx := context.Background()
@@ -86,16 +87,27 @@ func TestGitRequestForUnreadableRepositoryIsRefused(t *testing.T) {
 		t.Fatalf("owner, readable repository: status %d, want %d", got, http.StatusOK)
 	}
 
-	fail.Store(true)
 	for _, anon := range []access.AccessLevel{access.ReadOnlyAccess, access.ReadWriteAccess} {
 		is.NoErr(be.SetAnonAccess(ctx, anon))
 		for _, caller := range []struct{ name, authorization string }{
 			{"anonymous", ""},
 			{"non-collaborator", "token " + strangerToken},
+			{"owner", "token " + ownerToken},
 		} {
 			for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
-				if got := request(service, caller.authorization); got != http.StatusInternalServerError {
-					t.Errorf("anon-access %s, %s, %s: status %d, want %d", anon, caller.name, service, got, http.StatusInternalServerError)
+				// A caller who cannot read the private repository: the
+				// non-collaborator when the owner is signed in, else the
+				// caller.
+				private := caller.authorization
+				if caller.name == "owner" {
+					private = "token " + strangerToken
+				}
+				fail.Store(false)
+				want := request(service, private)
+				fail.Store(true)
+				got := request(service, caller.authorization)
+				if got == http.StatusOK || got == http.StatusInternalServerError || got != want {
+					t.Errorf("anon-access %s, %s, %s: status %d, want %d as for a private repository", anon, caller.name, service, got, want)
 				}
 			}
 		}
@@ -134,16 +146,24 @@ func TestGitRequestForNameUnderRepositoryMatchesMissing(t *testing.T) {
 	}
 }
 
-// A Git request for a name no repository can have is not found.
+// A Git request for a name no repository can have is not found: it gets
+// the answer for a missing repository.
 func TestGitRequestForImpossibleNameIsNotFound(t *testing.T) {
 	ctx, _, _ := newLFSTestContext(t)
 	router := lfsTestRouter(ctx)
-	for _, name := range []string{"bad%00name", "bad%C3name"} {
+	status := func(name string) int {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+name+"/info/refs?service=git-upload-pack", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusNotFound {
-			t.Errorf("%s: status %d, want %d", name, w.Code, http.StatusNotFound)
+		return w.Code
+	}
+	missing := status("missing")
+	if missing != http.StatusUnauthorized {
+		t.Fatalf("missing: status %d, want %d", missing, http.StatusUnauthorized)
+	}
+	for _, name := range []string{"bad%00name", "bad%C3name"} {
+		if got := status(name); got != missing {
+			t.Errorf("%s: status %d, want %d as for a missing repository", name, got, missing)
 		}
 	}
 }

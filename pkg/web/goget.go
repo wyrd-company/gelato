@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
@@ -49,9 +50,9 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Handle go get requests.
 	//
-	// Always return a 200 status code, even if the repo path doesn't exist.
-	// It will try to find the repo by walking up the path until it finds one.
-	// If it can't find one, it will return a 404.
+	// Walk up the path to the closest repository the caller may read, and
+	// return a 404 if there is none. A repository the caller may not read is
+	// passed over as if it did not exist.
 	//
 	// https://golang.org/cmd/go/#hdr-Remote_import_paths
 	// https://go.dev/ref/mod#vcs-branch
@@ -64,14 +65,18 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Find the repository, walking up the path a bounded number of
-		// times: each step is a lookup.
+		// times: each step is a lookup. Only a name that exists is checked
+		// for access, which looks it up again.
+		user := proto.UserFromContext(ctx)
 		for lookups := 0; ; lookups++ {
 			if lookups == maxGoGetLookups {
 				renderNotFound(w, r)
 				return
 			}
 			if _, err := be.Repository(ctx, repo); err == nil {
-				break
+				if readable, _ := be.Readable(ctx, repo, user); readable != nil {
+					break
+				}
 			}
 
 			if repo == "" || repo == "." || repo == "/" {
