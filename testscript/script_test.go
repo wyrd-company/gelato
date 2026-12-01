@@ -128,6 +128,8 @@ func TestScript(t *testing.T) {
 		"repo:repo1:write", "repo:writer-repo:write", "repo:writer-repo-renamed:write")
 	certReaderKey, certReader := mkcert("certreader", "user:certreader", "repo:repo1:read")
 	_, certNone := mkcert("certnone", "user:certnone")
+	certGlobalWriterKey, certGlobalWriter := mkcert("certglobalwriter", "user:certglobalwriter", "access-level:write")
+	_, certGlobalReader := mkcert("certglobalreader", "user:certglobalreader", "access-level:read")
 
 	testscript.Run(t, testscript.Params{
 		Dir:                 "./testdata/",
@@ -158,6 +160,9 @@ func TestScript(t *testing.T) {
 			"rsoft":                  cmdSoft("certreader", certReader),
 			"rgit":                   cmdGit(certReaderKey),
 			"nsoft":                  cmdSoft("certnone", certNone),
+			"gwsoft":                 cmdSoft("certglobalwriter", certGlobalWriter),
+			"gwgit":                  cmdGit(certGlobalWriterKey),
+			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
 		},
 		Setup: func(e *testscript.Env) error {
 			// Add binPath to PATH

@@ -206,6 +206,9 @@ func TestRepoCreateWithAdminCertificate(t *testing.T) {
 	if got := repo.UserID(); got != 0 {
 		t.Errorf("owner user ID = %d, want 0 (no owning user)", got)
 	}
+	if repo.IsPrivate() || repo.IsHidden() {
+		t.Errorf("private = %t, hidden = %t; want a public, visible repository by default", repo.IsPrivate(), repo.IsHidden())
+	}
 
 	resp = h.request(t, admin, adminCert, messages.ActionRepoRename, map[string]interface{}{
 		"repository": "repo1",

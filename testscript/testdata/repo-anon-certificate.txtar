@@ -1,0 +1,80 @@
+# vi: set ft=conf
+
+# Certificate authentication: what anonymous users can reach in repositories
+# that certificates create. See wyrd-company/gelato#28.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for the SSH, HTTP and Git daemon servers to start
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+ensureserverrunning GIT_PORT
+
+# an admin certificate creates a repository, public by default, and a private one
+csoft repo create public-repo
+csoft repo private public-repo
+stdout 'false'
+csoft repo hidden public-repo
+stdout 'false'
+csoft repo create private-repo -p
+csoft repo private private-repo
+stdout 'true'
+cgit clone ssh://localhost:$SSH_PORT/public-repo public-repo
+mkfile ./public-repo/README.md '# Public'
+cgit -C public-repo add README.md
+cgit -C public-repo commit -m 'first'
+cgit -C public-repo push origin HEAD
+cgit clone ssh://localhost:$SSH_PORT/private-repo private-repo
+mkfile ./private-repo/README.md '# Private'
+cgit -C private-repo add README.md
+cgit -C private-repo commit -m 'first'
+cgit -C private-repo push origin HEAD
+
+# anonymous access is read-only by default
+csoft settings anon-access
+stdout 'read-only.*'
+
+# anonymous users clone the public repository over HTTP and the Git daemon
+git clone http://localhost:$HTTP_PORT/public-repo anon-http
+exists anon-http/README.md
+git clone git://localhost:$GIT_PORT/public-repo anon-git
+exists anon-git/README.md
+
+# they cannot clone the private repository
+! git clone http://localhost:$HTTP_PORT/private-repo anon-private-http
+stderr 'could not read Username'
+! exists anon-private-http/README.md
+! git clone git://localhost:$GIT_PORT/private-repo anon-private-git
+stderr 'not authorized'
+! exists anon-private-git/README.md
+
+# they cannot push over HTTP
+mkfile ./anon-http/ANON.md 'anonymous'
+git -C anon-http add ANON.md
+git -C anon-http commit -m 'anonymous'
+! git -C anon-http push origin HEAD
+stderr 'could not read Username'
+csoft repo tree public-repo
+! stdout 'ANON.md'
+
+# over SSH, a plain key is refused
+! soft repo list
+stderr 'unable to authenticate'
+
+# an admin certificate turns anonymous access off
+csoft settings anon-access no-access
+! git clone http://localhost:$HTTP_PORT/public-repo anon-http-off
+stderr 'could not read Username'
+! exists anon-http-off/README.md
+! git clone git://localhost:$GIT_PORT/public-repo anon-git-off
+stderr 'not authorized'
+! exists anon-git-off/README.md
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

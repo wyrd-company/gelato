@@ -24,6 +24,12 @@ cgit -C repo1 push origin HEAD
 csoft repo info repo1
 cmp stdout repo1-info.txt
 
+# a repository created by pushing is public and not hidden
+csoft repo private repo1
+stdout 'false'
+csoft repo hidden repo1
+stdout 'false'
+
 # the admin certificate clones it, pushes again and lists it
 cgit clone ssh://localhost:$SSH_PORT/repo1 repo1-clone
 exists repo1-clone/README.md
@@ -62,6 +68,12 @@ stderr 'repository not found'
 ! rgit -C other-repo push ssh://localhost:$SSH_PORT/repo1-copy HEAD
 ! csoft repo info repo1-copy
 stderr 'repository not found'
+
+# a certificate with global read-write access creates any repository by pushing
+gwgit -C other-repo push origin HEAD
+csoft repo tree other-repo
+stdout 'README.md'
+gwsoft repo delete other-repo
 
 # the repositories created by pushing are renamed and deleted
 wsoft repo rename writer-repo writer-repo-renamed

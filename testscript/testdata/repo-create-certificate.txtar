@@ -85,6 +85,26 @@ wsoft repo delete writer-repo-renamed
 ! csoft repo info writer-repo-renamed
 stderr 'repository not found'
 
+# a certificate with global read-write access creates any repository
+gwsoft repo create global-repo
+stderr 'Created repository global-repo'
+gwgit clone ssh://localhost:$SSH_PORT/global-repo global-repo
+mkfile ./global-repo/README.md '# Global'
+gwgit -C global-repo add README.md
+gwgit -C global-repo commit -m 'first'
+gwgit -C global-repo push origin HEAD
+gwsoft repo list
+cmp stdout global-writer-list.txt
+gwsoft repo delete global-repo
+
+# a certificate with global read access reads repositories but cannot create one
+grsoft repo list
+cmp stdout reader-list.txt
+grsoft repo tree repo1
+stdout 'README.md'
+! grsoft repo create global-read-repo
+stderr 'unauthorized'
+
 # the admin certificate renames and deletes repo1
 csoft repo rename repo1 repo1-renamed
 csoft repo list
@@ -115,3 +135,6 @@ repo1
 writer-repo
 -- reader-list.txt --
 repo1
+-- global-writer-list.txt --
+repo1
+global-repo
