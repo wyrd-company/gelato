@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/backend"
@@ -229,8 +230,14 @@ func TestMirrorSyncStopsWhenGitIsTooOld(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMirrorSyncStopsWhenGitIsTooOld$", "-test.v") //nolint:gosec
+	// The child gets its own time limit, and the parent stops waiting for
+	// it, or for processes that still hold its output, soon after that.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], //nolint:gosec
+		"-test.run=^TestMirrorSyncStopsWhenGitIsTooOld$", "-test.v", "-test.timeout=90s")
 	cmd.Env = append(os.Environ(), oldGitChild+"=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("mirror sync with an old git: %v\n%s", err, out)
