@@ -170,6 +170,7 @@ func TestScript(t *testing.T) {
 			"gwgit":                  cmdGit(certGlobalWriterKey),
 			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
 			"ksoft":                  cmdSSH("keyless", keyless),
+			"login-refused-soft":     cmdLoginRefused("admin", admin1.Signer()),
 		},
 		Setup: func(e *testscript.Env) error {
 			// Add binPath to PATH
@@ -262,6 +263,34 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 	return cmdSSH(user, ssh.PublicKeys(keys...))
 }
 
+// cmdLoginRefused checks that the SSH server refuses a login with the given
+// keys. Any other outcome, including a server that is not running, fails the
+// script.
+func cmdLoginRefused(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
+	return func(ts *testscript.TestScript, neg bool, args []string) {
+		if neg || len(args) != 0 {
+			ts.Fatalf("usage: login-refused-<name> (no arguments, no negation)")
+		}
+		cli, err := ssh.Dial(
+			"tcp",
+			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
+			&ssh.ClientConfig{
+				User:            user,
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			},
+		)
+		if err == nil {
+			_ = cli.Close()
+			ts.Fatalf("SSH login succeeded, want it refused")
+		}
+		if !strings.Contains(err.Error(), "unable to authenticate") {
+			ts.Fatalf("SSH login failed with %v, want an authentication refusal", err)
+		}
+		fmt.Fprintln(ts.Stdout(), err)
+	}
+}
+
 // cmdSSH runs a command over SSH, logging in with the given methods.
 func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript, neg bool, args []string) {
 	return func(ts *testscript.TestScript, neg bool, args []string) {
@@ -274,13 +303,6 @@ func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript,
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			},
 		)
-		if err != nil && neg && strings.Contains(err.Error(), "unable to authenticate") {
-			// A refused login is the expected failure; let the script
-			// match the reason on stderr. Any other dial error, such as a
-			// server that is not running, still fails the script.
-			fmt.Fprintln(ts.Stderr(), err)
-			return
-		}
 		ts.Check(err)
 		defer cli.Close()
 

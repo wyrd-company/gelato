@@ -63,8 +63,8 @@ csoft repo tree public-repo
 ! stdout 'ANON.md'
 
 # over SSH, a plain key is refused
-! soft repo list
-stderr 'unable to authenticate'
+login-refused-soft
+stdout 'unable to authenticate'
 
 # even when anonymous users may write, they cannot create a repository
 csoft settings anon-access read-write

@@ -14,8 +14,8 @@ exec soft serve &
 ensureserverrunning SSH_PORT
 
 # a plain key is refused while certificate authentication is on
-! soft repo list
-stderr 'unable to authenticate'
+login-refused-soft
+stdout 'unable to authenticate'
 
 # a certificate without an access principal cannot create a repository
 ! nsoft repo create repo1
