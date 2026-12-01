@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/ui/common"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 var tuiSessionCounter = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -44,7 +45,10 @@ func SessionHandler(s ssh.Session) *tea.Program {
 	cmd := s.Command()
 	initialRepo := ""
 	if len(cmd) == 1 {
-		initialRepo = cmd[0]
+		// The repository is named as in a clone URL, so `repo`, `repo.git`
+		// and `/repo` name the same repository. Access is decided, and the
+		// repository opened, for the cleaned-up name.
+		initialRepo = utils.SanitizeRepo(cmd[0])
 	}
 
 	// The caller needs read access to the server's repositories in general,

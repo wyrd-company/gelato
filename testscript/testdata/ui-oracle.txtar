@@ -40,11 +40,32 @@ grep 'Repositories' tui-ghost2.txt
 ! grep 'unauthorized' tui-ghost2.txt
 ! stderr 'unauthorized'
 
-# a collaborator opens it
+# a collaborator opens it, also by the name in a clone URL
 soft repo collab add secret user1 read-only
+soft repo description secret 'the secret repository'
 uui '"    q"' secret
 cp stdout tui-secret3.txt
-grep 'secret' tui-secret3.txt
+grep 'the secret repository' tui-secret3.txt
+uui '"    q"' secret.git
+cp stdout tui-secret4.txt
+grep 'the secret repository' tui-secret4.txt
+uui '"    q"' /secret
+cp stdout tui-secret5.txt
+grep 'the secret repository' tui-secret5.txt
+
+# a name whose cleanup reaches another repository does not open it: beside
+# secret, a private repository is stored as secret.git
+soft repo create tmp -p -d '"the second repository"'
+soft repo rename tmp secret.git.git.git
+soft repo list
+stdout '^secret\.git$'
+uui '"    q"' secret.git.git
+cp stdout tui-second.txt
+grep 'Repositories' tui-second.txt
+! grep 'the second repository' tui-second.txt
+uui '"    q"' secret.git.git.git
+cp stdout tui-second2.txt
+! grep 'the second repository' tui-second2.txt
 
 # stop the server; the last command must succeed so stderr is clean
 soft repo list
