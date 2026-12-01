@@ -8,8 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+
+	"charm.land/log/v2"
+	"github.com/wyrd-company/gelato/pkg/hooks"
 )
 
 // helperExecutable returns the test binary, which runs as a custom hook
@@ -105,4 +110,186 @@ func TestCustomHookHelperProcess(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// recordingHooks records the calls to Gelato's built-in hooks. The built-in
+// update hook is where Gelato sends webhooks, publishes repository events and
+// starts the remote push.
+type recordingHooks struct {
+	preReceive  [][]hooks.HookArg
+	update      []hooks.HookArg
+	postReceive [][]hooks.HookArg
+	postUpdate  [][]string
+}
+
+func (r *recordingHooks) PreReceive(_ context.Context, _ io.Writer, _ io.Writer, _ string, args []hooks.HookArg) {
+	r.preReceive = append(r.preReceive, args)
+}
+
+func (r *recordingHooks) Update(_ context.Context, _ io.Writer, _ io.Writer, _ string, arg hooks.HookArg) {
+	r.update = append(r.update, arg)
+}
+
+func (r *recordingHooks) PostReceive(_ context.Context, _ io.Writer, _ io.Writer, _ string, args []hooks.HookArg) {
+	r.postReceive = append(r.postReceive, args)
+}
+
+func (r *recordingHooks) PostUpdate(_ context.Context, _ io.Writer, _ io.Writer, _ string, args ...string) {
+	r.postUpdate = append(r.postUpdate, args)
+}
+
+const (
+	oldSha = "1111111111111111111111111111111111111111"
+	newSha = "2222222222222222222222222222222222222222"
+)
+
+// hookCase is one run of runHook with a custom hook script.
+type hookCase struct {
+	builtin *recordingHooks
+	path    string
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	log     bytes.Buffer
+}
+
+// newHookCase writes script as the custom hook called name, or no custom
+// hook when script is empty.
+func newHookCase(t *testing.T, name, script string) *hookCase {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("custom hooks are shell scripts")
+	}
+	c := &hookCase{builtin: &recordingHooks{}, path: filepath.Join(t.TempDir(), "hooks", name)}
+	if script != "" {
+		if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.path, []byte(script), 0o755); err != nil { //nolint:gosec // The custom hook must be executable.
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+func (c *hookCase) run(name string, stdin string, args ...string) error {
+	return runHook(context.Background(), hookRun{
+		hooks:          c.builtin,
+		logger:         log.New(&c.log),
+		name:           name,
+		repo:           "repo1",
+		customHookPath: c.path,
+		args:           args,
+		stdin:          strings.NewReader(stdin),
+		stdout:         &c.stdout,
+		stderr:         &c.stderr,
+	})
+}
+
+const (
+	failingHook = "#!/bin/sh\necho \"policy: refused $*\" >&2\ncat >&2\nexit 1\n"
+	passingHook = "#!/bin/sh\necho \"policy: accepted $*\" >&2\ncat >&2\nexit 0\n"
+)
+
+func TestRunHookUpdateDeclinedByCustomHookSkipsBuiltin(t *testing.T) {
+	c := newHookCase(t, hooks.UpdateHook, failingHook)
+	err := c.run(hooks.UpdateHook, "", "refs/heads/main", oldSha, newSha)
+	if !errors.Is(err, ErrCustomHookFailed) {
+		t.Fatalf("runHook error = %v, want ErrCustomHookFailed", err)
+	}
+	if len(c.builtin.update) != 0 {
+		t.Fatalf("built-in update hook ran for a declined update: %v", c.builtin.update)
+	}
+	if !strings.Contains(c.stderr.String(), "policy: refused refs/heads/main "+oldSha+" "+newSha) {
+		t.Fatalf("pusher output = %q, want the custom hook's output", c.stderr.String())
+	}
+}
+
+func TestRunHookUpdateAllowedByCustomHookRunsBuiltin(t *testing.T) {
+	for _, script := range []string{"", passingHook} {
+		c := newHookCase(t, hooks.UpdateHook, script)
+		if err := c.run(hooks.UpdateHook, "", "refs/heads/main", oldSha, newSha); err != nil {
+			t.Fatalf("runHook error = %v", err)
+		}
+		want := []hooks.HookArg{{RefName: "refs/heads/main", OldSha: oldSha, NewSha: newSha}}
+		if !reflect.DeepEqual(c.builtin.update, want) {
+			t.Fatalf("built-in update calls = %v, want %v", c.builtin.update, want)
+		}
+	}
+}
+
+func TestRunHookPreReceiveDeclinedByCustomHookSkipsBuiltin(t *testing.T) {
+	c := newHookCase(t, hooks.PreReceiveHook, failingHook)
+	err := c.run(hooks.PreReceiveHook, oldSha+" "+newSha+" refs/heads/main\n")
+	if !errors.Is(err, ErrCustomHookFailed) {
+		t.Fatalf("runHook error = %v, want ErrCustomHookFailed", err)
+	}
+	if len(c.builtin.preReceive) != 0 {
+		t.Fatalf("built-in pre-receive hook ran for a declined push: %v", c.builtin.preReceive)
+	}
+	if !strings.Contains(c.stderr.String(), oldSha+" "+newSha+" refs/heads/main") {
+		t.Fatalf("pusher output = %q, want the custom hook's input echoed", c.stderr.String())
+	}
+}
+
+func TestRunHookPreReceiveAllowedByCustomHookRunsBuiltin(t *testing.T) {
+	c := newHookCase(t, hooks.PreReceiveHook, passingHook)
+	if err := c.run(hooks.PreReceiveHook, oldSha+" "+newSha+" refs/heads/main\n"); err != nil {
+		t.Fatalf("runHook error = %v", err)
+	}
+	want := [][]hooks.HookArg{{{RefName: "refs/heads/main", OldSha: oldSha, NewSha: newSha}}}
+	if !reflect.DeepEqual(c.builtin.preReceive, want) {
+		t.Fatalf("built-in pre-receive calls = %v, want %v", c.builtin.preReceive, want)
+	}
+}
+
+// Post hooks run after Git has updated the refs, so they cannot decline the
+// push. A failing custom post hook still runs the built-in hook, reports its
+// output and returns a failure for Git to report.
+func TestRunHookPostHooksReportCustomHookFailure(t *testing.T) {
+	c := newHookCase(t, hooks.PostReceiveHook, failingHook)
+	err := c.run(hooks.PostReceiveHook, oldSha+" "+newSha+" refs/heads/main\n")
+	if !errors.Is(err, ErrCustomHookFailed) {
+		t.Fatalf("post-receive error = %v, want ErrCustomHookFailed", err)
+	}
+	if len(c.builtin.postReceive) != 1 {
+		t.Fatalf("built-in post-receive calls = %d, want 1", len(c.builtin.postReceive))
+	}
+	if !strings.Contains(c.stderr.String(), "policy: refused") {
+		t.Fatalf("post-receive output = %q, want the custom hook's output", c.stderr.String())
+	}
+
+	c = newHookCase(t, hooks.PostUpdateHook, failingHook)
+	err = c.run(hooks.PostUpdateHook, "", "refs/heads/main")
+	if !errors.Is(err, ErrCustomHookFailed) {
+		t.Fatalf("post-update error = %v, want ErrCustomHookFailed", err)
+	}
+	if !reflect.DeepEqual(c.builtin.postUpdate, [][]string{{"refs/heads/main"}}) {
+		t.Fatalf("built-in post-update calls = %v, want one for refs/heads/main", c.builtin.postUpdate)
+	}
+	if !strings.Contains(c.stderr.String(), "policy: refused refs/heads/main") {
+		t.Fatalf("post-update output = %q, want the custom hook's output", c.stderr.String())
+	}
+}
+
+// A custom hook that cannot start declines the update with the fixed error.
+// The pusher's output names no server path; the server log has the details.
+func TestRunHookCustomHookThatCannotStart(t *testing.T) {
+	c := newHookCase(t, hooks.UpdateHook, "#!/nonexistent/interpreter\n")
+	err := c.run(hooks.UpdateHook, "", "refs/heads/main", oldSha, newSha)
+	if !errors.Is(err, ErrCustomHookFailed) || err.Error() != "custom hook failed" {
+		t.Fatalf("runHook error = %v, want %q", err, "custom hook failed")
+	}
+	if len(c.builtin.update) != 0 {
+		t.Fatalf("built-in update hook ran for a declined update: %v", c.builtin.update)
+	}
+	dir := filepath.Dir(filepath.Dir(c.path))
+	for _, out := range []string{c.stdout.String(), c.stderr.String()} {
+		if strings.Contains(out, dir) {
+			t.Fatalf("pusher output names the server path: %q", out)
+		}
+	}
+	logged := c.log.String()
+	if !strings.Contains(logged, "failed to run custom hook") || !strings.Contains(logged, c.path) {
+		t.Fatalf("server log = %q, want the failure with the hook's path", logged)
+	}
 }
