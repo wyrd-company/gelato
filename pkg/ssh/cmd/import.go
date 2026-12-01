@@ -19,6 +19,7 @@ func importCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "import REPOSITORY REMOTE",
 		Short:             "Import a new repository from remote",
+		Long:              "Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.",
 		Args:              cobra.ExactArgs(2),
 		PersistentPreRunE: checkIfCollab,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -43,7 +44,7 @@ func importCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; ssh remotes are refused), when LFS is enabled on the server")
+	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; an ssh remote is refused unless --lfs-endpoint is given, which takes precedence), when LFS is enabled on the server")
 	cmd.Flags().StringVarP(&lfsEndpoint, "lfs-endpoint", "", "", "fetch Git LFS objects from this http or https repository URL instead of the remote, when LFS is enabled on the server")
 	cmd.Flags().BoolVarP(&mirror, "mirror", "m", false, "mirror the repository")
 	cmd.Flags().BoolVarP(&private, "private", "p", false, "make the repository private")

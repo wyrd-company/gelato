@@ -18,8 +18,9 @@ import (
 
 // Command is the browse command.
 var Command = &cobra.Command{
-	Use:   "browse PATH",
+	Use:   "browse [PATH]",
 	Short: "Browse a repository",
+	Long:  "Browse a repository in a terminal interface: the Git repository at PATH, or in the current directory.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		rp := "."

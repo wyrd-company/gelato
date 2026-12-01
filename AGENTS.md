@@ -34,7 +34,9 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 ```tree
 .
 ├── cmd/soft/                   # Builds the gelato binary, including the serve, browse, and hook commands
+├── docs/user/reference/        # Generated reference pages and message definition copies; never edit by hand
 ├── git/                        # Repository and Git object helpers shared across the server
+├── internal/docgen/            # Generates docs/user/reference/ from the commands, configuration and messages
 ├── pkg/
 │   ├── backend/hooks.go        # Receive hooks and remote pushes
 │   ├── certauth/               # OpenBao trust and certificate principal interpretation
@@ -48,5 +50,6 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 ```
 
 - Check Go and TypeScript message definitions against each other when either changes. CI checks each package separately.
+- Run `task docs:generate` after changing a command, a flag, a setting, a message definition or their doc comments, and commit the result. `task check` fails until the reference matches the source.
 - Start the server locally with `task dev`.
 - Run the same checks as CI with `task check`. Use `task --list` to see the available tasks.

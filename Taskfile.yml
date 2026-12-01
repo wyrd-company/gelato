@@ -60,6 +60,7 @@ tasks:
     cmds:
       - task: check:intentional
       - task: lint
+      - task: check:docs
       - task: test
       - task: build
       - task: build:image
@@ -68,6 +69,16 @@ tasks:
     desc: Validate the release configuration, intents and version projections
     cmds:
       - intentional check
+
+  check:docs:
+    desc: Fail when docs/user/reference/ differs from what the source generates
+    cmds:
+      - go run ./internal/docgen -check
+
+  docs:generate:
+    desc: Generate the reference pages and message definitions in docs/user/reference/
+    cmds:
+      - go run ./internal/docgen
 
   build:
     desc: Build the server binary and npm package in dist/
