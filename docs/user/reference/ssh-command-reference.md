@@ -10,7 +10,9 @@ The Gelato server runs these commands over SSH:
 ssh -p <port> <host> <command>
 ```
 
-`<host>` is the Gelato server and `<port>` is its SSH port, `23231` unless [`ssh.listen_addr`](configuration-reference.md) sets another. Without a command, the server shows its terminal interface.
+`<host>` is the Gelato server and `<port>` is its SSH port, `23231` unless [`ssh.listen_addr`](configuration-reference.md) sets another.
+
+The server runs a command only in a session without a terminal, which `ssh` opens when you give it a command. A session with a terminal, which `ssh` opens when you give no command or pass `-t`, shows the terminal interface instead. Without a command or a terminal, as with `ssh -T`, the server prints the list of commands.
 
 Every command accepts `-h` or `--help`, which prints its help. `help <command>` prints the help of `<command>`.
 

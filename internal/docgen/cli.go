@@ -87,7 +87,10 @@ func sshPage(cfg *configReference) ([]byte, error) {
 	b := page("SSH command reference", "pkg/ssh/cmd")
 	b.WriteString("\nThe Gelato server runs these commands over SSH:\n\n")
 	b.WriteString("```bash\nssh -p <port> <host> <command>\n```\n\n")
-	fmt.Fprintf(b, "`<host>` is the Gelato server and `<port>` is its SSH port, `%s` unless %s sets another. Without a command, the server shows its terminal interface.\n\n", port, mustLink(cfg, "ssh.listen_addr"))
+	fmt.Fprintf(b, "`<host>` is the Gelato server and `<port>` is its SSH port, `%s` unless %s sets another.\n\n", port, mustLink(cfg, "ssh.listen_addr"))
+	b.WriteString("The server runs a command only in a session without a terminal, which `ssh` opens when you give it a command. " +
+		"A session with a terminal, which `ssh` opens when you give no command or pass `-t`, shows the terminal interface instead. " +
+		"Without a command or a terminal, as with `ssh -T`, the server prints the list of commands.\n\n")
 	b.WriteString("Every command accepts `-h` or `--help`, which prints its help. `help <command>` prints the help of `<command>`.\n")
 
 	cmds, err := publicCommands(tree)
