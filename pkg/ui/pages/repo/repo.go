@@ -188,13 +188,20 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg, tea.MouseClickMsg:
 		// A tab chosen with the keyboard or the mouse is shown once its
-		// read check passes; until then the tabs stay as they were.
-		before := r.tabs.Active()
-		t, cmd := r.tabs.Update(msg)
+		// read check passes; until then the tabs show the tab shown
+		// before. Keyboard navigation starts from the tab waiting for
+		// its check, if there is one.
+		from := r.activeTab
+		if r.pendingTab >= 0 {
+			from = r.pendingTab
+		}
+		t, _ := r.tabs.Update(tabs.SelectTabMsg(from))
+		t, cmd := t.(*tabs.Tabs).Update(msg)
 		r.tabs = t.(*tabs.Tabs)
-		if after := r.tabs.Active(); after != before {
-			t, _ := r.tabs.Update(tabs.SelectTabMsg(before))
-			r.tabs = t.(*tabs.Tabs)
+		after := r.tabs.Active()
+		t, _ = r.tabs.Update(tabs.SelectTabMsg(r.activeTab))
+		r.tabs = t.(*tabs.Tabs)
+		if after != from {
 			cmds = append(cmds, r.requestTab(after))
 		} else if cmd != nil {
 			cmds = append(cmds, cmd)

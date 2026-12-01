@@ -224,3 +224,57 @@ func TestUITabWaitsForTheReadCheck(t *testing.T) {
 		})
 	}
 }
+
+// openForReader opens the UI of a session signed in as a read-only
+// collaborator on secret, with content in secret and open, and opens secret.
+func openForReader(t *testing.T) (*uiTest, *UI) {
+	t.Helper()
+	u := newUITest(t)
+	for _, name := range []string{"secret", "open"} {
+		addContent(t, filepath.Join(u.cfg.DataPath, "repos", name+".git"))
+		if err := u.be.SetDescription(u.ownerCtx, name, "the "+name+" repository"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui := u.newUI(u.sessionCtx(t, func(pk gossh.PublicKey) proto.User {
+		user, err := u.be.CreateUser(u.ctx, "reader", proto.UserOptions{PublicKeys: []gossh.PublicKey{pk}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := u.be.AddCollaborator(u.ownerCtx, "secret", "reader", access.ReadOnlyAccess); err != nil {
+			t.Fatal(err)
+		}
+		return user
+	}))
+	pump(ui, ui.setRepoCmd("secret"))
+	if view := render(ui); !strings.Contains(view, readmeMarker) || !strings.Contains(view, "the secret repository") {
+		t.Fatalf("secret is not shown:\n%s", view)
+	}
+	return u, ui
+}
+
+// Keyboard navigation moves from the tab waiting for its check: two Tab
+// presses before either check finishes choose the tab after the next one,
+// which is shown once its own check passes.
+func TestUITabKeysMoveFromTheTabWaitingForItsCheck(t *testing.T) {
+	_, ui := openForReader(t)
+
+	_, first := ui.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	_, second := ui.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if view := render(ui); !strings.Contains(view, "loading") || strings.Contains(view, filesMarker) || strings.Contains(view, commitMarker) {
+		t.Errorf("while the checks run, the UI shows:\n%s\nwant it loading, with no tab", view)
+	}
+	pump(ui, tea.Batch(first, second))
+	if view := render(ui); !strings.Contains(view, commitMarker) || strings.Contains(view, "loading") {
+		t.Errorf("after both checks, the UI shows:\n%s\nwant the Commits tab", view)
+	}
+
+	// Shift+Tab moves back from the tab waiting for its check in the same
+	// way.
+	_, first = ui.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	_, second = ui.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	pump(ui, tea.Batch(first, second))
+	if view := render(ui); !strings.Contains(view, readmeMarker) {
+		t.Errorf("after two Shift+Tab presses, the UI shows:\n%s\nwant the Readme tab", view)
+	}
+}
