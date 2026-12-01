@@ -2,13 +2,10 @@ package git
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"path"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -19,6 +16,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/lfsobject"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/storage"
 	"github.com/wyrd-company/gelato/pkg/store"
@@ -109,7 +107,6 @@ func LFSTransfer(ctx context.Context, cmd ServiceCommand) error {
 		return err
 	}
 
-	repoID := strconv.FormatInt(repo.ID(), 10)
 	cfg := config.FromContext(ctx)
 	processor := transfer.NewProcessor(handler, &lfsTransfer{
 		ctx:     ctx,
@@ -117,12 +114,22 @@ func LFSTransfer(ctx context.Context, cmd ServiceCommand) error {
 		dbx:     db.FromContext(ctx),
 		store:   store.FromContext(ctx),
 		logger:  logger,
-		storage: storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID)),
+		storage: newLFSStorage(lfsobject.Root(cfg.DataPath, repo.ID())),
 		repo:    repo,
 		access:  access.FromContext(ctx),
 	}, &lfsLogger{logger})
 
 	return processor.ProcessCommands(op)
+}
+
+// newLFSStorage returns the LFS storage at root. Tests replace it.
+var newLFSStorage = func(root string) storage.Storage {
+	return storage.NewLocalStorage(root)
+}
+
+// lookup returns the state of the object oid in the repository.
+func (t *lfsTransfer) lookup(oid string) (lfsobject.State, error) {
+	return lfsobject.Lookup(t.ctx, t.dbx, t.store, t.storage, t.repo.ID(), oid)
 }
 
 // Batch implements transfer.Backend.
@@ -143,20 +150,15 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 	}
 
 	for i := range pointers {
-		obj, err := t.store.GetLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), pointers[i].Oid)
-		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-			return pointers, db.WrapError(err)
-		}
-
-		exists, err := t.storage.Exists(path.Join("objects", pointers[i].RelativePath()))
+		state, err := t.lookup(pointers[i].Oid)
 		if err != nil {
 			return pointers, err
 		}
 
-		// An object is present once an upload has recorded it. A stored file
-		// with no record is left from an upload that did not finish: it is
-		// not served, and the next upload replaces it.
-		pointers[i].Present = exists && obj.ID != 0
+		// An object is present once it is recorded with the size asked for
+		// and stored with that size. Anything else, such as a stored file
+		// with no record, is not served, and the next upload replaces it.
+		pointers[i].Present = state.Present && state.Record.Size == pointers[i].Size
 	}
 
 	return pointers, nil
@@ -173,19 +175,16 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 		return nil, 0, errInvalidOid
 	}
 
-	if _, err := t.store.GetLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), oid); err != nil {
-		if errors.Is(err, db.ErrRecordNotFound) {
-			// Only recorded objects are served; see Batch.
-			return nil, 0, fs.ErrNotExist
-		}
-		return nil, 0, db.WrapError(err)
+	state, err := t.lookup(oid)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !state.Present {
+		// Only present objects are served; see Batch.
+		return nil, 0, fs.ErrNotExist
 	}
 
-	cfg := config.FromContext(t.ctx)
-	repoID := strconv.FormatInt(t.repo.ID(), 10)
-	strg := storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID))
-	pointer := transfer.Pointer{Oid: oid}
-	obj, err := strg.Open(path.Join("objects", pointer.RelativePath()))
+	obj, err := t.storage.Open(lfsobject.ObjectName(oid))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -196,7 +195,9 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 	return obj, stat.Size(), nil
 }
 
-// Upload implements transfer.Backend.
+// Upload implements transfer.Backend. An object already present with the
+// size given is skipped; any other upload replaces what is stored and
+// recorded for the object once its content matches; see lfsobject.Store.
 func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Args) (err error) {
 	if r == nil {
 		return fmt.Errorf("no reader: %w", transfer.ErrMissingData)
@@ -213,54 +214,23 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 		return errInvalidOid
 	}
 
-	tempDir := "incomplete"
-	randBytes := make([]byte, 12)
-	if _, err := rand.Read(randBytes); err != nil {
-		return err
-	}
-
-	tempName := fmt.Sprintf("%s%x", oid, randBytes)
-	tempName = path.Join(tempDir, tempName)
-
-	// Whatever stops the upload (an aborted stream, content that does not
-	// match the object ID, a failed database write), the temp file goes.
-	defer func() {
-		if err == nil {
-			return
-		}
-		if rerr := t.storage.Delete(tempName); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			t.logger.Errorf("error removing incomplete object: %v", rerr)
-		}
-	}()
-
-	written, err := t.storage.Put(tempName, r)
+	state, err := t.lookup(oid)
 	if err != nil {
-		t.logger.Errorf("error putting object: %v", err)
+		t.logger.Errorf("error looking up object: %v", err)
 		return err
 	}
-
-	pointer := transfer.Pointer{
-		Oid: oid,
-	}
-	if size > 0 {
-		pointer.Size = size
-	} else {
-		pointer.Size = written
+	if state.Present && state.Record.Size == size {
+		discard(r)
+		return nil
 	}
 
-	if err := t.store.CreateLFSObject(t.ctx, t.dbx, t.repo.ID(), pointer.Oid, pointer.Size); err != nil {
-		return db.WrapError(err)
-	}
-
-	// Rename takes names relative to the storage root, not the absolute path
-	// the temp file happens to live at.
-	expectedPath := path.Join("objects", pointer.RelativePath())
-	if err := t.storage.Rename(tempName, expectedPath); err != nil {
-		t.logger.Errorf("error renaming object: %v", err)
-		_ = t.store.DeleteLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), pointer.Oid)
+	if _, err := lfsobject.Store(t.ctx, t.dbx, t.store, t.storage, t.repo.ID(), oid, size, 0, r); err != nil {
+		if errors.Is(err, lfsobject.ErrMismatch) {
+			return fmt.Errorf("%w: %w", transfer.ErrCorruptData, err)
+		}
+		t.logger.Errorf("error storing object: %v", err)
 		return err
 	}
-
 	return nil
 }
 
@@ -281,17 +251,17 @@ func (t *lfsTransfer) Verify(oid string, size int64, _ transfer.Args) (transfer.
 		return transfer.NewStatus(transfer.StatusConflict, "invalid OID format"), nil
 	}
 
-	obj, err := t.store.GetLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), oid)
+	state, err := t.lookup(oid)
 	if err != nil {
-		if errors.Is(err, db.ErrRecordNotFound) {
-			return transfer.NewStatus(transfer.StatusNotFound, "object not found"), nil
-		}
 		t.logger.Errorf("error getting object: %v", err)
 		return nil, err
 	}
+	if !state.Present {
+		return transfer.NewStatus(transfer.StatusNotFound, "object not found"), nil
+	}
 
-	if obj.Size != size {
-		t.logger.Errorf("size mismatch: %d != %d", obj.Size, size)
+	if state.Record.Size != size {
+		t.logger.Errorf("size mismatch: %d != %d", state.Record.Size, size)
 		return transfer.NewStatus(transfer.StatusConflict, "size mismatch"), nil
 	}
 

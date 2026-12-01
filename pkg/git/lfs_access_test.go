@@ -455,8 +455,7 @@ func TestLFSTransferLocksNeedAStoredUser(t *testing.T) {
 
 // TestLFSTransferRemovesIncompleteUploads checks that an upload that does not
 // complete leaves no file behind: content that does not match its object ID
-// or size, an object that is already recorded, and a session that ends in
-// the middle of the content.
+// or size, and a session that ends in the middle of the content.
 func TestLFSTransferRemovesIncompleteUploads(t *testing.T) {
 	f := newTransferFixture(t)
 	data := "lfs object\n"
@@ -469,15 +468,6 @@ func TestLFSTransferRemovesIncompleteUploads(t *testing.T) {
 	wantAnswer(t, "put-object, wrong size", got[1], 400, "")
 	f.assertNotStored(t, oidOf("other content\n"))
 	f.assertNotStored(t, oidOf(data))
-
-	// A record with no file, which the upload cannot add again.
-	recorded := "recorded object\n"
-	if err := f.store.CreateLFSObject(f.ctx, f.dbx, f.repo.ID(), oidOf(recorded), int64(len(recorded))); err != nil {
-		t.Fatal(err)
-	}
-	got = f.session(t, f.owner, access.AdminAccess, lfs.OperationUpload, putData(recorded))
-	wantAnswer(t, "put-object, already recorded", got[0], 500, "")
-	f.assertNoIncompleteUploads(t)
 
 	// The session ends partway through the content.
 	ctx := proto.WithUserContext(f.ctx, f.owner)

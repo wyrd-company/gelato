@@ -1,0 +1,262 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/matryer/is"
+	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
+)
+
+// lfsRepoFixture is a public repository with a writer and a reader, each
+// with an access token, and the real Git router.
+type lfsRepoFixture struct {
+	ctx                 context.Context
+	store               store.Store
+	repo                proto.Repository
+	writer, reader      string
+	router              http.Handler
+	objects, incomplete string
+}
+
+func newLFSRepoFixture(t *testing.T) *lfsRepoFixture {
+	t.Helper()
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	writer, err := be.CreateAccessToken(ctx, owner, "writer", time.Time{})
+	is.NoErr(err)
+	readerUser, err := be.CreateUser(ctx, "reader", proto.UserOptions{})
+	is.NoErr(err)
+	reader, err := be.CreateAccessToken(ctx, readerUser, "reader", time.Time{})
+	is.NoErr(err)
+
+	root := filepath.Join(config.FromContext(ctx).DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+	return &lfsRepoFixture{
+		ctx:        ctx,
+		store:      datastore,
+		repo:       repo,
+		writer:     "token " + writer,
+		reader:     "token " + reader,
+		router:     lfsTestRouter(ctx),
+		objects:    filepath.Join(root, "objects"),
+		incomplete: filepath.Join(root, "incomplete"),
+	}
+}
+
+func (f *lfsRepoFixture) objectPath(oid string) string {
+	return filepath.Join(f.objects, filepath.FromSlash(lfs.Pointer{Oid: oid}.RelativePath()))
+}
+
+// storeFile writes content at the object's name, with no record.
+func (f *lfsRepoFixture) storeFile(t *testing.T, oid, content string) {
+	t.Helper()
+	p := f.objectPath(oid)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *lfsRepoFixture) record(t *testing.T, oid string, size int) {
+	t.Helper()
+	if err := f.store.CreateLFSObject(f.ctx, db.FromContext(f.ctx), f.repo.ID(), oid, int64(size)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertStored checks that the object is stored with content and recorded
+// with its size, and that nothing is left staged.
+func (f *lfsRepoFixture) assertStored(t *testing.T, content string) {
+	t.Helper()
+	oid := oidOf(content)
+	if got, err := os.ReadFile(f.objectPath(oid)); err != nil || string(got) != content {
+		t.Errorf("stored object = %q, %v; want %q", got, err, content)
+	}
+	obj, err := f.store.GetLFSObjectByOid(f.ctx, db.FromContext(f.ctx), f.repo.ID(), oid)
+	if err != nil || obj.Size != int64(len(content)) {
+		t.Errorf("record = %+v, %v; want size %d", obj, err, len(content))
+	}
+	f.assertNothingStaged(t)
+}
+
+func (f *lfsRepoFixture) assertNothingStaged(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir(f.incomplete)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		t.Errorf("incomplete upload left behind: %s", e.Name())
+	}
+}
+
+// batch sends a batch request for one object and returns its answer.
+func (f *lfsRepoFixture) batch(t *testing.T, authorization, operation, oid string, size int) *lfs.ObjectResponse {
+	t.Helper()
+	body, err := json.Marshal(lfs.BatchRequest{
+		Operation: operation,
+		Objects:   []lfs.Pointer{{Oid: oid, Size: int64(size)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := lfsRequest(f.ctx, f.router, http.MethodPost, "/shared-name.git/info/lfs/objects/batch", authorization, lfs.MediaType, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch %s: got status %d: %s", operation, w.Code, w.Body.String())
+	}
+	var resp lfs.BatchResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil || len(resp.Objects) != 1 {
+		t.Fatalf("batch %s: %v, %d objects", operation, err, len(resp.Objects))
+	}
+	return resp.Objects[0]
+}
+
+func (f *lfsRepoFixture) download(authorization, oid string) *httptest.ResponseRecorder {
+	return lfsRequest(f.ctx, f.router, http.MethodGet, "/shared-name.git/info/lfs/objects/basic/"+oid, authorization, "", "")
+}
+
+func (f *lfsRepoFixture) verify(authorization, oid string, size int) *httptest.ResponseRecorder {
+	return lfsRequest(f.ctx, f.router, http.MethodPost, "/shared-name.git/info/lfs/objects/basic/verify", authorization, lfs.MediaType,
+		`{"oid":"`+oid+`","size":`+strconv.Itoa(size)+`}`)
+}
+
+func (f *lfsRepoFixture) upload(authorization, content string) *httptest.ResponseRecorder {
+	return basicUpload(f.ctx, f.router, "/shared-name.git/info/lfs/objects/basic/"+oidOf(content), authorization, content)
+}
+
+// TestLFSBasicUploadRepairsObjects checks objects whose record and stored
+// file disagree: a record with no file, a record of another size than the
+// stored object (as an older version could make), and a stored file of
+// another size than its record. Such an object is not offered, served or
+// verified, and a basic upload stores it and corrects its record.
+func TestLFSBasicUploadRepairsObjects(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, data string)
+	}{
+		{"record with no file", func(t *testing.T, data string) {
+			f.record(t, oidOf(data), len(data))
+		}},
+		{"record of another size", func(t *testing.T, data string) {
+			f.record(t, oidOf(data), 999)
+			f.storeFile(t, oidOf(data), data)
+		}},
+		{"file of another size", func(t *testing.T, data string) {
+			f.record(t, oidOf(data), len(data))
+			f.storeFile(t, oidOf(data), data[:3])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := "object for " + tc.name + "\n"
+			oid, size := oidOf(data), len(data)
+			tc.setup(t, data)
+
+			if got := f.batch(t, f.reader, lfs.OperationDownload, oid, size); got.Error == nil || got.Error.Code != http.StatusNotFound {
+				t.Errorf("download batch: got actions %v and error %+v, want 404", got.Actions, got.Error)
+			}
+			if w := f.download(f.reader, oid); w.Code != http.StatusNotFound {
+				t.Errorf("basic download: got status %d, want 404: %q", w.Code, w.Body.String())
+			}
+			if w := f.verify(f.writer, oid, size); w.Code != http.StatusNotFound {
+				t.Errorf("verify: got status %d, want 404: %q", w.Code, w.Body.String())
+			}
+
+			if w := f.upload(f.writer, data); w.Code != http.StatusOK {
+				t.Fatalf("upload: got status %d, want 200: %s", w.Code, w.Body.String())
+			}
+			f.assertStored(t, data)
+			if w := f.verify(f.writer, oid, size); w.Code != http.StatusOK {
+				t.Errorf("verify after the upload: got status %d, want 200: %q", w.Code, w.Body.String())
+			}
+			if w := f.download(f.reader, oid); w.Code != http.StatusOK || w.Body.String() != data {
+				t.Errorf("basic download after the upload: got status %d, %q; want 200 %q", w.Code, w.Body.String(), data)
+			}
+		})
+	}
+}
+
+// TestLFSBasicUploadSkipsPresentObjects checks that uploading an object that
+// is already present succeeds and leaves it as it was.
+func TestLFSBasicUploadSkipsPresentObjects(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	data := "present object\n"
+	for i := range 2 {
+		if w := f.upload(f.writer, data); w.Code != http.StatusOK {
+			t.Fatalf("upload %d: got status %d, want 200: %s", i+1, w.Code, w.Body.String())
+		}
+		f.assertStored(t, data)
+	}
+}
+
+// TestLFSBasicVerifyAnswersEveryCase checks that basic verify answers with an
+// error, and not an empty success, when the stored file's size differs from
+// the record, whether or not the size asked about is the recorded one.
+func TestLFSBasicVerifyAnswersEveryCase(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	data := "verified object\n"
+	oid := oidOf(data)
+	f.record(t, oid, len(data))
+	f.storeFile(t, oid, data[:3])
+
+	for _, size := range []int{len(data), 3} {
+		w := f.verify(f.writer, oid, size)
+		if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "object not found") {
+			t.Errorf("verify size %d: got status %d, %q; want 404 object not found", size, w.Code, w.Body.String())
+		}
+	}
+}
+
+// failingDelete is a store whose deletes of LFS object records fail.
+type failingDelete struct{ store.Store }
+
+func (failingDelete) DeleteLFSObjectByOid(context.Context, db.Handler, int64, string) error {
+	return errors.New("database unavailable")
+}
+
+// TestLFSBasicUploadRecordsOnlyStoredObjects checks that a basic upload
+// whose file cannot be put in place leaves no record, even when removing a
+// record fails too.
+func TestLFSBasicUploadRecordsOnlyStoredObjects(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	data := "object with nowhere to go\n"
+	oid := oidOf(data)
+
+	// A file where the object's first directory belongs makes the rename fail.
+	if err := os.MkdirAll(f.objects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.objects, oid[:2]), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := store.WithContext(f.ctx, failingDelete{f.store})
+	w := basicUpload(ctx, lfsTestRouter(ctx), "/shared-name.git/info/lfs/objects/basic/"+oid, f.writer, data)
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("upload: got status %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if obj, err := f.store.GetLFSObjectByOid(f.ctx, db.FromContext(f.ctx), f.repo.ID(), oid); err == nil {
+		t.Errorf("object recorded with size %d, but not stored", obj.Size)
+	}
+	f.assertNothingStaged(t)
+}

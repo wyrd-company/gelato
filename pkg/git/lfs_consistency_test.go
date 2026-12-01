@@ -1,0 +1,154 @@
+package git
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/proto"
+)
+
+// objectPath is where the repository stores the object oid.
+func (f *transferFixture) objectPath(oid string) string {
+	return filepath.Join(f.root, "objects", filepath.FromSlash(lfs.Pointer{Oid: oid}.RelativePath()))
+}
+
+// storeFile writes content at the object's name, with no record.
+func (f *transferFixture) storeFile(t *testing.T, oid, content string) {
+	t.Helper()
+	p := f.objectPath(oid)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// record records the object oid with the given size.
+func (f *transferFixture) record(t *testing.T, oid string, size int) {
+	t.Helper()
+	if err := f.store.CreateLFSObject(f.ctx, f.dbx, f.repo.ID(), oid, int64(size)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertStored checks that the object is stored with content and recorded
+// with its size, once, and that no incomplete upload is left behind.
+func (f *transferFixture) assertStored(t *testing.T, content string) {
+	t.Helper()
+	oid := oidOf(content)
+	if got, err := os.ReadFile(f.objectPath(oid)); err != nil || string(got) != content {
+		t.Errorf("stored object = %q, %v; want %q", got, err, content)
+	}
+	obj, err := f.store.GetLFSObjectByOid(f.ctx, f.dbx, f.repo.ID(), oid)
+	if err != nil || obj.Size != int64(len(content)) {
+		t.Errorf("record = %+v, %v; want size %d", obj, err, len(content))
+	}
+	objs, err := f.store.GetLFSObjects(f.ctx, f.dbx, f.repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, o := range objs {
+		if o.Oid == oid {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("object recorded %d times, want once", n)
+	}
+	f.assertNoIncompleteUploads(t)
+}
+
+// writers are the callers who may write to the repository and reach an LFS
+// transfer session over SSH: a user signed in with a plain key, and a user
+// signed in with a certificate.
+func (f *transferFixture) writers(t *testing.T) map[string]proto.User {
+	t.Helper()
+	return map[string]proto.User{
+		"user":        f.user(t, "writer"),
+		"certificate": certificateIdentity("certwriter", "repo:repo1:write"),
+	}
+}
+
+// TestLFSTransferUploadRepairsObjects checks objects whose record and
+// stored file disagree: a record with no file, a record of another size
+// than the stored object (as an older version could make), and a stored
+// file of another size than its record. Such an object is not offered,
+// served or verified; an upload batch asks for it; and an upload by a user
+// or a certificate identity with write access stores it and corrects its
+// record.
+func TestLFSTransferUploadRepairsObjects(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *transferFixture, data string)
+	}{
+		{"record with no file", func(t *testing.T, f *transferFixture, data string) {
+			f.record(t, oidOf(data), len(data))
+		}},
+		{"record of another size", func(t *testing.T, f *transferFixture, data string) {
+			f.record(t, oidOf(data), 999)
+			f.storeFile(t, oidOf(data), data)
+		}},
+		{"file of another size", func(t *testing.T, f *transferFixture, data string) {
+			f.record(t, oidOf(data), len(data))
+			f.storeFile(t, oidOf(data), data[:3])
+		}},
+	} {
+		f := newTransferFixture(t)
+		reader := f.user(t, "reader")
+		for who, writer := range f.writers(t) {
+			t.Run(tc.name+"/"+who, func(t *testing.T) {
+				data := "object for " + tc.name + " by " + who + "\n"
+				oid, size := oidOf(data), len(data)
+				tc.setup(t, f, data)
+
+				got := f.session(t, reader, access.ReadOnlyAccess, lfs.OperationDownload,
+					batchCmd(oid, size),
+					getObject(oid),
+					verifyObject(oid, size),
+				)
+				wantAnswer(t, "download batch", got[0], 200, oid+" "+strconv.Itoa(size)+" noop")
+				wantAnswer(t, "get-object", got[1], 404, "")
+				wantAnswer(t, "verify-object", got[2], 404, "")
+
+				got = f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload,
+					batchCmd(oid, size),
+					putData(data),
+					verifyObject(oid, size),
+				)
+				wantAnswer(t, "upload batch", got[0], 200, oid+" "+strconv.Itoa(size)+" upload")
+				wantAnswer(t, "put-object", got[1], 200, "")
+				wantAnswer(t, "verify-object", got[2], 200, "")
+				f.assertStored(t, data)
+			})
+		}
+	}
+}
+
+// TestLFSTransferUploadSkipsPresentObjects checks that uploading an object
+// that is already present, by a user or a certificate identity with write
+// access, succeeds and leaves it as it was.
+func TestLFSTransferUploadSkipsPresentObjects(t *testing.T) {
+	f := newTransferFixture(t)
+	for who, writer := range f.writers(t) {
+		t.Run(who, func(t *testing.T) {
+			data := "present object for " + who + "\n"
+			got := f.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload,
+				putData(data),
+				batchCmd(oidOf(data), len(data)),
+				putData(data),
+				verifyObject(oidOf(data), len(data)),
+			)
+			wantAnswer(t, "first put-object", got[0], 200, "")
+			wantAnswer(t, "upload batch", got[1], 200, oidOf(data)+" "+strconv.Itoa(len(data))+" noop")
+			wantAnswer(t, "second put-object", got[2], 200, "")
+			wantAnswer(t, "verify-object", got[3], 200, "")
+			f.assertStored(t, data)
+		})
+	}
+}

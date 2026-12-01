@@ -693,3 +693,65 @@ func TestDeleteRepositoryRemovesLFSStorage(t *testing.T) {
 		t.Errorf("the other repository holds %d LFS files, want %d", got, len(objects))
 	}
 }
+
+// TestStoreRepoMissingLFSObjectsRepairsSizeMismatches checks objects whose
+// record and stored file disagree with each other or with the pointer: a
+// record of another size than the pointer's (as an older version could
+// make), and a stored file of another size than its record. Each is fetched
+// again, stored, and recorded once with the pointer's size.
+func TestStoreRepoMissingLFSObjectsRepairsSizeMismatches(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, be *Backend, repo proto.Repository, name string, o lfsObject)
+	}{
+		{"record of another size", func(t *testing.T, be *Backend, repo proto.Repository, name string, o lfsObject) {
+			if err := be.store.CreateLFSObject(be.ctx, be.db, repo.ID(), o.pointer.Oid, 999); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, name, o.content)
+		}},
+		{"file of another size", func(t *testing.T, be *Backend, repo proto.Repository, name string, o lfsObject) {
+			if err := be.store.CreateLFSObject(be.ctx, be.db, repo.ID(), o.pointer.Oid, o.pointer.Size); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, name, o.content[:3])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, cfg := newImportBackend(t)
+			objects := lfsObjects("mismatch", 1)
+			o := objects[0]
+			repo := repositoryWithLFSPointers(t, be, "lfs-mismatch", objects)
+			name := lfsObjectPath(cfg, repo, o.pointer)
+			tc.setup(t, be, repo, name, o)
+
+			client := &fakeLFSClient{answer: answerWith(objects)}
+			if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+				t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+			}
+			if got := requestedOids(client); len(got) != 1 || got[0] != o.pointer.Oid {
+				t.Errorf("requested %v, want %s", got, o.pointer.Oid)
+			}
+			if got, err := os.ReadFile(name); err != nil || string(got) != o.content {
+				t.Errorf("stored object = %q, %v; want %q", got, err, o.content)
+			}
+			recorded, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recorded) != 1 || recorded[0].Size != o.pointer.Size {
+				t.Errorf("records = %+v, want one of size %d", recorded, o.pointer.Size)
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

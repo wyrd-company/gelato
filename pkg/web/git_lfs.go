@@ -1,18 +1,12 @@
 package web
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,6 +19,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/lfsobject"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/storage"
 	"github.com/wyrd-company/gelato/pkg/store"
@@ -122,28 +117,19 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			exist, err := strg.Exists(path.Join("objects", o.RelativePath()))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				logger.Error("error getting object stat", "oid", o.Oid, "repo", name, "err", err)
+			state, err := lfsobject.Lookup(ctx, dbx, datastore, strg, repo.ID(), o.Oid)
+			if err != nil {
+				logger.Error("error getting object", "oid", o.Oid, "repo", name, "err", err)
 				renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 					Message: "internal server error",
 				})
 				return
 			}
 
-			obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), o.Oid)
-			if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-				logger.Error("error getting object from database", "oid", o.Oid, "repo", name, "err", err)
-				renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-					Message: "internal server error",
-				})
-				return
-			}
-
-			// An object exists once an upload has recorded it. A stored file
-			// with no record is left from an upload that did not finish: it is
-			// not served, and the next upload replaces it.
-			if !exist || obj.ID == 0 {
+			// An object exists once it is recorded and stored with the
+			// recorded size. Anything else, such as a stored file with no
+			// record, is not served, and the next upload replaces it.
+			if !state.Present {
 				objects = append(objects, &lfs.ObjectResponse{
 					Pointer: o,
 					Error: &lfs.ObjectError{
@@ -151,7 +137,7 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 						Message: "object not found",
 					},
 				})
-			} else if obj.Size != o.Size {
+			} else if state.Record.Size != o.Size {
 				objects = append(objects, &lfs.ObjectResponse{
 					Pointer: o,
 					Error: &lfs.ObjectError{
@@ -269,23 +255,23 @@ func serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request) {
 	repoID := strconv.FormatInt(repo.ID(), 10)
 	strg := storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID))
 
-	obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid)
-	if errors.Is(err, db.ErrRecordNotFound) {
-		// Only recorded objects are served; see serviceLfsBatch.
-		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
-			Message: "object not found",
-		})
-		return
-	} else if err != nil {
-		logger.Error("error getting object from database", "oid", oid, "repo", repo.Name(), "err", err)
+	state, err := lfsobject.Lookup(ctx, dbx, datastore, strg, repo.ID(), oid)
+	if err != nil {
+		logger.Error("error getting object", "oid", oid, "repo", repo.Name(), "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
 		})
 		return
 	}
+	if !state.Present {
+		// Only present objects are served; see serviceLfsBatch.
+		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
+			Message: "object not found",
+		})
+		return
+	}
 
-	pointer := lfs.Pointer{Oid: oid}
-	f, err := strg.Open(path.Join("objects", pointer.RelativePath()))
+	f, err := strg.Open(lfsobject.ObjectName(oid))
 	if err != nil {
 		logger.Error("error opening object", "oid", oid, "err", err)
 		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
@@ -295,7 +281,7 @@ func serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(state.Record.Size, 10))
 	defer f.Close() //nolint: errcheck
 	if _, err := io.Copy(w, f); err != nil {
 		logger.Error("error copying object to response", "oid", oid, "err", err)
@@ -355,95 +341,56 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// NOTE: Git LFS client will retry uploading the same object if there was a
-	// partial error, so we need to skip existing objects.
-	if _, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid); err == nil {
-		// Object exists, skip request
-		io.Copy(io.Discard, r.Body) //nolint: errcheck
-		renderStatus(http.StatusOK)(w, nil)
-		return
-	} else if !errors.Is(err, db.ErrRecordNotFound) {
+	// partial error, so we need to skip existing objects. Only an object that
+	// is present, with the size the request gives, is skipped; any other
+	// upload repairs what is stored and recorded.
+	state, err := lfsobject.Lookup(ctx, dbx, datastore, strg, repo.ID(), oid)
+	if err != nil {
 		logger.Error("error getting object", "oid", oid, "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
 		})
 		return
 	}
-
-	// The upload is staged under incomplete/ and kept only if the bytes
-	// received are the object its ID names: they hash to the ID and, when the
-	// request gives a Content-Length, there are that many. The recorded size
-	// is the number of bytes received.
-	randBytes := make([]byte, 12)
-	if _, err := rand.Read(randBytes); err != nil {
-		logger.Error("error naming incomplete object", "oid", oid, "err", err)
-		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-			Message: "internal server error",
-		})
+	if state.Present && (r.ContentLength < 0 || r.ContentLength == state.Record.Size) {
+		io.Copy(io.Discard, r.Body) //nolint: errcheck
+		renderStatus(http.StatusOK)(w, nil)
 		return
 	}
-	tempName := path.Join("incomplete", fmt.Sprintf("%s%x", oid, randBytes))
-	stored := false
-	defer func() {
-		if stored {
-			return
-		}
-		if err := strg.Delete(tempName); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			logger.Error("error removing incomplete object", "oid", oid, "err", err)
-		}
-	}()
 
-	body := &uploadBody{r: r.Body, hash: sha256.New()}
-	received, err := strg.Put(tempName, body)
-	if err != nil && body.err == nil {
-		logger.Error("error writing object", "oid", oid, "err", err)
-		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-			Message: "internal server error",
-		})
-		return
-	}
-	if body.err != nil || hex.EncodeToString(body.hash.Sum(nil)) != oid ||
-		(r.ContentLength >= 0 && received != r.ContentLength) {
-		logger.Error("object does not match its ID or size", "oid", oid, "received", received, "err", body.err)
+	// The upload is kept only if the bytes received are the object its ID
+	// names: they hash to the ID and, when the request gives a
+	// Content-Length, there are that many. The recorded size is the number
+	// of bytes received; see lfsobject.Store.
+	body := &uploadBody{r: r.Body}
+	_, err = lfsobject.Store(ctx, dbx, datastore, strg, repo.ID(), oid, r.ContentLength, 0, body)
+	switch {
+	case body.err != nil || errors.Is(err, lfsobject.ErrMismatch):
+		logger.Error("object does not match its ID or size", "oid", oid, "err", errors.Join(body.err, err))
 		renderJSON(w, http.StatusUnprocessableEntity, lfs.ErrorResponse{
 			Message: "object does not match its ID or size",
 		})
 		return
-	}
-
-	if err := datastore.CreateLFSObject(ctx, dbx, repo.ID(), oid, received); err != nil {
-		logger.Error("error creating object", "oid", oid, "err", err)
-		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-			Message: "internal server error",
-		})
-		return
-	}
-
-	pointer := lfs.Pointer{Oid: oid}
-	if err := strg.Rename(tempName, path.Join("objects", pointer.RelativePath())); err != nil {
+	case err != nil:
 		logger.Error("error storing object", "oid", oid, "err", err)
-		_ = datastore.DeleteLFSObjectByOid(ctx, dbx, repo.ID(), oid)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
 		})
 		return
 	}
-	stored = true
 
 	renderStatus(http.StatusOK)(w, nil)
 }
 
-// uploadBody hashes what is read from an upload's body and keeps the first
-// read error, so an upload that did not arrive whole can be told from a
-// failure to write it.
+// uploadBody keeps the first error reading an upload's body, so an upload
+// that did not arrive whole can be told from a failure to write it.
 type uploadBody struct {
-	r    io.Reader
-	hash hash.Hash
-	err  error
+	r   io.Reader
+	err error
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
-	b.hash.Write(p[:n])
 	if err != nil && !errors.Is(err, io.EOF) && b.err == nil {
 		b.err = err
 	}
@@ -493,47 +440,26 @@ func serviceLfsBasicVerify(w http.ResponseWriter, r *http.Request) {
 	datastore := store.FromContext(ctx)
 	repoID := strconv.FormatInt(repo.ID(), 10)
 	strg := storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID))
-	if stat, err := strg.Stat(path.Join("objects", pointer.RelativePath())); err == nil {
-		// Verify object is in the database.
-		obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), pointer.Oid)
-		if err != nil {
-			if errors.Is(err, db.ErrRecordNotFound) {
-				logger.Error("object not found", "oid", pointer.Oid)
-				renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
-					Message: "object not found",
-				})
-				return
-			}
-			logger.Error("error getting object", "oid", pointer.Oid, "err", err)
-			renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-				Message: "internal server error",
-			})
-			return
-		}
-
-		if obj.Size != pointer.Size {
-			renderJSON(w, http.StatusBadRequest, lfs.ErrorResponse{
-				Message: "object size mismatch",
-			})
-			return
-		}
-
-		if stat.Size() == pointer.Size {
-			renderStatus(http.StatusOK)(w, nil)
-			return
-		}
-	} else if errors.Is(err, fs.ErrNotExist) {
-		logger.Error("file not found", "oid", pointer.Oid)
-		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
-			Message: "object not found",
-		})
-		return
-	} else {
+	state, err := lfsobject.Lookup(ctx, dbx, datastore, strg, repo.ID(), pointer.Oid)
+	switch {
+	case err != nil:
 		logger.Error("error getting object", "oid", pointer.Oid, "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
 		})
-		return
+	case !state.Present:
+		// Not recorded, not stored, or stored with a size other than the
+		// recorded one.
+		logger.Error("object not found", "oid", pointer.Oid)
+		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
+			Message: "object not found",
+		})
+	case state.Record.Size != pointer.Size:
+		renderJSON(w, http.StatusBadRequest, lfs.ErrorResponse{
+			Message: "object size mismatch",
+		})
+	default:
+		renderStatus(http.StatusOK)(w, nil)
 	}
 }
 
