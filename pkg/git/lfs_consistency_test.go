@@ -152,3 +152,42 @@ func TestLFSTransferUploadSkipsPresentObjects(t *testing.T) {
 		})
 	}
 }
+
+func listLocksForPath(path string) string {
+	return pkt("list-lock\n") + pkt("path="+path+"\n") + flushPkt
+}
+
+// TestLFSTransferLocksHeldByOthers checks a path another user has locked: a
+// writer's lock on it answers 409 naming the holder, as over HTTP, and
+// listing locks by that path shows the lock to every caller who may read,
+// as "theirs" to anyone but the holder. Callers are users signed in with a
+// plain key and certificate identities.
+func TestLFSTransferLocksHeldByOthers(t *testing.T) {
+	f := newTransferFixture(t)
+	lockID := strconv.FormatInt(f.takeLock(t, f.owner, "assets/held.bin"), 10)
+
+	got := f.session(t, f.user(t, "writer"), access.ReadWriteAccess, lfs.OperationUpload,
+		lockCmd("assets/held.bin"),
+		listLocksForPath("assets/held.bin"),
+	)
+	wantAnswer(t, "lock", got[0], 409, "id="+lockID)
+	wantAnswer(t, "lock", got[0], 409, "ownername=owner")
+	wantAnswer(t, "list-lock by path", got[1], 200, "path "+lockID+" assets/held.bin")
+	wantAnswer(t, "list-lock by path", got[1], 200, "owner "+lockID+" theirs")
+
+	got = f.session(t, f.owner, access.ReadWriteAccess, lfs.OperationUpload, listLocksForPath("assets/held.bin"))
+	wantAnswer(t, "list-lock by path, holder", got[0], 200, "owner "+lockID+" ours")
+
+	readers := map[string]proto.User{
+		"user":        f.user(t, "reader"),
+		"certificate": certificateIdentity("certreader", "repo:repo1:read"),
+		"anonymous":   nil,
+	}
+	for who, reader := range readers {
+		got := f.session(t, reader, access.ReadOnlyAccess, lfs.OperationDownload, listLocksForPath("assets/held.bin"))
+		wantAnswer(t, "list-lock by path, "+who, got[0], 200, "path "+lockID+" assets/held.bin")
+	}
+	if n := f.lockCount(t); n != 1 {
+		t.Errorf("got %d locks, want only the owner's", n)
+	}
+}

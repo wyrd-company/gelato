@@ -371,22 +371,19 @@ func (l *lfsLockBackend) FromID(id string) (transfer.Lock, error) {
 	return &lock, nil
 }
 
-// FromPath implements transfer.LockBackend.
+// FromPath implements transfer.LockBackend. It finds the lock on path
+// whoever holds it, as the processor needs to list locks by path and to
+// answer a lock on a held path with its holder.
 func (l *lfsLockBackend) FromPath(path string) (transfer.Lock, error) {
 	if err := l.authorize(access.ReadOnlyAccess); err != nil {
 		return nil, err
-	}
-
-	userID, ok := l.ownerID()
-	if !ok {
-		return nil, transfer.ErrNotFound
 	}
 
 	var lock LFSLock
 
 	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
 		var err error
-		lock.lock, err = l.store.GetLFSLockForUserPath(l.ctx, tx, l.repo.ID(), userID, path)
+		lock.lock, err = l.store.GetLFSLockForPath(l.ctx, tx, l.repo.ID(), path)
 		if err != nil {
 			return db.WrapError(err)
 		}
