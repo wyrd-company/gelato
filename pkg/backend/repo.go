@@ -671,6 +671,7 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 	rp := filepath.Join(d.repoPath(name))
 
 	var changed bool
+	var m models.Repo
 	if err := db.WrapError(
 		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 			// Save first: the update reports whether this request changed
@@ -680,11 +681,11 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 			if err != nil {
 				return err
 			}
-			if !changed {
-				// Unchanged, or no such repository.
-				if _, err := d.store.GetRepoByName(ctx, tx, name); err != nil {
-					return err
-				}
+			// Read the repository as this change left it; this also tells
+			// an unchanged repository from a missing one.
+			m, err = d.store.GetRepoByName(ctx, tx, name)
+			if err != nil {
+				return err
 			}
 
 			fp := filepath.Join(rp, "git-daemon-export-ok")
@@ -707,17 +708,14 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 		return err
 	}
 
-	// Tell subscribers only when the visibility changed.
+	// Tell subscribers only when the visibility changed, with the values
+	// this change saved.
 	if !changed {
 		return nil
 	}
 
-	repo, err := d.Repository(ctx, name)
-	if err != nil {
-		return err
-	}
-
-	wh, err := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), repo, webhook.RepositoryEventActionVisibilityChange)
+	saved := &repo{name: name, path: rp, repo: m}
+	wh, err := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), saved, webhook.RepositoryEventActionVisibilityChange)
 	if err != nil {
 		return err
 	}

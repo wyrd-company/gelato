@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
 
@@ -170,5 +173,71 @@ func TestSetVisibilityOfMissingRepository(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// changeAfterCommit is a store that, once this request has made the
+// repository private, lets another request make it public again before this
+// request reads anything outside its own transaction.
+type changeAfterCommit struct {
+	store.Store
+	tx    *db.Handler // the transaction that made the repository private
+	other func()
+}
+
+func (s changeAfterCommit) SetRepoIsPrivateByName(ctx context.Context, h db.Handler, name string, private bool) (bool, error) {
+	changed, err := s.Store.SetRepoIsPrivateByName(ctx, h, name, private)
+	if changed && private && *s.tx == nil {
+		*s.tx = h
+	}
+	return changed, err
+}
+
+func (s changeAfterCommit) runOther(h db.Handler) {
+	if *s.tx != nil && h != *s.tx && s.other != nil {
+		other := s.other
+		*s.tx = nil
+		other()
+	}
+}
+
+func (s changeAfterCommit) GetRepoByName(ctx context.Context, h db.Handler, name string) (models.Repo, error) {
+	s.runOther(h)
+	return s.Store.GetRepoByName(ctx, h, name)
+}
+
+func (s changeAfterCommit) GetWebhooksByRepoIDWhereEvent(ctx context.Context, h db.Handler, repoID int64, events []int) ([]models.Webhook, error) {
+	s.runOther(h)
+	return s.Store.GetWebhooksByRepoIDWhereEvent(ctx, h, repoID, events)
+}
+
+// Each visibility webhook reports the visibility its own change saved, also
+// when another request changes it again right after.
+func TestVisibilityWebhookReportsItsOwnChange(t *testing.T) {
+	s := newTestServer(t)
+	repo := s.createTestRepo(t, "repo", proto.RepositoryOptions{})
+	newDeliveries := s.watchVisibilityWebhook(t, repo)
+
+	var tx db.Handler
+	ran := false
+	wrapped := changeAfterCommit{Store: s.be.store, tx: &tx, other: func() {
+		ran = true
+		if err := s.be.SetPrivate(s.ctx, "repo", false); err != nil {
+			t.Error(err)
+		}
+	}}
+	s.be.store = wrapped
+	// Webhooks are looked up through the store in the request's context.
+	ctx := store.WithContext(s.ctx, wrapped)
+	if err := s.be.SetPrivate(ctx, "repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if !ran {
+		t.Fatal("the other request did not run")
+	}
+	// The other request's change to public is delivered first, from inside
+	// this request's delivery; this request's change is reported as private.
+	if got := newDeliveries(); !slices.Equal(got, []bool{false, true}) {
+		t.Errorf("deliveries = %v, want [false true]", got)
 	}
 }
