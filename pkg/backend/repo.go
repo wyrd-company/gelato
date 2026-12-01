@@ -235,7 +235,7 @@ func (d *Backend) checkCloneConfig(imp importSpec, v ssrf.ValidatedGitRemote) ([
 	}
 
 	env, err := RemoteGitEnv(d.ctx, d.cfg, imp.path, v)
-	if errors.Is(err, errRedirectsAllowed) {
+	if errors.Is(err, errRedirectsAllowed) || errors.Is(err, errResolveConfigured) {
 		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
 	}
 	if err != nil {

@@ -244,6 +244,15 @@ func gitDaemonPin(remote, host, port string, addr netip.Addr) []GitConfigEntry {
 // lookupRemoteHost resolves a remote's hostname. Tests replace it.
 var lookupRemoteHost = net.DefaultResolver.LookupIPAddr
 
+// SetLookupHostForTesting makes remote hostnames resolve with lookup until
+// the returned function is called. It lets tests in other packages check
+// remotes that name made-up hosts without depending on DNS.
+func SetLookupHostForTesting(lookup func(ctx context.Context, host string) ([]net.IPAddr, error)) (restore func()) {
+	orig := lookupRemoteHost
+	lookupRemoteHost = lookup
+	return func() { lookupRemoteHost = orig }
+}
+
 // validateRemoteHost checks that a remote host is on a public address and
 // returns the address to pin.
 func validateRemoteHost(host string) (netip.Addr, error) {

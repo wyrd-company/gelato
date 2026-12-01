@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,7 +127,14 @@ func TestRemoteGitEnv(t *testing.T) {
 // http.followRedirects that applies to url.
 func effectiveRedirects(t *testing.T, dir string, env []string, url string) string {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "git", "config", "--get-urlmatch", "http.followRedirects", url)
+	return effectiveSetting(t, dir, env, "http.followRedirects", url)
+}
+
+// effectiveSetting asks git, run in dir with env, for the value of key that
+// applies to url.
+func effectiveSetting(t *testing.T, dir string, env []string, key, url string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", "config", "--get-urlmatch", key, url)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	out, _ := cmd.Output()
@@ -189,6 +197,63 @@ func TestRemoteGitEnvKeepsRedirectsOff(t *testing.T) {
 	test.RunGit(t, repo, "config", "http.https://1.1.1.1/.followRedirects", "false")
 	if _, err := RemoteGitEnv(context.Background(), cfg, repo, remote); err != nil {
 		t.Errorf("RemoteGitEnv() with a URL-specific false: %v", err)
+	}
+}
+
+// TestRemoteGitEnvKeepsThePinnedAddress checks that git connects a checked
+// http remote that names a host to the checked address. With no
+// http.curloptResolve setting in git's configuration, the environment's pin
+// is the one git uses for the remote. While git's configuration sets
+// http.curloptResolve for the remote's URL, which git would use in place of
+// the pin, or a plain or empty http.curloptResolve, the remote is refused.
+func TestRemoteGitEnvKeepsThePinnedAddress(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Cleanup(ssrf.SetLookupHostForTesting(func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+	}))
+
+	cfg := config.DefaultConfig()
+	cfg.DataPath = filepath.Join(t.TempDir(), "data")
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	remote, err := ssrf.ValidateGitRemote("https://pinned.example/x.git", ssrf.GitRemotePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pin = "pinned.example:443:1.1.1.1"
+	request := remote.URL + "/info/refs"
+
+	repo := filepath.Join(t.TempDir(), "repo.git")
+	test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
+
+	env, err := RemoteGitEnv(context.Background(), cfg, repo, remote)
+	if err != nil {
+		t.Fatalf("RemoteGitEnv() with no http.curloptResolve setting: %v", err)
+	}
+	if got := effectiveSetting(t, repo, env, "http.curloptResolve", request); got != pin {
+		t.Errorf("effective http.curloptResolve = %q, want the pin %q", got, pin)
+	}
+
+	for _, setting := range [][2]string{
+		{"http.https://pinned.example/.curloptResolve", "pinned.example:443:10.0.0.1"},
+		{"http.https://pinned.example/x.git.curloptResolve", "pinned.example:443:10.0.0.1"},
+		{"http.https://*.example/.curloptResolve", "pinned.example:443:10.0.0.1"},
+		{"http.curloptResolve", "pinned.example:443:10.0.0.1"},
+		{"http.https://pinned.example/.curloptResolve", ""},
+	} {
+		test.RunGit(t, repo, "config", setting[0], setting[1])
+		if setting == [2]string{"http.https://pinned.example/.curloptResolve", "pinned.example:443:10.0.0.1"} {
+			if got := effectiveSetting(t, repo, ssrf.GitEnv(remote), "http.curloptResolve", request); got == pin {
+				t.Fatalf("effective http.curloptResolve with %s set = the pin, want the URL's setting (the one git would use)", setting[0])
+			}
+		}
+		if _, err := RemoteGitEnv(context.Background(), cfg, repo, remote); !errors.Is(err, errResolveConfigured) {
+			t.Errorf("RemoteGitEnv() with %s = %q: %v, want %v", setting[0], setting[1], err, errResolveConfigured)
+		}
+		test.RunGit(t, repo, "config", "--unset-all", setting[0])
 	}
 }
 

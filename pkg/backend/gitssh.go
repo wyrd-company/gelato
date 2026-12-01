@@ -29,7 +29,7 @@ func RemoteGitEnv(ctx context.Context, cfg *config.Config, dir string, remotes .
 		return nil, err
 	}
 	env := append(ssrf.GitEnv(remotes...), gitSSHCommandEnv(cfg))
-	if err := checkRedirectsOff(ctx, dir, env, remotes); err != nil {
+	if err := checkHTTPSettings(ctx, dir, env, remotes); err != nil {
 		return nil, err
 	}
 	return env, nil
@@ -39,15 +39,27 @@ func RemoteGitEnv(ctx context.Context, cfg *config.Config, dir string, remotes .
 // redirects for a checked remote.
 var errRedirectsAllowed = errors.New("git configuration may follow HTTP redirects: an http.<url>.followRedirects setting other than false is configured")
 
-// checkRedirectsOff makes sure git will not follow HTTP redirects for the
-// http remotes. The environment sets the plain http.followRedirects to
-// false, but git prefers an http.<url>.followRedirects setting whose URL
-// matches a request, and a longer path matches more closely. So while git's
-// own configuration, as read in dir, sets any http.<url>.followRedirects to
-// something other than false, http remotes are refused. Then each remote's
-// effective setting, as git config --get-urlmatch works it out for the
-// requests of a fetch or push, must be false.
-func checkRedirectsOff(ctx context.Context, dir string, env []string, remotes []ssrf.ValidatedGitRemote) error {
+// errResolveConfigured is returned when git's configuration sets
+// http.curloptResolve, which would take the place of a checked address.
+var errResolveConfigured = errors.New("git configuration sets http.curloptResolve or http.<url>.curloptResolve, which the address check sets itself")
+
+// checkHTTPSettings makes sure that, for the http remotes, git connects to
+// the pinned addresses and does not follow HTTP redirects.
+//
+// The environment pins each checked address with a plain
+// http.curloptResolve, but git prefers an http.<url>.curloptResolve setting
+// whose URL matches a request, and an empty value clears the addresses
+// before it. So while git's own configuration, as read in dir, sets
+// http.curloptResolve or any http.<url>.curloptResolve, http remotes are
+// refused, and the environment's pins are the only ones git uses.
+//
+// The environment also sets the plain http.followRedirects to false, which
+// git likewise ranks below an http.<url>.followRedirects setting. So while
+// git's configuration sets any http.<url>.followRedirects to something other
+// than false, http remotes are refused. Then each remote's effective
+// setting, as git config --get-urlmatch works it out for the requests of a
+// fetch or push, must be false.
+func checkHTTPSettings(ctx context.Context, dir string, env []string, remotes []ssrf.ValidatedGitRemote) error {
 	var urls []string
 	for _, r := range remotes {
 		if r.Transport == ssrf.GitTransportHTTP {
@@ -58,20 +70,16 @@ func checkRedirectsOff(ctx context.Context, dir string, env []string, remotes []
 		return nil
 	}
 
-	list := exec.CommandContext(ctx, "git", "config", "--includes", "-z", "--get-regexp", `^http\..+\.followredirects$`)
-	list.Dir = dir
-	out, err := list.Output()
+	settings, err := gitConfigEntries(ctx, dir, `^http\.(.+\.)?(followredirects|curloptresolve)$`)
 	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || len(out) != 0 {
-			return fmt.Errorf("reading http.<url>.followRedirects settings: %w", err)
-		}
+		return fmt.Errorf("reading http settings: %w", err)
 	}
-	for _, entry := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-		if entry == "" {
-			continue
-		}
-		if _, value, _ := strings.Cut(entry, "\n"); !strings.EqualFold(strings.TrimSpace(value), "false") {
+	for _, entry := range settings {
+		key, value, _ := strings.Cut(entry, "\n")
+		switch {
+		case strings.HasSuffix(key, ".curloptresolve"):
+			return errResolveConfigured
+		case key != "http.followredirects" && !strings.EqualFold(strings.TrimSpace(value), "false"):
 			return errRedirectsAllowed
 		}
 	}
@@ -86,6 +94,25 @@ func checkRedirectsOff(ctx context.Context, dir string, env []string, remotes []
 		}
 	}
 	return nil
+}
+
+// gitConfigEntries returns the entries of git's configuration, as git run
+// in dir reads it with its includes and the server's environment, whose
+// keys match pattern, each as "<key>\n<value>", or "<key>" for a key
+// written with no value. Keys are lower case but for any URL in them.
+func gitConfigEntries(ctx context.Context, dir, pattern string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--includes", "-z", "--get-regexp", pattern)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		// Exit status 1 with no output: nothing matches.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
 
 // knownHostsPath is the server's own known_hosts file for its ssh client.
