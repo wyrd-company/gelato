@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -155,5 +156,22 @@ func TestMissingRepositoryLevels(t *testing.T) {
 	}
 	if got := s.be.AccessLevelForUser(s.ctx, "missing", nil); got != access.ReadOnlyAccess {
 		t.Errorf("anonymous: access = %s, want read-only", got)
+	}
+}
+
+// A name that runs through a file in a repository, or has a part longer than
+// the filesystem allows, cannot be a repository: it is not found, the same as
+// a name under a repository that does not exist.
+func TestNamesThatCannotBeRepositoriesAreNotFound(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "secret", proto.RepositoryOptions{Private: true})
+	long := strings.Repeat("a", 256)
+	for _, name := range []string{
+		"secret.git/HEAD/x", "missing.git/HEAD/x",
+		"secret.git/" + long, "missing.git/" + long,
+	} {
+		if _, err := s.be.Repository(s.ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+			t.Errorf("Repository(%.30s...) = %v, want %v", name, err, proto.ErrRepoNotFound)
+		}
 	}
 }

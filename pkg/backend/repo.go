@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wyrd-company/gelato/git"
@@ -461,7 +462,9 @@ func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository
 
 	rp := filepath.Join(d.repoPath(name))
 	if _, err := os.Stat(rp); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		// Nothing can be at a path that does not exist, runs through a
+		// file, or has a part longer than the filesystem allows.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
 			return nil, proto.ErrRepoNotFound
 		}
 		// The repository may exist: report the failure, not a missing

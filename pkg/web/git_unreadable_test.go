@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,6 +98,38 @@ func TestGitRequestForUnreadableRepositoryIsRefused(t *testing.T) {
 					t.Errorf("anon-access %s, %s, %s: status %d, want %d", anon, caller.name, service, got, http.StatusInternalServerError)
 				}
 			}
+		}
+	}
+}
+
+// A Git request for a name that runs through a file in a repository, or has a
+// part longer than the filesystem allows, gets the same answer as the same
+// name under a repository that does not exist.
+func TestGitRequestForNameUnderRepositoryMatchesMissing(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	_, err = be.CreateRepository(ctx, "secret", owner, proto.RepositoryOptions{Private: true})
+	is.NoErr(err)
+	is.NoErr(be.SetAllowKeyless(ctx, true))
+
+	router := lfsTestRouter(ctx)
+	status := func(name string) int {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+name+"/info/refs?service=git-upload-pack", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	long := strings.Repeat("a", 256)
+	for _, suffix := range []string{".git/HEAD/x", ".git/" + long} {
+		under, missing := status("secret"+suffix), status("missing"+suffix)
+		if under != missing {
+			t.Errorf("name %.20s...: status %d under the repository, %d under a missing one; want the same", suffix, under, missing)
+		}
+		if under == http.StatusOK || under == http.StatusInternalServerError {
+			t.Errorf("name %.20s...: status %d, want a not-found or refusal answer", suffix, under)
 		}
 	}
 }
