@@ -38,6 +38,13 @@ func (c GitCall) Has(key, value string) bool {
 // so far.
 func RecordGit(t testing.TB, subcommands ...string) func() []GitCall {
 	t.Helper()
+	return RecordGitWithStatus(t, 1, subcommands...)
+}
+
+// RecordGitWithStatus is RecordGit with the recorded commands exiting with
+// status, and printing nothing, instead of failing.
+func RecordGitWithStatus(t testing.TB, status int, subcommands ...string) func() []GitCall {
+	t.Helper()
 
 	if runtime.GOOS == "windows" {
 		t.Skip("the git stand-in is a shell script")
@@ -66,7 +73,7 @@ case ' ` + strings.Join(subcommands, " ") + ` ' in
   f=$(mktemp '` + calls + `/call-XXXXXX')
   { printf 'dir %s\n' "$(pwd -P)"; for a in "$@"; do printf 'arg %s\n' "$a"; done; env | grep '^GIT_CONFIG_'; } > "$f"
   echo "git $sub: recorded, not run" >&2
-  exit 1 ;;
+  exit ` + strconv.Itoa(status) + ` ;;
 esac
 exec '` + realGit + `' "$@"
 `

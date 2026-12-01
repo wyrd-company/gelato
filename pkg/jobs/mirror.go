@@ -70,26 +70,20 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 					// from those remotes by name only. A remote that
 					// cannot be checked is not fetched from.
 					policy := b.RepositoryRemotePolicy(ctx, repo)
-					cmds, remotes, err := backend.MirrorSyncCommands(ctx, r.Path, policy)
+					mirrorSync, err := backend.PrepareMirrorSync(ctx, r.Path, policy)
 					if err != nil {
 						logger.Warn("skipping mirror sync: remote not allowed", "repo", name, "err", err)
 						return
 					}
 
-					var updateErr error
-					syncEnv, err := backend.RemoteGitEnv(ctx, cfg, r.Path, remotes...)
+					syncEnv, err := backend.RemoteGitEnv(ctx, cfg, r.Path, mirrorSync.Remotes...)
 					if err != nil {
 						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
 						return
 					}
-					for _, args := range cmds {
-						cmd := git.NewCommand(args...).WithContext(ctx)
-						cmd.AddEnvs(syncEnv...)
-
-						if _, err := cmd.RunInDir(r.Path); err != nil {
-							logger.Error("error running git fetch", "repo", name, "err", err)
-							updateErr = err
-						}
+					updateErr := mirrorSync.Run(ctx, syncEnv)
+					if updateErr != nil {
+						logger.Error("error syncing mirror", "repo", name, "err", updateErr)
 					}
 					if updateErr == nil {
 						remote := "origin"
