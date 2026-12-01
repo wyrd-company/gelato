@@ -111,6 +111,11 @@ func (t *Tabs) View() string {
 		Render(s.String())
 }
 
+// Active returns the index of the active tab.
+func (t *Tabs) Active() int {
+	return t.activeTab
+}
+
 func (t *Tabs) activeTabCmd() tea.Msg {
 	return ActiveTabMsg(t.activeTab)
 }

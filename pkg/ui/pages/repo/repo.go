@@ -46,6 +46,11 @@ type CopyMsg struct {
 // SwitchTabMsg is a message to switch tabs.
 type SwitchTabMsg common.TabComponent
 
+// tabReadMsg reports that the check made before showing a tab passed.
+type tabReadMsg struct {
+	request, tab int
+}
+
 // Repo is a view for a git repository.
 type Repo struct {
 	common       common.Common
@@ -58,6 +63,12 @@ type Repo struct {
 	state        state
 	spinner      spinner.Model
 	panesReady   []bool
+	// pendingTab is the tab waiting for its read check, or -1. Until
+	// the check passes, the page shows neither it nor the active tab.
+	pendingTab int
+	// tabRequest numbers the read checks, so that only the latest one
+	// shows its tab.
+	tabRequest int
 }
 
 // New returns a new Repo.
@@ -80,6 +91,7 @@ func New(c common.Common, comps ...common.TabComponent) *Repo {
 		state:      loadingState,
 		spinner:    s,
 		panesReady: make([]bool, len(comps)),
+		pendingTab: -1,
 	}
 	return r
 }
@@ -139,6 +151,7 @@ func (r *Repo) FullHelp() [][]key.Binding {
 func (r *Repo) Init() tea.Cmd {
 	r.state = loadingState
 	r.activeTab = 0
+	r.pendingTab = -1
 	return tea.Batch(
 		r.tabs.Init(),
 		r.statusbar.Init(),
@@ -163,18 +176,27 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 		cmds = append(cmds, r.updateModels(msg))
 		r.state = readyState
 	case tabs.SelectTabMsg:
-		r.activeTab = int(msg)
-		t, cmd := r.tabs.Update(msg)
-		r.tabs = t.(*tabs.Tabs)
-		if cmd != nil {
-			cmds = append(cmds, cmd)
-		}
+		cmds = append(cmds, r.requestTab(int(msg)))
 	case tabs.ActiveTabMsg:
-		r.activeTab = int(msg)
+		cmds = append(cmds, r.requestTab(int(msg)))
+	case tabReadMsg:
+		if msg.request == r.tabRequest && msg.tab == r.pendingTab {
+			r.pendingTab = -1
+			r.activeTab = msg.tab
+			t, _ := r.tabs.Update(tabs.SelectTabMsg(msg.tab))
+			r.tabs = t.(*tabs.Tabs)
+		}
 	case tea.KeyPressMsg, tea.MouseClickMsg:
+		// A tab chosen with the keyboard or the mouse is shown once its
+		// read check passes; until then the tabs stay as they were.
+		before := r.tabs.Active()
 		t, cmd := r.tabs.Update(msg)
 		r.tabs = t.(*tabs.Tabs)
-		if cmd != nil {
+		if after := r.tabs.Active(); after != before {
+			t, _ := r.tabs.Update(tabs.SelectTabMsg(before))
+			r.tabs = t.(*tabs.Tabs)
+			cmds = append(cmds, r.requestTab(after))
+		} else if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 		if r.selectedRepo != nil {
@@ -226,7 +248,7 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 	// other is used when loading the log.
 	// Check if the spinner ID matches the spinner model.
 	case spinner.TickMsg:
-		if r.state == loadingState && r.spinner.ID() == msg.ID {
+		if (r.state == loadingState || r.pendingTab >= 0) && r.spinner.ID() == msg.ID {
 			s, cmd := r.spinner.Update(msg)
 			r.spinner = s
 			if cmd != nil {
@@ -253,6 +275,7 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 		cmds = append(cmds, r.updateModels(msg))
 	case common.ErrorMsg:
 		r.state = readyState
+		r.pendingTab = -1
 	case SwitchTabMsg:
 		for i, c := range r.panes {
 			if c.TabName() == msg.TabName() {
@@ -261,17 +284,22 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 			}
 		}
 	}
-	active := r.panes[r.activeTab]
-	m, cmd := active.Update(msg)
-	r.panes[r.activeTab] = m.(common.TabComponent)
-	if cmd != nil {
-		cmds = append(cmds, cmd)
+	// Input goes to the active tab only while it is shown.
+	_, key := msg.(tea.KeyPressMsg)
+	_, mouse := msg.(tea.MouseMsg)
+	if r.pendingTab < 0 || !key && !mouse {
+		active := r.panes[r.activeTab]
+		m, cmd := active.Update(msg)
+		r.panes[r.activeTab] = m.(common.TabComponent)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	// Update the status bar on these events
 	// Must come after we've updated the active tab
 	switch msg.(type) {
-	case RepoMsg, RefMsg, tabs.ActiveTabMsg, tea.KeyPressMsg,
+	case RepoMsg, RefMsg, tabReadMsg, tea.KeyPressMsg,
 		tea.MouseClickMsg, tea.MouseWheelMsg, FileItemsMsg, FileContentMsg,
 		FileBlameMsg, selector.ActiveMsg, LogItemsMsg, GoBackMsg, LogDiffMsg,
 		EmptyRepoMsg, StashListMsg, StashPatchMsg:
@@ -299,10 +327,10 @@ func (r *Repo) View() string {
 		Height(r.common.Height - hm)
 	var main string
 	var statusbar string
-	switch r.state {
-	case loadingState:
+	switch {
+	case r.state == loadingState, r.pendingTab >= 0:
 		main = fmt.Sprintf("%s loading…", r.spinner.View())
-	case readyState:
+	case r.state == readyState:
 		main = r.panes[r.activeTab].View()
 		statusbar = r.statusbar.View()
 	}
@@ -408,6 +436,28 @@ func copyCmd(text, msg string) tea.Cmd {
 			Message: msg,
 		}
 	}
+}
+
+// requestTab starts the check made before showing tab i: the repository is
+// opened, which for a repository the terminal UI opened checks that the
+// caller can still read it. The tab is shown when the check passes; if it
+// fails, its error is reported instead.
+func (r *Repo) requestTab(i int) tea.Cmd {
+	if i < 0 || i >= len(r.panes) {
+		return nil
+	}
+	r.tabRequest++
+	request := r.tabRequest
+	r.pendingTab = i
+	repo := r.selectedRepo
+	return tea.Batch(r.spinner.Tick, func() tea.Msg {
+		if repo != nil {
+			if _, err := repo.Open(); err != nil {
+				return common.ErrorMsg(err)
+			}
+		}
+		return tabReadMsg{request: request, tab: i}
+	})
 }
 
 func goBackCmd() tea.Msg {

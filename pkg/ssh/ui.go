@@ -13,7 +13,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/ui/components/footer"
 	"github.com/wyrd-company/gelato/pkg/ui/components/header"
 	"github.com/wyrd-company/gelato/pkg/ui/components/selector"
-	"github.com/wyrd-company/gelato/pkg/ui/components/tabs"
 	"github.com/wyrd-company/gelato/pkg/ui/pages/repo"
 	"github.com/wyrd-company/gelato/pkg/ui/pages/selection"
 )
@@ -231,14 +230,6 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if errors.Is(msg, common.ErrMissingRepo) {
 			ui.activePage = selectionPage
 		}
-	case tabs.ActiveTabMsg:
-		// Loading a tab checks that the caller can still read the
-		// repository.
-		if ui.activePage == repoPage {
-			if r, ok := ui.common.Context().Value(common.RepoKey).(proto.Repository); ok && r != nil {
-				cmds = append(cmds, ui.checkRepoCmd(r.Name()))
-			}
-		}
 	case selector.SelectMsg:
 		switch msg.IdentifiableItem.(type) {
 		case selection.Item:
@@ -334,17 +325,6 @@ func (ui *UI) readableRepo(rn string) (proto.Repository, error) {
 		return nil, common.ErrMissingRepo
 	}
 	return r, nil
-}
-
-// checkRepoCmd checks that the session's caller can still read the
-// repository, and reports it missing when they cannot.
-func (ui *UI) checkRepoCmd(rn string) tea.Cmd {
-	return func() tea.Msg {
-		if _, err := ui.readableRepo(rn); err != nil {
-			return common.ErrorMsg(err)
-		}
-		return nil
-	}
 }
 
 // sessionRepo is a repository opened in the UI. The pages read it through
