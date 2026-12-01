@@ -27,6 +27,43 @@ const (
 	StrictHostKeyCheckingYes = "yes"
 )
 
+const (
+	// EnvPrefix starts the name of each Gelato environment variable.
+	EnvPrefix = "GELATO_"
+
+	// CompatEnvPrefix starts the name of each environment variable Gelato
+	// reads for compatibility with Soft Serve. A GELATO_ variable wins over
+	// the SOFT_SERVE_ variable with the same suffix.
+	CompatEnvPrefix = "SOFT_SERVE_"
+)
+
+// EnvVar is an environment variable that Gelato reads outside the
+// configuration file, named without its GELATO_ or SOFT_SERVE_ prefix.
+type EnvVar string
+
+const (
+	// EnvConfigLocation is the path of the configuration file to read. When no
+	// file exists at that path, Gelato reads config.yaml in the data path.
+	EnvConfigLocation EnvVar = "CONFIG_LOCATION"
+
+	// EnvDebug turns on debug logging when set to true.
+	EnvDebug EnvVar = "DEBUG"
+
+	// EnvVerbose adds verbose debug output when set to true. It applies only
+	// while debug logging is on.
+	EnvVerbose EnvVar = "VERBOSE"
+
+	// EnvNoColor turns off colour in the terminal interface that the SSH
+	// server serves, when set to true.
+	EnvNoColor EnvVar = "NO_COLOR"
+)
+
+// Getenv returns the value of the GELATO_ variable for v, or else of its
+// SOFT_SERVE_ variable. It returns "" when neither is set or both are empty.
+func Getenv(v EnvVar) string {
+	return firstEnv(EnvPrefix+string(v), CompatEnvPrefix+string(v))
+}
+
 // SSHConfig is the configuration for the SSH server.
 type SSHConfig struct {
 	// Enabled toggles the SSH server on/off
@@ -331,14 +368,14 @@ func (c *Config) Environ() []string {
 
 // IsDebug returns true if the server is running in debug mode.
 func IsDebug() bool {
-	debug, _ := strconv.ParseBool(firstEnv("GELATO_DEBUG", "SOFT_SERVE_DEBUG"))
+	debug, _ := strconv.ParseBool(Getenv(EnvDebug))
 	return debug
 }
 
 // IsVerbose returns true if the server is running in verbose mode.
 // Verbose mode is only enabled if debug mode is enabled.
 func IsVerbose() bool {
-	verbose, _ := strconv.ParseBool(firstEnv("GELATO_VERBOSE", "SOFT_SERVE_VERBOSE"))
+	verbose, _ := strconv.ParseBool(Getenv(EnvVerbose))
 	return IsDebug() && verbose
 }
 
@@ -372,12 +409,12 @@ func parseEnv(cfg *Config) error {
 	// Preserve upstream Soft Serve variables as a compatibility layer, then let
 	// Gelato variables override them.
 	if err := env.ParseWithOptions(cfg, env.Options{
-		Prefix: "SOFT_SERVE_",
+		Prefix: CompatEnvPrefix,
 	}); err != nil {
 		return fmt.Errorf("parse environment variables: %w", err)
 	}
 	if err := env.ParseWithOptions(cfg, env.Options{
-		Prefix: "GELATO_",
+		Prefix: EnvPrefix,
 	}); err != nil {
 		return fmt.Errorf("parse Gelato environment variables: %w", err)
 	}
@@ -434,7 +471,7 @@ func DefaultDataPath() string {
 // ConfigPath returns the path to the config file.
 func (c *Config) ConfigPath() string { //nolint:revive
 	// If we have a custom config location set, then use that.
-	if path := firstEnv("GELATO_CONFIG_LOCATION", "SOFT_SERVE_CONFIG_LOCATION"); exist(path) {
+	if path := Getenv(EnvConfigLocation); exist(path) {
 		return path
 	}
 

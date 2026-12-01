@@ -31,7 +31,7 @@ var (
 )
 
 func init() {
-	if noColor, _ := strconv.ParseBool(firstEnv("GELATO_NO_COLOR", "SOFT_SERVE_NO_COLOR")); noColor {
+	if noColor, _ := strconv.ParseBool(config.Getenv(config.EnvNoColor)); noColor {
 		common.DefaultColorProfile = colorprofile.NoTTY
 	}
 
@@ -51,15 +51,6 @@ func init() {
 	version.Version = Version
 	version.CommitSHA = CommitSHA
 	version.CommitDate = CommitDate
-}
-
-func firstEnv(names ...string) string {
-	for _, name := range names {
-		if value := os.Getenv(name); value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func main() {
