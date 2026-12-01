@@ -38,6 +38,9 @@ func TestLFSRepositoryAccessUsesStoredName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := be.CreateRepository(ctx, "other", owner, proto.RepositoryOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := be.AddCollaborator(proto.WithUserContext(ctx, owner), repo.Name(), restricted.Username(), access.NoAccess); err != nil {
 		t.Fatal(err)
 	}
@@ -47,13 +50,14 @@ func TestLFSRepositoryAccessUsesStoredName(t *testing.T) {
 	cert := certauth.NewIdentity(&ssh.Certificate{ValidPrincipals: []string{"user:owner", "repo:shared:read"}})
 	router := lfsTestRouter(ctx)
 	for _, actor := range []struct {
-		name string
-		user proto.User
-		want int
+		name      string
+		user      proto.User
+		canonical int
+		alternate int
 	}{
-		{"owner account", owner, http.StatusOK},
-		{"restricted account", restricted, http.StatusForbidden},
-		{"SSH certificate identity", cert, http.StatusUnauthorized},
+		{"owner account", owner, http.StatusOK, http.StatusForbidden},
+		{"restricted account", restricted, http.StatusForbidden, http.StatusForbidden},
+		{"SSH certificate identity", cert, http.StatusUnauthorized, http.StatusUnauthorized},
 	} {
 		t.Run(actor.name, func(t *testing.T) {
 			// HTTP bearer credentials are scoped to a repository and a stored
@@ -70,14 +74,23 @@ func TestLFSRepositoryAccessUsesStoredName(t *testing.T) {
 			if err := json.NewDecoder(&buf).Decode(&auth); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"shared", "shared/.git/.git", "shared.git.git.git"} {
-				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+name+"/info/lfs/locks", nil)
+			for _, tt := range []struct {
+				name string
+				want int
+			}{
+				{"shared", actor.canonical},
+				{"shared.git", actor.canonical},
+				{"shared/.git/.git", actor.alternate},
+				{"shared.git.git.git", actor.alternate},
+				{"other", http.StatusUnauthorized},
+			} {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+tt.name+"/info/lfs/locks", nil)
 				req.Header.Set("Authorization", auth.Header["Authorization"])
 				req.Header.Set("Accept", lfs.MediaType)
 				resp := httptest.NewRecorder()
 				router.ServeHTTP(resp, req)
-				if resp.Code != actor.want {
-					t.Errorf("%s: status = %d, want %d", name, resp.Code, actor.want)
+				if resp.Code != tt.want {
+					t.Errorf("%s: status = %d, want %d", tt.name, resp.Code, tt.want)
 				}
 			}
 		})

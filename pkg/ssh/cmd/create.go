@@ -4,9 +4,11 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 // createCommand is the command for creating a new repository.
@@ -17,16 +19,18 @@ func createCommand() *cobra.Command {
 	var hidden bool
 
 	cmd := &cobra.Command{
-		Use:               "create REPOSITORY",
-		Short:             "Create a new repository",
-		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfCollab,
+		Use:   "create REPOSITORY",
+		Short: "Create a new repository",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			cfg := config.FromContext(ctx)
 			be := backend.FromContext(ctx)
 			user := proto.UserFromContext(ctx)
-			name := args[0]
+			name := utils.SanitizeRepo(args[0])
+			if be.AccessLevelForUser(ctx, name, user) < access.ReadWriteAccess {
+				return proto.ErrUnauthorized
+			}
 			r, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{
 				Private:     private,
 				Description: description,

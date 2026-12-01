@@ -143,6 +143,7 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 		{"repository write and repository none", []string{"repo:team/repo:write", "repo:team/repo:none"}, access.ReadWriteAccess, access.NoAccess},
 		{"highest matching grant with repository none", []string{"repo:team/repo:none", "repo:team/repo:write", "repo:team/repo:read"}, access.ReadWriteAccess, access.NoAccess},
 		{"global write, repository none and repository read", []string{"access-level:write", "repo:team/repo:none", "repo:team/repo:read"}, access.ReadOnlyAccess, access.ReadWriteAccess},
+		{"global write, repository read and repository none", []string{"access-level:write", "repo:team/repo:read", "repo:team/repo:none"}, access.ReadOnlyAccess, access.ReadWriteAccess},
 		{"global write and repository suffix principal", []string{"access-level:write", "repo:team/repo.git:none"}, access.NoAccess, access.ReadWriteAccess},
 		{"global write and repository final path component", []string{"access-level:write", "repo:team/repo/.git:none"}, access.NoAccess, access.ReadWriteAccess},
 		{"global write and repository spaces", []string{"access-level:write", "repo: team/repo :none"}, access.NoAccess, access.ReadWriteAccess},
@@ -175,6 +176,8 @@ func TestCertificatePrincipalsMatchRepositoryIgnoringCase(t *testing.T) {
 	}{
 		{[]string{"access-level:write", "repo:team/repo:none"}, access.NoAccess},
 		{[]string{"repo:team/repo:read"}, access.ReadOnlyAccess},
+		{[]string{"access-level:write", "REPO:Team/RePo:NONE"}, access.NoAccess},
+		{[]string{"repo:TEAM/REPO:write"}, access.ReadWriteAccess},
 	} {
 		identity := certificateIdentity("cert-user", tt.principals...)
 		if got := s.be.AccessLevelForUser(s.ctx, "Team/Repo", identity); got != tt.want {
@@ -295,14 +298,19 @@ func TestCollaboratorAccessUsesMatchedRepository(t *testing.T) {
 		t.Errorf("repository name = %q, want repo.git", repo.Name())
 	}
 	ctx := proto.WithRepositoryContext(s.ctx, repo)
-	if got := s.be.AccessLevelForUser(ctx, request, user); got != access.NoAccess {
+	if got := s.be.AccessLevelForUser(ctx, repo.Name(), user); got != access.NoAccess {
 		t.Errorf("access to distinct repository = %s, want %s", got, access.NoAccess)
 	}
 	if err := s.be.store.AddCollabByUsernameAndRepo(s.ctx, s.db, user.Username(), "repo.git.git", access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.be.AccessLevelForUser(ctx, request, user); got != access.ReadWriteAccess {
+	if got := s.be.AccessLevelForUser(ctx, repo.Name(), user); got != access.ReadWriteAccess {
 		t.Errorf("access to matched repository = %s, want %s", got, access.ReadWriteAccess)
+	}
+	for _, caller := range []proto.User{user, proto.UserFromContext(s.ctx), certificateIdentity("admin", "role:admin")} {
+		if got := s.be.AccessLevelForUser(ctx, request, caller); got != access.NoAccess {
+			t.Errorf("%s access with a different name = %s, want %s", caller.Username(), got, access.NoAccess)
+		}
 	}
 }
 

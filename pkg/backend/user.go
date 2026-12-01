@@ -49,11 +49,6 @@ func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ss
 // AccessLevelForUser returns the access level of a user for a repository.
 // TODO: user repository ownership
 func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user proto.User) access.AccessLevel {
-	// If the user is an admin, they have admin access.
-	if user != nil && user.IsAdmin() {
-		return access.AdminAccess
-	}
-
 	// If the repository exists, check if the user is a collaborator. A
 	// repository that cannot be read grants no access: only one that does
 	// not exist is treated as missing.
@@ -67,14 +62,21 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 		}
 	}
 
-	// Evaluate grants against the name of the repository that was looked up.
-	// A missing repository uses the same name a creation request would use.
+	// Callers may use the supplied name to act on the repository. Require
+	// it to agree with the lookup, or to stay stable through creation.
 	var name string
 	if r != nil {
 		name = r.Name()
 	} else {
-		// Creation cleans the name at the backend and again in the store.
-		name = utils.SanitizeRepo(utils.SanitizeRepo(repo))
+		name = utils.SanitizeRepo(repo)
+	}
+	if name != repo {
+		return access.NoAccess
+	}
+
+	// Administrators have full access once the repository name matches.
+	if user != nil && user.IsAdmin() {
+		return access.AdminAccess
 	}
 	if level, ok := certauth.AccessLevelForUser(user, name); ok {
 		return level
