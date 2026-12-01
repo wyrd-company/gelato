@@ -1,0 +1,189 @@
+# vi: set ft=conf
+
+# Certificate authentication: webhook and webhook delivery commands require
+# admin access to the repository they name, from the server-admin role or
+# an admin principal for that repository. Each refusal has its own
+# fixtures, so a command that is wrongly allowed fails its own case.
+# Anonymous callers cannot log in over SSH in this mode
+# (repo-anon-certificate.txtar).
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+new-webhook WH
+
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+csoft repo create repo1 --private
+csoft repo create own-repo --private
+
+# Webhook 1 receives pushes. Webhooks 2 to 8 never fire and are there to
+# be changed and deleted. An update changes the events, because one that
+# leaves them unchanged fails on its own.
+csoft repo webhook create repo1 $WH -e push
+csoft repo webhook create repo1 https://93.184.216.34/hook-2 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-3 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-4 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-5 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-6 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-7 -e branch_tag_delete
+csoft repo webhook create repo1 https://93.184.216.34/hook-8 -e branch_tag_delete
+
+# A push records a delivery for webhook 1.
+cgit clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/README.md 'repo1'
+cgit -C repo1 add -A
+cgit -C repo1 commit -m 'first'
+cgit -C repo1 push origin HEAD
+csoft repo webhook deliveries list repo1 1
+stdout '✅.*push'
+envmatch DELIVERY '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+
+# A certificate that may write to repo1 is refused.
+! wsoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! wsoft repo webhook create repo1 https://93.184.216.34/by-wsoft -e collaborator
+stderr '^Error: unauthorized$'
+! wsoft repo webhook update repo1 2 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! wsoft repo webhook delete repo1 2
+stderr '^Error: unauthorized$'
+! wsoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! wsoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! wsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A certificate that may read repo1 is refused.
+! rsoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! rsoft repo webhook create repo1 https://93.184.216.34/by-rsoft -e collaborator
+stderr '^Error: unauthorized$'
+! rsoft repo webhook update repo1 3 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! rsoft repo webhook delete repo1 3
+stderr '^Error: unauthorized$'
+! rsoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! rsoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! rsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A certificate that may write to every repository is refused.
+! gwsoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook create repo1 https://93.184.216.34/by-gwsoft -e collaborator
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook update repo1 4 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook delete repo1 4
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! gwsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A certificate that may read every repository is refused.
+! grsoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! grsoft repo webhook create repo1 https://93.184.216.34/by-grsoft -e collaborator
+stderr '^Error: unauthorized$'
+! grsoft repo webhook update repo1 5 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! grsoft repo webhook delete repo1 5
+stderr '^Error: unauthorized$'
+! grsoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! grsoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! grsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A certificate with no repository access is refused.
+! nsoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! nsoft repo webhook create repo1 https://93.184.216.34/by-nsoft -e collaborator
+stderr '^Error: unauthorized$'
+! nsoft repo webhook update repo1 6 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! nsoft repo webhook delete repo1 6
+stderr '^Error: unauthorized$'
+! nsoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! nsoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! nsoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A certificate that administers another repository is refused.
+! oasoft repo webhook list repo1
+stderr '^Error: unauthorized$'
+! oasoft repo webhook create repo1 https://93.184.216.34/by-oasoft -e collaborator
+stderr '^Error: unauthorized$'
+! oasoft repo webhook update repo1 7 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! oasoft repo webhook delete repo1 7
+stderr '^Error: unauthorized$'
+! oasoft repo webhook deliveries list repo1 1
+stderr '^Error: unauthorized$'
+! oasoft repo webhook deliveries get repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! oasoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# Naming the repository it administers does not reach repo1's webhooks.
+! oasoft repo webhook deliveries list own-repo 1
+! stdout $DELIVERY
+stderr '^Error: sql: no rows in result set$'
+! oasoft repo webhook deliveries get own-repo 1 $DELIVERY
+! stdout .
+stderr '^Error: sql: no rows in result set$'
+! oasoft repo webhook deliveries redeliver own-repo 1 $DELIVERY
+stderr '^Error: sql: no rows in result set$'
+! oasoft repo webhook update own-repo 8 --active false -e branch_tag_create
+stderr '^Error: sql: no rows in result set$'
+! oasoft repo webhook delete own-repo 8
+stderr '^Error: sql: no rows in result set$'
+
+# Nothing changed: no webhook was added, updated or deleted, and webhook 1
+# has its one delivery.
+csoft repo webhook list repo1
+stdout '/webhook│push *│true'
+stdout -count=7 'hook-[2-8] *│branch_tag_delete *│true'
+! stdout 'collaborator'
+! stdout 'false'
+csoft repo webhook deliveries list repo1 1
+stdout -count=1 '✅'
+
+# The server-admin role manages the webhooks.
+csoft repo webhook create repo1 https://93.184.216.34/by-admin -e collaborator
+csoft repo webhook update repo1 2 --active false -e branch_tag_create
+csoft repo webhook delete repo1 3
+csoft repo webhook list repo1
+stdout 'by-admin *│collaborator'
+stdout 'hook-2 *│branch_tag_create *│false'
+! stdout 'hook-3 *│'
+csoft repo webhook deliveries get repo1 1 $DELIVERY
+stdout 'Event: push'
+csoft repo webhook deliveries redeliver repo1 1 $DELIVERY
+csoft repo webhook deliveries list repo1 1
+stdout -count=2 '✅'
+
+# An admin principal manages the webhooks of its repository.
+oasoft repo webhook create own-repo https://93.184.216.34/own -e branch_tag_delete
+oasoft repo webhook update own-repo 10 --active false -e branch_tag_create
+oasoft repo webhook list own-repo
+stdout '/own *│branch_tag_create *│false'
+oasoft repo webhook delete own-repo 10
+oasoft repo webhook list own-repo
+! stdout '/own'
+
+[windows] stopserver
+[windows] ! stderr .

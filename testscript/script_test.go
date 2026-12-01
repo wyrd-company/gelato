@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -84,6 +85,11 @@ func TestScript(t *testing.T) {
 	admin1Key, admin1 := mkkey("admin1")
 	_, admin2 := mkkey("admin2")
 	user1Key, user1 := mkkey("user1")
+	_, user2 := mkkey("user2")
+	_, user3 := mkkey("user3")
+	_, user4 := mkkey("user4")
+	// stranger's key belongs to no account.
+	_, stranger := mkkey("stranger")
 	attackerKey, attacker := mkkey("attacker")
 	attackerSigner := &maliciousSigner{
 		publicKey: admin1.PublicKey(),
@@ -133,6 +139,7 @@ func TestScript(t *testing.T) {
 	_, certGlobalReader := mkcert("certglobalreader", "user:certglobalreader", "access-level:read")
 	// Repository admin principals, without the server-admin role.
 	_, certRepoAdmin := mkcert("certrepoadmin", "user:certrepoadmin", "repo:false:admin", "repo:read-write:admin")
+	_, certOwnAdmin := mkcert("certownadmin", "user:certownadmin", "repo:own-repo:admin")
 
 	// keyless logs in with keyboard-interactive and no key, which the server
 	// accepts as anonymous when allow-keyless is on.
@@ -149,6 +156,10 @@ func TestScript(t *testing.T) {
 			"soft":                   cmdSoft("admin", admin1.Signer()),
 			"soft2":                  cmdSoft("mallory", admin2.Signer()),
 			"usoft":                  cmdSoft("user1", user1.Signer()),
+			"u2soft":                 cmdSoft("user2", user2.Signer()),
+			"u3soft":                 cmdSoft("user3", user3.Signer()),
+			"u4soft":                 cmdSoft("user4", user4.Signer()),
+			"xsoft":                  cmdSoft("stranger", stranger.Signer()),
 			"attacksoft":             cmdSoft("attacker", attackerSigner, attacker.Signer()),
 			"git":                    cmdGit(admin1Key),
 			"ugit":                   cmdGit(user1Key),
@@ -156,6 +167,7 @@ func TestScript(t *testing.T) {
 			"curl":                   cmdCurl,
 			"mkfile":                 cmdMkfile,
 			"envfile":                cmdEnvfile,
+			"envmatch":               cmdEnvmatch,
 			"readfile":               cmdReadfile,
 			"dos2unix":               cmdDos2Unix,
 			"new-webhook":            cmdNewWebhook,
@@ -175,6 +187,7 @@ func TestScript(t *testing.T) {
 			"gwgit":                  cmdGit(certGlobalWriterKey),
 			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
 			"rasoft":                 cmdSoft("certrepoadmin", certRepoAdmin),
+			"oasoft":                 cmdSoft("certownadmin", certOwnAdmin),
 			"ksoft":                  cmdSSH("keyless", keyless),
 			"login-refused-soft":     cmdLoginRefused("admin", admin1.Signer()),
 		},
@@ -201,6 +214,9 @@ func TestScript(t *testing.T) {
 			e.Setenv("ADMIN1_AUTHORIZED_KEY", admin1.AuthorizedKey())
 			e.Setenv("ADMIN2_AUTHORIZED_KEY", admin2.AuthorizedKey())
 			e.Setenv("USER1_AUTHORIZED_KEY", user1.AuthorizedKey())
+			e.Setenv("USER2_AUTHORIZED_KEY", user2.AuthorizedKey())
+			e.Setenv("USER3_AUTHORIZED_KEY", user3.AuthorizedKey())
+			e.Setenv("USER4_AUTHORIZED_KEY", user4.AuthorizedKey())
 			e.Setenv("ATTACKER_AUTHORIZED_KEY", attacker.AuthorizedKey())
 			e.Setenv("OPENBAO_PUBLIC_KEY_URL", openbao.URL)
 			e.Setenv("SSH_KNOWN_HOSTS_FILE", filepath.Join(t.TempDir(), "known_hosts"))
@@ -487,6 +503,22 @@ func cmdEnvfile(ts *testscript.TestScript, neg bool, args []string) {
 		file := parts[1]
 		ts.Setenv(key, strings.TrimSpace(ts.ReadFile(file)))
 	}
+}
+
+// cmdEnvmatch sets an environment variable to the first submatch of a
+// regular expression in the standard output of the last command, and fails
+// when nothing matches.
+func cmdEnvmatch(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 2 {
+		ts.Fatalf("usage: envmatch <env-name> <regexp with one group>")
+	}
+	re, err := regexp.Compile(args[1])
+	ts.Check(err)
+	m := re.FindStringSubmatch(ts.ReadFile("stdout"))
+	if len(m) != 2 {
+		ts.Fatalf("envmatch: %q has no single-group match in stdout", args[1])
+	}
+	ts.Setenv(args[0], m[1])
 }
 
 func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
