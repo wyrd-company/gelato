@@ -84,7 +84,7 @@ func NewSecureClient() *http.Client {
 // RFC that defines it.
 //
 // Several IPv6 ranges carry an IPv4 address inside them (6to4, NAT64,
-// Teredo, IPv4-compatible). A relay or gateway turns such an address into the
+// Teredo, IPv4-translated, IPv4-compatible). A relay or gateway turns such an address into the
 // IPv4 address it carries, which may be loopback, private or link-local.
 // These ranges are refused in full rather than decoded, so an address in one
 // of them is refused even when the IPv4 address it carries is public.
@@ -116,7 +116,12 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4
 	netip.MustParsePrefix("fc00::/7"),       // unique local
 	netip.MustParsePrefix("fe80::/10"),      // link-local
+	netip.MustParsePrefix("fec0::/10"),      // RFC 3879 deprecated site-local
 	netip.MustParsePrefix("ff00::/8"),       // multicast
+
+	// IPv4-translated IPv6 (::ffff:0:a.b.c.d), RFC 2765 stateless
+	// translation.
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 
 	// IPv4-compatible IPv6 (::a.b.c.d), deprecated by RFC 4291 but still
 	// parsed. Unmap leaves this form alone, so the IPv4 prefixes above do not

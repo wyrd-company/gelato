@@ -161,6 +161,11 @@ func TestIsPrivateOrInternal(t *testing.T) {
 		{"64:ff9b:1::7f00:1", true},                       // NAT64 local-use, carries 127.0.0.1
 		{"2001:0000:4136:e378:8000:63bf:8001:5601", true}, // Teredo
 		{"::7f00:1", true},                                // IPv4-compatible, carries 127.0.0.1
+		{"::ffff:0:7f00:1", true},                         // IPv4-translated, carries 127.0.0.1
+		{"::ffff:0:a9fe:a9fe", true},                      // IPv4-translated, carries 169.254.169.254
+		{"::ffff:0:808:808", true},                        // IPv4-translated, carries 8.8.8.8
+		{"::ffff:127.0.0.1", true},                        // IPv4-mapped, is 127.0.0.1
+		{"fec0::1", true},                                 // deprecated site-local
 		{"192.88.99.1", true},                             // 6to4 relay anycast
 
 		// Ordinary public IPv6 stays reachable.
