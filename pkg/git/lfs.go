@@ -198,19 +198,20 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 // Upload implements transfer.Backend. An object already present with the
 // size given is skipped; any other upload replaces what is stored and
 // recorded for the object once its content matches; see lfsobject.Store.
+// Whatever the outcome, the rest of the object is read, so the session's
+// next packet is the client's next command and not object content.
 func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Args) (err error) {
 	if r == nil {
 		return fmt.Errorf("no reader: %w", transfer.ErrMissingData)
 	}
+	defer discard(r)
 
 	if err := t.authorize(access.ReadWriteAccess); err != nil {
-		discard(r)
 		return err
 	}
 
 	p := transfer.Pointer{Oid: oid}
 	if !p.IsValid() {
-		discard(r)
 		return errInvalidOid
 	}
 
@@ -220,7 +221,6 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 		return err
 	}
 	if state.Present && state.Record.Size == size {
-		discard(r)
 		return nil
 	}
 
@@ -234,8 +234,9 @@ func (t *lfsTransfer) Upload(oid string, size int64, r io.Reader, _ transfer.Arg
 	return nil
 }
 
-// discard reads the rest of an upload the server refuses, so the session's
-// next packet is the client's next command and not the refused content.
+// discard reads the rest of an upload, so the session's next packet is the
+// client's next command and not object content. Reading an upload that was
+// read to its end reads nothing more.
 func discard(r io.Reader) {
 	_, _ = io.Copy(io.Discard, r)
 }

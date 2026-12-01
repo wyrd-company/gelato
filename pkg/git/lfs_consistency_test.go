@@ -1,14 +1,22 @@
 package git
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/storage"
+	"github.com/wyrd-company/gelato/pkg/store"
 )
 
 // objectPath is where the repository stores the object oid.
@@ -189,5 +197,56 @@ func TestLFSTransferLocksHeldByOthers(t *testing.T) {
 	}
 	if n := f.lockCount(t); n != 1 {
 		t.Errorf("got %d locks, want only the owner's", n)
+	}
+}
+
+// failingStorage is LFS storage whose writes fail before reading anything.
+type failingStorage struct{ storage.Storage }
+
+func (failingStorage) Put(string, io.Reader) (int64, error) {
+	return 0, errors.New("disk unavailable")
+}
+
+// failingLookup is a store whose LFS object lookups fail.
+type failingLookup struct{ store.Store }
+
+func (failingLookup) GetLFSObjectByOid(context.Context, db.Handler, int64, string) (models.LFSObject, error) {
+	return models.LFSObject{}, errors.New("database unavailable")
+}
+
+// TestLFSTransferUploadFailureKeepsSessionInStep checks that an upload that
+// fails for a storage or database reason still reads the rest of the
+// object, so the next command in the session is answered as sent, for a
+// user signed in with a plain key and a certificate identity.
+func TestLFSTransferUploadFailureKeepsSessionInStep(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		breakIt func(t *testing.T, f *transferFixture)
+	}{
+		{"storage", func(t *testing.T, _ *transferFixture) {
+			newStorage := newLFSStorage
+			t.Cleanup(func() { newLFSStorage = newStorage })
+			newLFSStorage = func(root string) storage.Storage { return failingStorage{newStorage(root)} }
+		}},
+		{"database", func(_ *testing.T, f *transferFixture) {
+			f.ctx = store.WithContext(f.ctx, failingLookup{f.store})
+		}},
+	} {
+		f := newTransferFixture(t)
+		for who, writer := range f.writers(t) {
+			t.Run(tc.name+"/"+who, func(t *testing.T) {
+				broken := *f
+				tc.breakIt(t, &broken)
+				data := "object that cannot be stored\n" + strings.Repeat("x", 100)
+				got := broken.session(t, writer, access.ReadWriteAccess, lfs.OperationUpload,
+					putData(data),
+					listLocks(),
+				)
+				wantAnswer(t, "put-object", got[0], 500, "internal error")
+				wantAnswer(t, "list-lock", got[1], 200, "")
+				wantAnswer(t, "quit", got[2], 200, "")
+				f.assertNotStored(t, oidOf(data))
+			})
+		}
 	}
 }
