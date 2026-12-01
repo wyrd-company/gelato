@@ -444,3 +444,66 @@ func TestFetchMirrorLFSObjectsRequiresEveryObject(t *testing.T) {
 		})
 	}
 }
+
+// TestFetchMirrorLFSObjectsChecksEndpointFirst checks that a mirror's stored
+// LFS endpoint is checked before any LFS client is made for it: an https
+// endpoint on a public address fetches the objects, while an endpoint on an
+// internal address, or one that git configuration would rewrite, is refused
+// with no client made.
+func TestFetchMirrorLFSObjectsChecksEndpointFirst(t *testing.T) {
+	admin := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("checked", 3)
+	build, sent, _ := serveLFS(t, objects)
+	endpoints := withLFSClients(t, build)
+
+	owner, err := be.CreateUser(context.Background(), "mirror-owner", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror := func(name, endpoint string, config ...[2]string) proto.Repository {
+		t.Helper()
+		repo, err := be.CreateRepository(context.Background(), name, owner, proto.RepositoryOptions{Mirror: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		test.CommitFilesToBareRepository(t, be.repoPath(name), lfsPointerFiles(objects))
+		test.RunGit(t, be.repoPath(name), "config", "lfs.url", endpoint)
+		for _, kv := range config {
+			test.RunGit(t, be.repoPath(name), "config", kv[0], kv[1])
+		}
+		return repo
+	}
+
+	// The control: an https endpoint on a public address.
+	control := mirror("control", "https://1.1.1.1/x.git")
+	if err := be.FetchMirrorLFSObjects(be.ctx, control, admin); err != nil {
+		t.Fatalf("fetch from an https endpoint: %v", err)
+	}
+	if len(*endpoints) != 1 || sent() != len(objects) {
+		t.Fatalf("control: built %d clients and fetched %d objects, want 1 and %d", len(*endpoints), sent(), len(objects))
+	}
+	if got := len(storedLFSFiles(t, cfg, control)); got != len(objects) {
+		t.Fatalf("control stored %d objects, want %d", got, len(objects))
+	}
+
+	for _, tc := range []struct {
+		name, endpoint string
+		config         [][2]string
+	}{
+		{"internal", "http://127.0.0.1:1/x.git", nil},
+		{"rewritten", "https://1.0.0.1/x.git", [][2]string{{"url.https://8.8.8.8/.insteadOf", "https://1.0.0.1/"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := mirror(tc.name, tc.endpoint, tc.config...)
+			built, fetched := len(*endpoints), sent()
+			if err := be.FetchMirrorLFSObjects(be.ctx, repo, admin); err == nil {
+				t.Error("fetch succeeded, want the endpoint refused")
+			}
+			if len(*endpoints) != built || sent() != fetched {
+				t.Errorf("refused endpoint: %d more clients built and %d more objects fetched, want none",
+					len(*endpoints)-built, sent()-fetched)
+			}
+		})
+	}
+}

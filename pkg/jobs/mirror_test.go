@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,11 +96,20 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 	}
 
 	h := newMirrorHarness(t)
+	var logs bytes.Buffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
 	addr, connections := test.CountConnections(t)
 
 	clientKey := test.WriteClientKey(t, h.cfg.SSH.ClientKeyPath)
 	root := t.TempDir()
-	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	// The source points to an LFS object, so a sync of the LFS mirror below
+	// has an object to fetch from its endpoint.
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), map[string]string{
+		"README.md": "# Source\n",
+		"object.bin": "version https://git-lfs.github.com/spec/v1\n" +
+			"oid sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n" +
+			"size 5\n",
+	})
 	srv := test.ServeGitOverSSH(t, root, clientKey)
 	source := "ssh://git@" + srv.Addr + "/source.git"
 
@@ -130,10 +140,10 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 	// is an ssh host the admin owner could use.
 	rewritten := h.mirror(t, "rewritten-origin-admin", admin, [2]string{"origin", "git://1.1.1.1/x.git"})
 	test.RunGit(t, rewritten, "config", "url.ssh://git@"+addr+"/.insteadOf", "git://1.1.1.1/")
-	// The LFS endpoint stored at import is checked before LFS objects are
-	// fetched from it.
+	// The LFS endpoint stored at import is checked before the object the
+	// synced source points to is fetched from it.
 	lfsMirror := h.mirror(t, "lfs-endpoint-admin", admin, [2]string{"origin", source})
-	test.RunGit(t, lfsMirror, "config", "lfs.url", "http://"+addr+"/x.git/info/lfs")
+	test.RunGit(t, lfsMirror, "config", "lfs.url", "http://"+addr+"/x.git")
 
 	h.sync()
 
@@ -142,6 +152,13 @@ func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
 	}
 	if got := strings.TrimSpace(test.RunGit(t, lfsMirror, "for-each-ref", "--format=%(refname)", "refs/heads/main")); got != "refs/heads/main" {
 		t.Errorf("mirror with an allowed origin did not sync main: %q", got)
+	}
+	// The LFS client's own address check would also stop the fetch, so the
+	// log shows that the endpoint check refused it first.
+	if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "repo=lfs-endpoint-admin") && strings.Contains(line, "lfs endpoint not allowed")
+	}) {
+		t.Errorf("no LFS endpoint refusal logged for lfs-endpoint-admin:\n%s", logs.String())
 	}
 }
 
