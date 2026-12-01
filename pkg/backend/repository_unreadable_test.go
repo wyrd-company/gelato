@@ -175,3 +175,23 @@ func TestNamesThatCannotBeRepositoriesAreNotFound(t *testing.T) {
 		}
 	}
 }
+
+// A repository whose database entry is there while its directory is missing
+// grants no access, and a name the database cannot hold is not found.
+func TestRepositoryWithoutDirectoryGrantsNoAccess(t *testing.T) {
+	s := newUnreadableServer(t)
+	if err := os.RemoveAll(s.be.repoPath("secret")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.be.Repository(s.ctx, "secret"); err == nil || errors.Is(err, proto.ErrRepoNotFound) {
+		t.Errorf("Repository = %v, want an error other than not found", err)
+	}
+	s.checkNoAccess(t, "secret")
+
+	for _, name := range []string{"missing", "bad\x00name", "bad\xffname"} {
+		if _, err := s.be.Repository(s.ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+			t.Errorf("Repository(%q) = %v, want %v", name, err, proto.ErrRepoNotFound)
+		}
+	}
+}

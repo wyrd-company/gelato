@@ -133,3 +133,17 @@ func TestGitRequestForNameUnderRepositoryMatchesMissing(t *testing.T) {
 		}
 	}
 }
+
+// A Git request for a name no repository can have is not found.
+func TestGitRequestForImpossibleNameIsNotFound(t *testing.T) {
+	ctx, _, _ := newLFSTestContext(t)
+	router := lfsTestRouter(ctx)
+	for _, name := range []string{"bad%00name", "bad%FFname"} {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+name+"/info/refs?service=git-upload-pack", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want %d", name, w.Code, http.StatusNotFound)
+		}
+	}
+}

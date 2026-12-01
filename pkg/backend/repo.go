@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/db"
@@ -460,19 +460,15 @@ func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository
 	var m models.Repo
 	name = utils.SanitizeRepo(name)
 
-	rp := filepath.Join(d.repoPath(name))
-	if _, err := os.Stat(rp); err != nil {
-		// Nothing can be at a path that does not exist, runs through a
-		// file, or has a part longer than the filesystem allows.
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
-			return nil, proto.ErrRepoNotFound
-		}
-		// The repository may exist: report the failure, not a missing
-		// repository.
-		d.logger.Errorf("failed to stat repository path: %v", err)
-		return nil, fmt.Errorf("repository %q: %w", name, err)
+	// No repository can have a name the database or the filesystem cannot
+	// hold.
+	if !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
+		return nil, proto.ErrRepoNotFound
 	}
 
+	// The database entry decides whether the repository exists. When it
+	// does, its directory must be there too: a failure to examine it is an
+	// error, not a missing repository.
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		m, err = d.store.GetRepoByName(ctx, tx, name)
@@ -482,6 +478,12 @@ func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository
 			return nil, proto.ErrRepoNotFound
 		}
 		return nil, db.WrapError(err)
+	}
+
+	rp := filepath.Join(d.repoPath(name))
+	if _, err := os.Stat(rp); err != nil {
+		d.logger.Errorf("failed to stat repository path: %v", err)
+		return nil, fmt.Errorf("repository %q: %w", name, err)
 	}
 
 	r := &repo{
