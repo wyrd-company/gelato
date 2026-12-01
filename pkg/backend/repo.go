@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -939,13 +940,19 @@ func readOneline(path string) (string, error) {
 // importLFSEndpoint returns the LFS endpoint an import asks for, as recorded
 // in the repository's configuration and as parsed, or none when it asks for
 // no LFS objects. An endpoint given with --lfs-endpoint is checked like a
-// remote. Only http and https endpoints can be fetched from: with --lfs, an
-// http or https remote gives one under the remote's URL and a git:// remote
-// gives the https one; an ssh remote gives none.
+// remote and must be http or https itself. Only http and https endpoints
+// can be fetched from: with --lfs, an http or https remote gives one under
+// the remote's URL and a git:// remote gives the https one; an ssh remote
+// gives none.
 func importLFSEndpoint(remote string, opts proto.RepositoryOptions, policy ssrf.GitRemotePolicy) (string, lfs.Endpoint, error) {
 	var raw string
 	switch {
 	case opts.LFSEndpoint != "":
+		// An endpoint given explicitly must itself be http or https; only
+		// --lfs derives one, and only there does git:// give https.
+		if u, err := url.Parse(opts.LFSEndpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return "", nil, proto.ErrUnsupportedLFSEndpoint
+		}
 		if _, err := validateImportRemote(opts.LFSEndpoint, policy); err != nil {
 			return "", nil, err
 		}

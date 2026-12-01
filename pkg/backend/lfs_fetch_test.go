@@ -228,6 +228,8 @@ func TestImportLFSEndpoint(t *testing.T) {
 		{"scp remote", "git@1.1.1.1:x.git", proto.RepositoryOptions{LFS: true}, "", proto.ErrUnsupportedLFSEndpoint},
 		{"https endpoint", "git@1.1.1.1:x.git", proto.RepositoryOptions{LFSEndpoint: "https://1.0.0.1/x.git"}, "https://1.0.0.1/x.git/info/lfs", nil},
 		{"ssh endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "ssh://git@1.0.0.1/x.git"}, "", proto.ErrUnsupportedLFSEndpoint},
+		{"git endpoint given explicitly", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "git://1.0.0.1/x.git"}, "", proto.ErrUnsupportedLFSEndpoint},
+		{"http endpoint", "git://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "http://1.0.0.1/x"}, "http://1.0.0.1/x.git/info/lfs", nil},
 		{"internal endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "https://127.0.0.1/x.git"}, "", proto.ErrInvalidRemote},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
