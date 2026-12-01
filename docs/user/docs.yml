@@ -43,6 +43,24 @@ products:
           - method: docker
             command: docker pull ghcr.io/wyrd-company/gelato:latest
     nav:
+      - section: Users
+        groups:
+          - group: Tutorials
+            pages: [push-your-first-repository]
+          - group: How-to guides
+            pages: [browse-repositories, clone-over-http-or-git-daemon, store-large-files-with-git-lfs]
+      - section: Administration
+        groups:
+          - group: How-to guides
+            pages: [run-gelato-with-openbao, mirror-a-repository, push-changes-back-to-a-remote, run-your-own-hooks]
+          - group: Explanation
+            pages: [certificate-principals, remote-checks]
+      - section: Developers
+        groups:
+          - group: How-to guides
+            pages: [send-admin-commands, subscribe-to-repository-events]
+          - group: Explanation
+            pages: [admin-commands-and-events]
       - section: References
         groups:
           - group: Commands
