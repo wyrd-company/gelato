@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/migrate"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
@@ -708,5 +711,62 @@ func TestImportRepositoryChecksTheCloneRemote(t *testing.T) {
 	}
 	if n := connections(); n != 0 {
 		t.Errorf("imports made %d connections to the configured URL or proxy, want 0", n)
+	}
+}
+
+// resolveHostsTo makes every remote hostname resolve to addr for the rest of
+// the test.
+func resolveHostsTo(t *testing.T, addr string) {
+	t.Helper()
+	t.Cleanup(ssrf.SetLookupHostForTesting(func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP(addr)}}, nil
+	}))
+}
+
+// wantPins returns the configuration entries the check gives git for remote,
+// failing the test unless there is at least one.
+func wantPins(t *testing.T, remote string) []ssrf.GitConfigEntry {
+	t.Helper()
+	v, err := ssrf.ValidateGitRemote(remote, ssrf.GitRemotePolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Config) == 0 {
+		t.Fatalf("no pin for %s", remote)
+	}
+	return v.Config
+}
+
+// TestImportRepositoryPinsTheCheckedAddress checks that an import's clone
+// is given the address that was checked: for https and git:// remotes on a
+// made-up hostname, the git clone command receives every pin the check
+// produced.
+func TestImportRepositoryPinsTheCheckedAddress(t *testing.T) {
+	resolveHostsTo(t, "1.1.1.1")
+	be, _ := newImportBackend(t)
+	calls := test.RecordGit(t, "clone")
+
+	for kind, user := range importers(t, be, true) {
+		for i, remote := range []string{"https://pinned.example/x.git", "git://pinned.example/x.git"} {
+			name := fmt.Sprintf("pinned-%d-%s", i, strings.ReplaceAll(kind, " ", "-"))
+			// The stand-in records the clone and fails it.
+			if _, err := importWithin(t, 30*time.Second, be, name, user, remote, proto.RepositoryOptions{}); err == nil {
+				t.Fatalf("%s import of %s succeeded, want the recorded clone to fail", kind, remote)
+			}
+			var clone *test.GitCall
+			for _, c := range calls() {
+				if slices.Contains(c.Args, remote) {
+					clone = &c
+				}
+			}
+			if clone == nil {
+				t.Fatalf("%s import of %s ran no git clone", kind, remote)
+			}
+			for _, pin := range wantPins(t, remote) {
+				if !clone.Has(pin.Key, pin.Value) {
+					t.Errorf("%s clone of %s lacks %s=%s: %v", kind, remote, pin.Key, pin.Value, clone.Config)
+				}
+			}
+		}
 	}
 }

@@ -208,3 +208,47 @@ func TestPushUpdatedRefChecksPushURLs(t *testing.T) {
 		t.Errorf("pushes made %d connections to the internal address, want 0", n)
 	}
 }
+
+// TestPushUpdatedRefPinsTheCheckedAddress checks that a remote push is given
+// the address that was checked: for https and git:// remotes on a made-up
+// hostname, the git push command receives every pin the check produced.
+func TestPushUpdatedRefPinsTheCheckedAddress(t *testing.T) {
+	resolveHostsTo(t, "1.1.1.1")
+	be, _ := newImportBackend(t)
+
+	type pushCase struct{ kind, name, remote, head string }
+	var cases []pushCase
+	for kind, owner := range importers(t, be, true) {
+		for i, remote := range []string{"https://pinned.example/x.git", "git://pinned.example/x.git"} {
+			name := fmt.Sprintf("pinned-%d-%s", i, strings.ReplaceAll(kind, " ", "-"))
+			cases = append(cases, pushCase{kind, name, remote, repositoryWithRemote(t, be, name, owner, remote)})
+		}
+	}
+
+	// Recording starts after the repositories are made, which pushes too.
+	calls := test.RecordGit(t, "push")
+	for _, tc := range cases {
+		// The stand-in records the push and fails it.
+		if err := be.PushUpdatedRef(context.Background(), tc.name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: tc.head}); err == nil {
+			t.Fatalf("%s push to %s succeeded, want the recorded push to fail", tc.kind, tc.remote)
+		}
+		dir, err := filepath.EvalSymlinks(be.repoPath(tc.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var push *test.GitCall
+		for _, c := range calls() {
+			if c.Dir == dir {
+				push = &c
+			}
+		}
+		if push == nil {
+			t.Fatalf("%s push to %s ran no git push", tc.kind, tc.remote)
+		}
+		for _, pin := range wantPins(t, tc.remote) {
+			if !push.Has(pin.Key, pin.Value) {
+				t.Errorf("%s push to %s lacks %s=%s: %v", tc.kind, tc.remote, pin.Key, pin.Value, push.Config)
+			}
+		}
+	}
+}

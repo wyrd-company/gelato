@@ -73,8 +73,10 @@ func GitEnv(remotes ...ValidatedGitRemote) []string {
 	// With redirects off, a repository that has moved must be named by its
 	// new URL. This setting is read last, so it overrides the plain
 	// http.followRedirects of any other configuration. git still prefers an
-	// http.<url>.followRedirects setting that matches the URL; callers refuse
-	// http remotes while one is configured (see the backend's RemoteGitEnv).
+	// http.<url>.followRedirects setting that matches the URL, and likewise
+	// an http.<url>.curloptResolve over the pins added here; callers refuse
+	// http remotes while such settings are configured (see the backend's
+	// RemoteGitEnv).
 	entries := []GitConfigEntry{{Key: "http.followRedirects", Value: "false"}}
 	for _, r := range remotes {
 		entries = append(entries, r.Config...)

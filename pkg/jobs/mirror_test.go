@@ -3,7 +3,9 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/migrate"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
@@ -344,5 +347,56 @@ func TestMirrorSyncChecksRedirectSettings(t *testing.T) {
 			strings.Contains(line, "repo=redirects-admin")
 	}) {
 		t.Errorf("mirror sync not skipped for its redirect setting:\n%s", logs.String())
+	}
+}
+
+// TestMirrorSyncPinsTheCheckedAddress checks that a mirror sync is given the
+// address that was checked: for mirrors of https and git:// remotes on a
+// made-up hostname, each git command that fetches receives every pin the
+// check produced.
+func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
+	t.Cleanup(ssrf.SetLookupHostForTesting(func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+	}))
+	h := newMirrorHarness(t)
+	calls := test.RecordGit(t, "fetch", "remote-update")
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrors := map[string]string{}
+	for i, remote := range []string{"https://pinned.example/x.git", "git://pinned.example/x.git"} {
+		path := h.mirror(t, fmt.Sprintf("pinned-%d", i), admin, [2]string{"origin", remote})
+		dir, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mirrors[dir] = remote
+	}
+
+	h.sync()
+
+	fetched := map[string]int{}
+	for _, c := range calls() {
+		remote, ok := mirrors[c.Dir]
+		if !ok {
+			continue
+		}
+		fetched[c.Dir]++
+		v, err := ssrf.ValidateGitRemote(remote, ssrf.GitRemotePolicy{})
+		if err != nil || len(v.Config) == 0 {
+			t.Fatalf("no pin for %s: %v", remote, err)
+		}
+		for _, pin := range v.Config {
+			if !c.Has(pin.Key, pin.Value) {
+				t.Errorf("git %v for %s lacks %s=%s: %v", c.Args, remote, pin.Key, pin.Value, c.Config)
+			}
+		}
+	}
+	for dir, remote := range mirrors {
+		if fetched[dir] == 0 {
+			t.Errorf("mirror of %s ran no git fetch", remote)
+		}
 	}
 }
