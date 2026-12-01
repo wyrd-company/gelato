@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -137,13 +138,20 @@ func IsPublicKeyAdmin(cfg *config.Config, pk ssh.PublicKey) bool {
 	return false
 }
 
-func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
-	ctx := cmd.Context()
+// isServerAdmin reports whether the caller is a server admin: their public
+// key is one of the configured admin keys, or their account (or certificate
+// identity) has the admin flag. Repository access levels play no part.
+func isServerAdmin(ctx context.Context) bool {
 	if IsPublicKeyAdmin(config.FromContext(ctx), sshutils.PublicKeyFromContext(ctx)) {
-		return nil
+		return true
 	}
 
-	if user := proto.UserFromContext(ctx); user != nil && user.IsAdmin() {
+	user := proto.UserFromContext(ctx)
+	return user != nil && user.IsAdmin()
+}
+
+func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
+	if isServerAdmin(cmd.Context()) {
 		return nil
 	}
 
@@ -151,11 +159,11 @@ func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
 }
 
 func checkIfRepoAdmin(cmd *cobra.Command, args []string) error {
-	if err := checkIfServerAdmin(cmd, args); err == nil {
+	ctx := cmd.Context()
+	if isServerAdmin(ctx) {
 		return nil
 	}
 
-	ctx := cmd.Context()
 	user := proto.UserFromContext(ctx)
 	if user == nil {
 		return proto.ErrUnauthorized
