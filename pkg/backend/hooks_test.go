@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -137,5 +138,73 @@ func TestPushUpdatedRefRefusesRewrittenRemote(t *testing.T) {
 	}
 	if n := connections(); n != 0 {
 		t.Errorf("refused pushes made %d connections, want 0", n)
+	}
+}
+
+// TestPushUpdatedRefChecksRedirectSettings checks that a remote push to an
+// https remote is refused while the repository's git configuration could
+// follow HTTP redirects for it.
+func TestPushUpdatedRefChecksRedirectSettings(t *testing.T) {
+	be, _ := newImportBackend(t)
+	for kind, owner := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "redirects-" + strings.ReplaceAll(kind, " ", "-")
+			head := repositoryWithRemote(t, be, name, owner, "https://1.1.1.1/x.git")
+			test.RunGit(t, be.repoPath(name), "config", "http.https://1.1.1.1/.followRedirects", "true")
+			err := be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head})
+			if !errors.Is(err, errRedirectsAllowed) {
+				t.Errorf("push: error = %v, want %v", err, errRedirectsAllowed)
+			}
+		})
+	}
+}
+
+// TestPushUpdatedRefChecksPushURLs checks that a remote push checks the URLs
+// git pushes to: a remote's pushurl when it has one, not its url. A push to
+// an internal pushurl is refused, with nothing connecting to it, though the
+// url is an allowed ssh remote; a push to an allowed pushurl goes ahead,
+// though the url is internal.
+func TestPushUpdatedRefChecksPushURLs(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	internal := "http://" + addr + "/x.git"
+
+	for kind, owner := range importers(t, be, true) {
+		slug := strings.ReplaceAll(kind, " ", "-")
+		t.Run(kind+" internal pushurl", func(t *testing.T) {
+			target := "refused-" + slug + ".git"
+			test.RunGit(t, root, "init", "--bare", target)
+			name := "pushurl-internal-" + slug
+			head := repositoryWithRemote(t, be, name, owner, "ssh://git@"+srv.Addr+"/"+target)
+			test.RunGit(t, be.repoPath(name), "remote", "set-url", "--push", "origin", internal)
+
+			if err := be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head}); err == nil {
+				t.Error("push to an internal pushurl succeeded, want it refused")
+			}
+		})
+		t.Run(kind+" internal url", func(t *testing.T) {
+			target := "pushed-" + slug + ".git"
+			test.RunGit(t, root, "init", "--bare", target)
+			name := "pushurl-allowed-" + slug
+			head := repositoryWithRemote(t, be, name, owner, internal)
+			test.RunGit(t, be.repoPath(name), "remote", "set-url", "--push", "origin", "ssh://git@"+srv.Addr+"/"+target)
+
+			if err := be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head}); err != nil {
+				t.Fatalf("push to an allowed pushurl: %v", err)
+			}
+			if got := strings.TrimSpace(test.RunGit(t, filepath.Join(root, target), "rev-parse", "refs/heads/main")); got != head {
+				t.Errorf("pushurl main = %s, want %s", got, head)
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("pushes made %d connections to the internal address, want 0", n)
 	}
 }

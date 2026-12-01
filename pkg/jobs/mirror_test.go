@@ -321,3 +321,28 @@ func TestMirrorSyncRefusalLogOmitsCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestMirrorSyncChecksRedirectSettings checks that a mirror sync is skipped
+// while the mirror's git configuration could follow HTTP redirects for its
+// https remote.
+func TestMirrorSyncChecksRedirectSettings(t *testing.T) {
+	h := newMirrorHarness(t)
+	var logs bytes.Buffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := h.mirror(t, "redirects-admin", admin, [2]string{"origin", "https://1.1.1.1/x.git"})
+	test.RunGit(t, path, "config", "http.https://1.1.1.1/.followRedirects", "true")
+
+	h.sync()
+
+	if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "skipping mirror sync: cannot prepare the git environment") &&
+			strings.Contains(line, "repo=redirects-admin")
+	}) {
+		t.Errorf("mirror sync not skipped for its redirect setting:\n%s", logs.String())
+	}
+}
