@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/messages"
 )
 
 const repoRoot = "../.."
@@ -76,6 +78,48 @@ func TestSSHAvailabilityNamesTheOpenBaoCommands(t *testing.T) {
 		if a, ok := availability[path]; ok {
 			t.Errorf("%q is always available, got %q", path, a)
 		}
+	}
+}
+
+func TestEventFieldsMarkedLeftOutAreMissingFromAnEncodedEvent(t *testing.T) {
+	files, err := generate(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(files[messagesPage])
+	_, fields, ok := strings.Cut(page, "### Repository event fields\n")
+	if !ok {
+		t.Fatal("no repository event fields table")
+	}
+
+	// A repository.added event for a plain repository, encoded as Gelato
+	// encodes it.
+	data, err := messages.Marshal(messages.RepositoryEvent{
+		ID: "id", Type: messages.EventRepositoryAdded, Repository: "platform/api", Timestamp: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := messages.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+
+	var rows int
+	for _, line := range strings.Split(fields, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		key := strings.Trim(strings.Split(line, "|")[1], " `")
+		_, present := decoded[key]
+		leftOut := strings.Contains(line, "Left out when")
+		if present == leftOut {
+			t.Errorf("%s: present on the wire %t, but the reference says left out %t", key, present, leftOut)
+		}
+		rows++
+	}
+	if rows != len(decoded)+11 {
+		t.Fatalf("checked %d rows; the event has %d keys set and 11 left out", rows, len(decoded))
 	}
 }
 

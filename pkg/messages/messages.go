@@ -45,8 +45,8 @@ const (
 	ActionRepoTag = "repo.tag"
 
 	// EventRepositoryAdded is published when a repository is created or
-	// imported. It sets `projectName` and `mirror`, and `remote` for an
-	// import.
+	// imported. It sets `projectName` when the repository has one, `mirror`
+	// when it is a mirror, and `remote` for an import.
 	EventRepositoryAdded = "repository.added"
 
 	// EventBranchCreated is published when a push or an admin command
@@ -65,11 +65,12 @@ const (
 
 	// EventRepositoryRemotePushed is published when a remote push has sent a
 	// ref update to the repository's remote. It sets `ref`, `oldSha`,
-	// `newSha`, `remote` and `mirror`.
+	// `newSha` and `remote`, and `mirror` when the repository is a mirror.
 	EventRepositoryRemotePushed = "repository.remote.pushed"
 
 	// EventRepositoryRemotePulled is published when a mirror pull has
-	// updated a repository from its remote. It sets `remote` and `mirror`.
+	// updated a repository from its remote. It sets `remote`, and `mirror`
+	// when the repository is a mirror.
 	EventRepositoryRemotePulled = "repository.remote.pulled"
 )
 
@@ -83,7 +84,7 @@ type SSHSignature struct {
 	Blob []byte `json:"blob" msgpack:"blob"`
 
 	// Rest is extra data that some algorithms add, such as the flags and
-	// counter of a security key signature. Omit it otherwise.
+	// counter of a security key signature.
 	Rest []byte `json:"rest,omitempty" msgpack:"rest,omitempty"`
 }
 
@@ -262,7 +263,9 @@ type AdminResponse struct {
 // RepositoryEvent is the body of a repository event, which reports a
 // completed repository operation. Each event type sets the fields its
 // description names, besides `id`, `type`, `repository` and `timestamp`, and
-// `actor` when a user caused it.
+// `actor` when a user caused it. A field that is empty, or false, is left out
+// of the map, so read a missing field as empty or false: a `repository.added`
+// event for a repository that is not a mirror has no `mirror`.
 type RepositoryEvent struct {
 	// ID identifies the event. It is a UUID.
 	ID string `json:"id" msgpack:"id"`

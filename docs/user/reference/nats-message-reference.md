@@ -71,7 +71,7 @@ It is encoded as a MessagePack map:
 | --- | --- | --- |
 | `format` | string | The signature algorithm, such as `ssh-ed25519`. |
 | `blob` | binary | The signature. |
-| `rest` | binary | Extra data that some algorithms add, such as the flags and counter of a security key signature. Omit it otherwise. |
+| `rest` | binary | Extra data that some algorithms add, such as the flags and counter of a security key signature. Left out when empty. |
 
 ### repo.branch
 
@@ -161,25 +161,25 @@ It is encoded as a MessagePack map:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `requestId` | string | The command's `requestId`, when Gelato could read it. |
+| `requestId` | string | The command's `requestId`, when Gelato could read it. Left out when empty. |
 | `ok` | boolean | True when the command succeeded. |
-| `error` | string | Says why the command failed, when `ok` is false. |
-| `result` | any | What the command returns when `ok` is true. Each action's request says what it holds. |
+| `error` | string | Says why the command failed, when `ok` is false. Left out when empty. |
+| `result` | any | What the command returns when `ok` is true. Each action's request says what it holds. Left out when empty. |
 
 ## Repository events
 
-The body of a repository event, which reports a completed repository operation. Each event type sets the fields its description names, besides `id`, `type`, `repository` and `timestamp`, and `actor` when a user caused it.
+The body of a repository event, which reports a completed repository operation. Each event type sets the fields its description names, besides `id`, `type`, `repository` and `timestamp`, and `actor` when a user caused it. A field that is empty, or false, is left out of the map, so read a missing field as empty or false: a `repository.added` event for a repository that is not a mirror has no `mirror`.
 
 It is encoded as a MessagePack map. Gelato publishes each event on both of its subjects.
 
 | Type | Published when |
 | --- | --- |
-| `repository.added` | Published when a repository is created or imported. It sets `projectName` and `mirror`, and `remote` for an import. |
+| `repository.added` | Published when a repository is created or imported. It sets `projectName` when the repository has one, `mirror` when it is a mirror, and `remote` for an import. |
 | `branch.created` | Published when a push or an admin command creates a branch. It sets `ref` and `branch`, and `oldSha` and `newSha` for a push. |
 | `repository.renamed` | Published when a repository is renamed. It sets `oldName` and `newName`; `repository` holds the new path. |
 | `repository.tagged` | Published when a push or an admin command creates a tag. It sets `ref` and `tag`, and `oldSha` and `newSha` for a push. |
-| `repository.remote.pushed` | Published when a remote push has sent a ref update to the repository's remote. It sets `ref`, `oldSha`, `newSha`, `remote` and `mirror`. |
-| `repository.remote.pulled` | Published when a mirror pull has updated a repository from its remote. It sets `remote` and `mirror`. |
+| `repository.remote.pushed` | Published when a remote push has sent a ref update to the repository's remote. It sets `ref`, `oldSha`, `newSha` and `remote`, and `mirror` when the repository is a mirror. |
+| `repository.remote.pulled` | Published when a mirror pull has updated a repository from its remote. It sets `remote`, and `mirror` when the repository is a mirror. |
 
 ### Repository event fields
 
@@ -188,17 +188,17 @@ It is encoded as a MessagePack map. Gelato publishes each event on both of its s
 | `id` | string | Identifies the event. It is a UUID. |
 | `type` | string | The event type, such as `repository.added`. |
 | `repository` | string | The repository path. |
-| `projectName` | string | The repository's project name. |
-| `remote` | string | The repository's remote: the URL it was imported from for `repository.added`, and the remote's name for `repository.remote.pushed` and `repository.remote.pulled`. |
-| `mirror` | boolean | True when the repository is a mirror. |
-| `oldName` | string | The repository's previous path. |
-| `newName` | string | The repository's new path. |
-| `ref` | string | The full name of the ref, such as `refs/heads/main`. |
-| `branch` | string | The branch name. |
-| `tag` | string | The tag name. |
-| `oldSha` | string | The object ID the ref pointed to before the update: all zeros for a new ref. |
-| `newSha` | string | The object ID the ref points to after the update: all zeros for a deleted ref. |
-| `actor` | string | The username of the user who caused the event. |
+| `projectName` | string | The repository's project name. Left out when empty. |
+| `remote` | string | The repository's remote: the URL it was imported from for `repository.added`, and the remote's name for `repository.remote.pushed` and `repository.remote.pulled`. Left out when empty. |
+| `mirror` | boolean | True when the repository is a mirror. Left out when false. |
+| `oldName` | string | The repository's previous path. Left out when empty. |
+| `newName` | string | The repository's new path. Left out when empty. |
+| `ref` | string | The full name of the ref, such as `refs/heads/main`. Left out when empty. |
+| `branch` | string | The branch name. Left out when empty. |
+| `tag` | string | The tag name. Left out when empty. |
+| `oldSha` | string | The object ID the ref pointed to before the update: all zeros for a new ref. Left out when empty. |
+| `newSha` | string | The object ID the ref points to after the update: all zeros for a deleted ref. Left out when empty. |
+| `actor` | string | The username of the user who caused the event. Left out when empty. |
 | `timestamp` | timestamp (MessagePack timestamp extension) | When Gelato published the event, in UTC. |
 
 ## Definitions

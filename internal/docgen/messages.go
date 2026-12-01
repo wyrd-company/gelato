@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -36,10 +37,11 @@ type message struct {
 }
 
 type messageField struct {
-	key    string
-	goType string
-	typ    string // the type on the wire
-	doc    string
+	key       string
+	goType    string
+	typ       string // the type on the wire
+	doc       string
+	omitEmpty bool // the encoder leaves the field out when it is empty
 }
 
 func messagePages(root string) (map[string][]byte, error) {
@@ -227,10 +229,10 @@ func loadMessage(pkg *goPackage, name string) (*message, error) {
 			continue
 		}
 		tag := reflect.StructTag(f.tag)
-		key, _, _ := strings.Cut(tag.Get("json"), ",")
+		key, options, _ := strings.Cut(tag.Get("json"), ",")
 		if mp, ok := tag.Lookup("msgpack"); ok {
 			m.encoding = "MessagePack"
-			key, _, _ = strings.Cut(mp, ",")
+			key, options, _ = strings.Cut(mp, ",")
 		}
 		if key == "" || key == "-" {
 			return nil, fmt.Errorf("%s: %s.%s has no json or msgpack key", messagesDir, name, f.name)
@@ -239,7 +241,12 @@ func loadMessage(pkg *goPackage, name string) (*message, error) {
 		if doc == "" {
 			return nil, fmt.Errorf("%s: %s.%s has no doc comment", messagesDir, name, f.name)
 		}
-		m.fields = append(m.fields, messageField{key: key, doc: doc, goType: exprName(f.expr)})
+		m.fields = append(m.fields, messageField{
+			key:       key,
+			doc:       doc,
+			goType:    exprName(f.expr),
+			omitEmpty: slices.Contains(strings.Split(options, ","), "omitempty"),
+		})
 	}
 	for i := range m.fields {
 		typ, err := wireType(m.fields[i].goType, m.encoding)
@@ -298,7 +305,18 @@ func wireType(goType, encoding string) (string, error) {
 func writeMessageFields(b *bytes.Buffer, m *message) {
 	b.WriteString("\n| Field | Type | Description |\n| --- | --- | --- |\n")
 	for _, f := range m.fields {
-		fmt.Fprintf(b, "| `%s` | %s | %s |\n", f.key, f.typ, cell(f.doc))
+		doc := f.doc
+		// A MessagePack message is encoded by Gelato or the Go package, so
+		// omitempty says when the field is missing from the map. A JSON
+		// request's doc comments say which of its fields are required.
+		if f.omitEmpty && m.encoding == "MessagePack" {
+			if f.goType == "bool" {
+				doc += " Left out when false."
+			} else {
+				doc += " Left out when empty."
+			}
+		}
+		fmt.Fprintf(b, "| `%s` | %s | %s |\n", f.key, f.typ, cell(doc))
 	}
 }
 
