@@ -61,12 +61,27 @@ Gelato refuses SSH certificates with an empty principal list because login requi
 
 Supported principals:
 
-- `role:admin` or `admin`: full server and repository administration
+- `admin`, `role:admin`, `team:admin`, `access-level:admin`, or `access-level:admin-access`: full server and repository administration, matched ignoring case
 - `access-level:read` or `access-level:read-only`: read access
 - `access-level:write`, `access-level:rw`, or `access-level:read-write`: read/write access
-- `access-level:admin` or `access-level:admin-access`: admin access
 - `repo:<repository>:read`, `repo:<repository>:write`, or `repo:<repository>:admin`: repository-specific access
+- `repo:<repository>:none` or `repo:<repository>:no-access`: sets aside global read and write grants for that repository. Server administrator principals still apply.
 - `user:<name>`, `username:<name>`, or `email:<name>`: display/logging identity
+
+Gelato applies the first matching row for the requested repository. Principal order does not matter.
+
+| Certificate principals | Access level |
+| --- | --- |
+| A server administrator principal | Admin, including when the certificate lists `none` for the repository |
+| A `none` grant for this repository and one or more access grants for the same repository | The highest access level granted for this repository |
+| A `none` grant for this repository with no other grants for it | No access |
+| Other combinations | The highest global or matching repository access level, or no access if there are no applicable grants |
+
+Use the stored repository path in repository principals, without the transport's trailing `.git`. Gelato compares names ignoring case. For `none` and `no-access`, it also accepts a trailing `.git`, extra slashes, and surrounding spaces in the repository portion. A narrower repository grant leaves a higher global grant in effect unless the certificate also lists `none` for that repository.
+
+Certificate identities have no access when no principal grants it. On public repositories, a signed-in database account without a collaborator entry gets read-only access regardless of `anon-access`. Gelato uses a collaborator's assigned level on both public and private repositories. Server administrators and repository owners have admin access.
+
+On a public repository, an explicit collaborator level or certificate restriction below `anon-access` limits the account or certificate. The same person can still use any anonymous Git access the server allows. Anonymous Git over HTTP and the Git daemon requires `allow-keyless`. When `openbao.enabled` is false (the default), SSH gives `anon-access` to a key that belongs to no account. SSH also gives that level to a connection without a key when `allow-keyless` is on. By default, `allow-keyless` is on and `anon-access` is read-only. Make the repository private to restrict anonymous access to that repository, or lower `anon-access` to change anonymous access across the server.
 
 Traditional user, public key, JWT, and token SSH management commands are hidden when OpenBao auth is enabled.
 

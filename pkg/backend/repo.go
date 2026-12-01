@@ -415,7 +415,6 @@ func (d *Backend) Repositories(ctx context.Context) ([]proto.Repository, error) 
 
 		for _, m := range ms {
 			r := &repo{
-				name: m.Name,
 				path: filepath.Join(d.repoPath(m.Name)),
 				repo: m,
 			}
@@ -465,7 +464,6 @@ func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository
 	}
 
 	r := &repo{
-		name: name,
 		path: rp,
 		repo: m,
 	}
@@ -697,7 +695,7 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 		return nil
 	}
 
-	saved := &repo{name: name, path: rp, repo: m}
+	saved := &repo{path: rp, repo: m}
 	wh, err := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), saved, webhook.RepositoryEventActionVisibilityChange)
 	if err != nil {
 		return err
@@ -731,7 +729,6 @@ var _ proto.Repository = (*repo)(nil)
 
 // repo is a Git repository with metadata stored in a SQLite database.
 type repo struct {
-	name string
 	path string
 	repo models.Repo
 }
@@ -779,7 +776,7 @@ func (r *repo) IsPrivate() bool {
 //
 // It implements backend.Repository.
 func (r *repo) Name() string {
-	return r.name
+	return r.repo.Name
 }
 
 // Open opens the repository.

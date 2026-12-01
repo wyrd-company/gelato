@@ -30,10 +30,8 @@ func (d *Backend) AccessLevel(ctx context.Context, repo string, username string)
 //
 // It implements backend.Backend.
 func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ssh.PublicKey) access.AccessLevel {
-	if user := proto.UserFromContext(ctx); user != nil {
-		if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-			return level
-		}
+	if identity, ok := proto.UserFromContext(ctx).(*certauth.Identity); ok && identity != nil {
+		return d.AccessLevelForUser(ctx, repo, identity)
 	}
 
 	for _, k := range d.cfg.AdminKeys() {
@@ -53,21 +51,6 @@ func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ss
 // AccessLevelForUser returns the access level of a user for a repository.
 // TODO: user repository ownership
 func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user proto.User) access.AccessLevel {
-	var username string
-	anon := d.AnonAccess(ctx)
-	if user != nil {
-		username = user.Username()
-	}
-
-	if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-		return level
-	}
-
-	// If the user is an admin, they have admin access.
-	if user != nil && user.IsAdmin() {
-		return access.AdminAccess
-	}
-
 	// If the repository exists, check if the user is a collaborator. A
 	// repository that cannot be read grants no access: only one that does
 	// not exist is treated as missing.
@@ -81,28 +64,41 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 		}
 	}
 
+	// Callers may use the supplied name to act on the repository. Require
+	// it to agree with the lookup, or to stay stable through creation.
+	var name string
+	if r != nil {
+		name = r.Name()
+	} else {
+		name = utils.SanitizeRepo(repo)
+	}
+	if name != repo {
+		return access.NoAccess
+	}
+
+	// Administrators have full access once the repository name matches.
+	if user != nil && user.IsAdmin() {
+		return access.AdminAccess
+	}
+	if level, ok := certauth.AccessLevelForUser(user, name); ok {
+		return level
+	}
+
+	anon := d.AnonAccess(ctx)
 	if r != nil {
 		if user != nil {
 			// If the user is the owner, they have admin access.
 			if r.UserID() == user.ID() {
 				return access.AdminAccess
 			}
-		}
-
-		// A collaborator has their own access level. The anonymous access
-		// setting can raise it only on a public repository: on a private
-		// repository the collaborator's level is final, so no-access means
-		// no access.
-		collabAccess, isCollab, err := d.IsCollaborator(ctx, repo, username)
-		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
-			d.logger.Error("cannot read collaborator to decide access", "repo", repo, "username", username, "err", err)
-			return access.NoAccess
-		}
-		if isCollab {
-			if !r.IsPrivate() && anon > collabAccess {
-				return anon
+			collab, err := d.store.GetCollabByUserIDAndRepoID(ctx, d.db, user.ID(), r.ID())
+			switch {
+			case err == nil:
+				return collab.AccessLevel
+			case !errors.Is(err, db.ErrRecordNotFound):
+				d.logger.Error("cannot read collaborator to decide access", "repo", name, "username", user.Username(), "err", err)
+				return access.NoAccess
 			}
-			return collabAccess
 		}
 
 		// If the repository is private, the user has no access.
