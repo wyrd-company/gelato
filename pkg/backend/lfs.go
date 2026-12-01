@@ -20,7 +20,21 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store"
 )
 
-// StoreRepoMissingLFSObjects stores missing LFS objects for a repository.
+// lfsBatchSize is how many objects StoreRepoMissingLFSObjects asks an LFS
+// server for at once.
+const lfsBatchSize = 20
+
+// missingLFSObject is an object to fetch, and whether it is already
+// recorded (its content is missing from storage).
+type missingLFSObject struct {
+	pointer  lfs.Pointer
+	recorded bool
+}
+
+// StoreRepoMissingLFSObjects fetches and stores the LFS objects a repository
+// points to that are not in its LFS storage yet. An object that is stored
+// and recorded is skipped; one that is stored but not recorded is recorded;
+// one that is recorded but not stored is fetched and stored.
 func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx *db.DB, store store.Store, lfsClient lfs.Client) error {
 	cfg := config.FromContext(ctx)
 	repoID := strconv.FormatInt(repo.ID(), 10)
@@ -28,19 +42,25 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 
 	// TODO: support S3 storage
 	strg := storage.NewLocalStorage(lfsRoot)
-	pointerChan := make(chan lfs.PointerBlob)
-	errChan := make(chan error, 1)
 	r, err := repo.Open()
 	if err != nil {
 		return err
 	}
 
+	// Stop the pointer search if this returns early.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	pointerChan := make(chan lfs.PointerBlob)
+	errChan := make(chan error, 1)
 	go lfs.SearchPointerBlobs(ctx, r, pointerChan, errChan)
 
-	download := func(pointers []lfs.Pointer) error {
-		requested := make(map[string]lfs.Pointer, len(pointers))
-		for _, p := range pointers {
-			requested[p.Oid] = p
+	download := func(objects []missingLFSObject) error {
+		pointers := make([]lfs.Pointer, len(objects))
+		requested := make(map[string]missingLFSObject, len(objects))
+		for i, o := range objects {
+			pointers[i] = o.pointer
+			requested[o.pointer.Oid] = o
 		}
 
 		return lfsClient.Download(ctx, pointers, func(p lfs.Pointer, content io.ReadCloser, objectError error) error {
@@ -55,39 +75,48 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 			// object that was asked for, under the ID and size from the
 			// repository's own pointer, and only if its content matches.
 			want, ok := requested[p.Oid]
-			if !ok || !want.IsValid() {
+			if !ok || !want.pointer.IsValid() {
 				return fmt.Errorf("%w: %q", errUnrequestedLFSObject, p.Oid)
 			}
 			return storeLFSObject(ctx, dbx, store, strg, repo.ID(), want, content)
 		})
 	}
 
-	var batch []lfs.Pointer
+	seen := make(map[string]bool)
+	var batch []missingLFSObject
 	for pointer := range pointerChan {
+		if seen[pointer.Oid] {
+			continue
+		}
+		seen[pointer.Oid] = true
+
 		obj, err := store.GetLFSObjectByOid(ctx, dbx, repo.ID(), pointer.Oid)
 		if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
 			return db.WrapError(err)
 		}
+		recorded := err == nil && obj.ID != 0
 
 		exist, err := strg.Exists(path.Join("objects", pointer.RelativePath()))
 		if err != nil {
 			return err
 		}
 
-		if exist && obj.ID == 0 {
+		switch {
+		case exist && recorded:
+			continue
+		case exist:
 			if err := store.CreateLFSObject(ctx, dbx, repo.ID(), pointer.Oid, pointer.Size); err != nil {
 				return db.WrapError(err)
 			}
-		} else {
-			batch = append(batch, pointer.Pointer)
-			// Limit batch requests to 20 objects
-			if len(batch) >= 20 {
-				if err := download(batch); err != nil {
-					return err
-				}
+			continue
+		}
 
-				batch = nil
+		batch = append(batch, missingLFSObject{pointer: pointer.Pointer, recorded: recorded})
+		if len(batch) >= lfsBatchSize {
+			if err := download(batch); err != nil {
+				return err
 			}
+			batch = nil
 		}
 	}
 
@@ -95,6 +124,10 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 		return err
 	}
 
+	// The last batch is usually not a full one.
+	if len(batch) > 0 {
+		return download(batch)
+	}
 	return nil
 }
 
@@ -107,14 +140,17 @@ var (
 	errLFSObjectMismatch = errors.New("LFS object content does not match its ID")
 )
 
-// storeLFSObject records the object and writes its content to storage under
-// its ID. If the content does not hash to the ID or has another size, the
-// object is neither stored nor recorded.
-func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg storage.Storage, repoID int64, p lfs.Pointer, content io.Reader) error {
+// storeLFSObject records the object, unless it is already recorded, and
+// writes its content to storage under its ID. If the content does not hash
+// to the ID or has another size, the object is neither stored nor recorded.
+func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg storage.Storage, repoID int64, o missingLFSObject, content io.Reader) error {
+	p := o.pointer
 	name := path.Join("objects", p.RelativePath())
 	return dbx.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := store.CreateLFSObject(ctx, tx, repoID, p.Oid, p.Size); err != nil {
-			return db.WrapError(err)
+		if !o.recorded {
+			if err := store.CreateLFSObject(ctx, tx, repoID, p.Oid, p.Size); err != nil {
+				return db.WrapError(err)
+			}
 		}
 
 		hash := sha256.New()

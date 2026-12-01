@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -188,5 +189,121 @@ func TestStoreRepoMissingLFSObjectsRefusesOtherObjects(t *testing.T) {
 				t.Errorf("recorded %d objects, want none", len(objs))
 			}
 		})
+	}
+}
+
+// answerWith returns a fake LFS server answer that returns each requested
+// object with its content.
+func answerWith(objects []lfsObject) func(lfs.Pointer) (lfs.Pointer, string) {
+	byOid := make(map[string]lfsObject, len(objects))
+	for _, o := range objects {
+		byOid[o.pointer.Oid] = o
+	}
+	return func(p lfs.Pointer) (lfs.Pointer, string) { return p, byOid[p.Oid].content }
+}
+
+// requestedOids returns the IDs a fake LFS client was asked for, in order.
+func requestedOids(c *fakeLFSClient) []string {
+	oids := make([]string, len(c.requested))
+	for i, p := range c.requested {
+		oids[i] = p.Oid
+	}
+	return oids
+}
+
+// TestStoreRepoMissingLFSObjectsFetchesEveryMissingObject checks that every
+// missing object is requested and stored, including a last batch of fewer
+// than a full batch.
+func TestStoreRepoMissingLFSObjectsFetchesEveryMissingObject(t *testing.T) {
+	for _, n := range []int{3, lfsBatch + 1} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			be, cfg := newImportBackend(t)
+			objects := lfsObjects("every", n)
+			repo := repositoryWithLFSPointers(t, be, "lfs-every", objects)
+
+			client := &fakeLFSClient{answer: answerWith(objects)}
+			if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+				t.Fatalf("StoreRepoMissingLFSObjects() = %v", err)
+			}
+			if got := len(client.requested); got != n {
+				t.Errorf("requested %d objects, want %d", got, n)
+			}
+			if got := len(storedLFSFiles(t, cfg, repo)); got != n {
+				t.Errorf("stored %d objects, want %d", got, n)
+			}
+			recorded, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recorded) != n {
+				t.Errorf("recorded %d objects, want %d", len(recorded), n)
+			}
+		})
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsSkipsStoredObjects checks that a second
+// fetch, with every object already stored and recorded, asks the LFS server
+// for nothing and succeeds.
+func TestStoreRepoMissingLFSObjectsSkipsStoredObjects(t *testing.T) {
+	be, _ := newImportBackend(t)
+	objects := lfsObjects("stored", lfsBatch+1)
+	repo := repositoryWithLFSPointers(t, be, "lfs-stored", objects)
+
+	first := &fakeLFSClient{answer: answerWith(objects)}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, first); err != nil {
+		t.Fatalf("first StoreRepoMissingLFSObjects() = %v", err)
+	}
+
+	second := &fakeLFSClient{answer: answerWith(objects)}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, second); err != nil {
+		t.Errorf("second StoreRepoMissingLFSObjects() = %v, want nil", err)
+	}
+	if len(second.requested) != 0 {
+		t.Errorf("second fetch requested %d objects, want none", len(second.requested))
+	}
+}
+
+// TestStoreRepoMissingLFSObjectsRefetchesMissingFile checks that an object
+// that is recorded but missing from storage is fetched and stored again,
+// without a second record.
+func TestStoreRepoMissingLFSObjectsRefetchesMissingFile(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("refetch", lfsBatch+1)
+	repo := repositoryWithLFSPointers(t, be, "lfs-refetch", objects)
+
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, &fakeLFSClient{answer: answerWith(objects)}); err != nil {
+		t.Fatalf("first StoreRepoMissingLFSObjects() = %v", err)
+	}
+	stored := storedLFSFiles(t, cfg, repo)
+	if len(stored) == 0 {
+		t.Fatal("first fetch stored nothing")
+	}
+	recordedBefore, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := stored[0]
+	root := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(lost))); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &fakeLFSClient{answer: answerWith(objects)}
+	if err := StoreRepoMissingLFSObjects(be.ctx, repo, be.db, be.store, client); err != nil {
+		t.Fatalf("StoreRepoMissingLFSObjects() after losing a file = %v, want nil", err)
+	}
+	if got := requestedOids(client); len(got) != 1 || got[0] != path.Base(lost) {
+		t.Errorf("requested %v, want only %s", got, path.Base(lost))
+	}
+	if got := len(storedLFSFiles(t, cfg, repo)); got != len(stored) {
+		t.Errorf("stored %d objects, want %d", got, len(stored))
+	}
+	recorded, err := be.store.GetLFSObjects(be.ctx, be.db, repo.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != len(recordedBefore) {
+		t.Errorf("recorded %d objects, want %d", len(recorded), len(recordedBefore))
 	}
 }
