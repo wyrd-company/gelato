@@ -189,7 +189,7 @@ Aliases: `collabs`, `collaborator`, `collaborators`.
 
 ## `repo collab add`
 
-Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write.
+Add a collaborator to a repo. LEVEL can be one of: no-access, read-only, read-write, or admin-access. Defaults to read-write. You can give up to your own access level on the repository; server admins can give any level.
 
 ```text
 repo collab add REPOSITORY USERNAME [LEVEL]
@@ -205,7 +205,7 @@ repo collab list REPOSITORY
 
 ## `repo collab remove`
 
-Remove a collaborator from a repo.
+Remove a collaborator from a repo. You can remove collaborators up to your own access level on the repository; server admins can remove any collaborator.
 
 ```text
 repo collab remove REPOSITORY USERNAME
