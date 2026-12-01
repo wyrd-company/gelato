@@ -6,14 +6,14 @@
 #
 services:
   nats:
-    image: nats:2-alpine
+    image: nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
     command: ["-js"]
     ports:
       - "4222:4222"
       - "8222:8222"
 
   openbao:
-    image: openbao/openbao:latest
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
     cap_add:
       - IPC_LOCK
     command: ["server", "-dev", "-dev-root-token-id=root", "-dev-listen-address=0.0.0.0:8200"]
@@ -24,7 +24,7 @@ services:
       - "8200:8200"
 
   openbao-setup:
-    image: openbao/openbao:latest
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
     depends_on:
       - openbao
     environment:
@@ -37,13 +37,16 @@ services:
         until bao status >/dev/null 2>&1; do sleep 1; done
         bao secrets enable -path=ssh ssh >/dev/null 2>&1 || true
         bao write ssh/config/ca generate_signing_key=true >/dev/null
-        bao write ssh/roles/gelato \
-          key_type=ca \
-          allow_user_certificates=true \
-          allowed_users='*' \
-          allowed_extensions='permit-pty' \
-          default_extensions='{"permit-pty":""}' \
-          ttl=1h >/dev/null
+        bao write ssh/roles/gelato - >/dev/null <<'JSON'
+        {
+          "key_type": "ca",
+          "allow_user_certificates": true,
+          "allowed_users": "*",
+          "allowed_extensions": "permit-pty",
+          "default_extensions": { "permit-pty": "" },
+          "ttl": "1h"
+        }
+        JSON
 
   gelato:
     build: .
