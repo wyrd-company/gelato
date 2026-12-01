@@ -31,8 +31,9 @@ import (
 )
 
 var (
-	update  = flag.Bool("update", false, "update script files")
-	binPath string
+	update    = flag.Bool("update", false, "update script files")
+	keepGoing = flag.Bool("continue", false, "keep running a script after a failed command and report every failure")
+	binPath   string
 )
 
 func PrepareBuildCommand(binPath string) *exec.Cmd {
@@ -140,6 +141,7 @@ func TestScript(t *testing.T) {
 	testscript.Run(t, testscript.Params{
 		Dir:                 "./testdata/",
 		UpdateScripts:       *update,
+		ContinueOnError:     *keepGoing,
 		RequireExplicitExec: true,
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"soft":                   cmdSoft("admin", admin1.Signer()),
