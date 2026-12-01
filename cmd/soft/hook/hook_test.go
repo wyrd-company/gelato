@@ -3,6 +3,7 @@ package hook
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"charm.land/log/v2"
@@ -174,7 +176,7 @@ func newHookCase(t *testing.T, name, script string) *hookCase {
 func (c *hookCase) run(name string, stdin string, args ...string) error {
 	return runHook(context.Background(), hookRun{
 		hooks:          c.builtin,
-		logger:         log.New(&c.log),
+		logger:         log.NewWithOptions(&c.log, log.Options{Formatter: log.JSONFormatter}),
 		name:           name,
 		repo:           "repo1",
 		customHookPath: c.path,
@@ -288,8 +290,27 @@ func TestRunHookCustomHookThatCannotStart(t *testing.T) {
 			t.Fatalf("pusher output names the server path: %q", out)
 		}
 	}
-	logged := c.log.String()
-	if !strings.Contains(logged, "failed to run custom hook") || !strings.Contains(logged, c.path) {
-		t.Fatalf("server log = %q, want the failure with the hook's path", logged)
+	// The same server log entry names the hook's path and the error that
+	// stopped it from starting.
+	var found bool
+	for _, line := range strings.Split(strings.TrimSpace(c.log.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("server log line %q: %v", line, err)
+		}
+		if entry["msg"] != "failed to run custom hook" {
+			continue
+		}
+		found = true
+		if entry["path"] != c.path {
+			t.Fatalf("server log entry path = %v, want %q", entry["path"], c.path)
+		}
+		cause, _ := entry["err"].(string)
+		if !strings.Contains(cause, syscall.ENOENT.Error()) {
+			t.Fatalf("server log entry err = %q, want the error that stopped the hook (%q)", cause, syscall.ENOENT.Error())
+		}
+	}
+	if !found {
+		t.Fatalf("server log = %q, want a custom hook failure entry", c.log.String())
 	}
 }

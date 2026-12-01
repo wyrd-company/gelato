@@ -167,8 +167,8 @@ stderr 'Error: custom hook failed'
 soft repo branch list repo1
 ! stdout 'admin-5'
 ! stdout 'admin-http-5'
-grep 'failed to run custom hook' $DATA_PATH/log/hooks.log
-grep 'hooks/update' $DATA_PATH/log/hooks.log
+# one server log entry names the hook's path and the error that stopped it
+grep 'failed to run custom hook .*path=\S*/hooks/update .*err=.*no such file or directory' $DATA_PATH/log/hooks.log
 
 # failing post-receive and post-update hooks run after the refs are updated:
 # the push stays accepted, and their output and failure reach the pusher
