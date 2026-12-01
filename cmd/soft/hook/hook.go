@@ -26,7 +26,8 @@ var (
 
 	// ErrCustomHookFailed indicates that a custom hook in the data
 	// directory's hooks folder exited with an error or could not be run. A
-	// failing pre-receive or update hook declines the update.
+	// failing pre-receive hook declines the whole push; a failing update
+	// hook declines the update of its ref.
 	ErrCustomHookFailed = errors.New("custom hook failed")
 
 	// Deprecated: this flag is ignored.
@@ -155,11 +156,14 @@ type hookRun struct {
 // runHook runs Gelato's built-in hook and the custom hook in the data
 // directory's hooks folder.
 //
-// Only pre-receive and update can decline an update. For those, the custom
-// hook runs first, and the built-in hook runs only when the custom hook
-// allows the update, so Gelato announces and forwards only the updates the
-// custom hook allows. The built-in update hook sends webhooks, publishes
-// repository events and starts the remote push.
+// Only pre-receive and update can decline updates. pre-receive applies to
+// the whole push: the custom hook runs first, and the built-in pre-receive
+// hook runs only when it allows the push. update applies to one ref: Git
+// runs it once per ref, the custom hook runs first, and the built-in update
+// hook runs only when the custom hook allows the update of that ref. The
+// built-in update hook sends webhooks, publishes repository events and
+// starts the remote push for that ref, so this work follows the custom
+// decision for the ref.
 //
 // post-receive and post-update run after Git has updated the refs: the
 // built-in hook runs first, and a failing custom hook fails this hook, which
