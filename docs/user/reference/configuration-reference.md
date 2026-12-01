@@ -94,7 +94,7 @@ The path to the private key Gelato uses to authenticate to SSH remotes. Gelato c
 
 ### `ssh.client_strict_host_key_checking`
 
-The StrictHostKeyChecking value the server's ssh client uses when it imports from, syncs or pushes to an ssh remote: "accept-new" (record a host key on first contact, refuse a changed one) or "yes" (only hosts already in known_hosts).
+The `StrictHostKeyChecking` value the server's ssh client uses when it imports from, syncs or pushes to an ssh remote: `accept-new` (record a host key on first contact, refuse a changed one) or `yes` (only hosts already in `known_hosts`).
 
 - Type: string
 - Default: `accept-new`

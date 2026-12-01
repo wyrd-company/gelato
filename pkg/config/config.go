@@ -87,10 +87,10 @@ type SSHConfig struct {
 	// not exist. A relative path is resolved against the data path.
 	ClientKeyPath string `env:"CLIENT_KEY_PATH" yaml:"client_key_path"`
 
-	// ClientStrictHostKeyChecking is the StrictHostKeyChecking value the
+	// ClientStrictHostKeyChecking is the `StrictHostKeyChecking` value the
 	// server's ssh client uses when it imports from, syncs or pushes to an
-	// ssh remote: "accept-new" (record a host key on first contact, refuse a
-	// changed one) or "yes" (only hosts already in known_hosts).
+	// ssh remote: `accept-new` (record a host key on first contact, refuse a
+	// changed one) or `yes` (only hosts already in `known_hosts`).
 	ClientStrictHostKeyChecking string `env:"CLIENT_STRICT_HOST_KEY_CHECKING" yaml:"client_strict_host_key_checking"`
 
 	// ClientAllowedHosts lists the ssh hosts repositories may be imported
