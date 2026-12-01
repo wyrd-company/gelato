@@ -758,26 +758,30 @@ func newSyncedMirror(t *testing.T, h *mirrorHarness, name string, remotes ...[3]
 }
 
 // TestMirrorSyncPrunesThroughGit checks that a mirror sync removes refs that
-// are gone from their remote when no other remote of the mirror can write
-// them: for a lone mirror remote with +refs/*:refs/*, and for two tracking
-// remotes with their own refs/remotes/<name>/*. A branch deleted at its
-// remote is gone after the next sync, and the other branches are refreshed.
+// are gone from their remote only where nothing but that remote's fetch
+// writes them: for a lone tracking remote and for two tracking remotes,
+// each with its own refs/remotes/<name>/*, a branch deleted at its remote is
+// gone after the next sync, and the other branches are refreshed. A lone
+// mirror remote's +refs/*:refs/* is not pruned: its deleted branch stays.
 func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
 	}
 
 	h := newMirrorHarness(t)
-	urls, commit, root := syncSources(t, h, "lone", "origin", "backup")
-	for _, source := range []string{"lone", "origin", "backup"} {
+	sources := []string{"mirror", "lone", "origin", "backup"}
+	urls, commit, root := syncSources(t, h, sources...)
+	for _, source := range sources {
 		commit(source, "# "+source+" 1\n")
 		test.RunGit(t, filepath.Join(root, source+".git"), "branch", "topic", "main")
 	}
-	lone := newSyncedMirror(t, h, "lone-mirror", [3]string{"origin", urls["lone"], "mirror"})
+	mirror := newSyncedMirror(t, h, "lone-mirror", [3]string{"origin", urls["mirror"], "mirror"})
+	lone := newSyncedMirror(t, h, "lone-tracking", [3]string{"origin", urls["lone"], ""})
 	tracking := newSyncedMirror(t, h, "two-tracking",
 		[3]string{"origin", urls["origin"], ""}, [3]string{"backup", urls["backup"], ""})
 	refs := map[string]map[string]string{
-		lone:     {"refs/heads/main": "lone", "refs/heads/topic": "lone"},
+		mirror:   {"refs/heads/main": "mirror", "refs/heads/topic": "mirror"},
+		lone:     {"refs/remotes/origin/main": "lone", "refs/remotes/origin/topic": "lone"},
 		tracking: {"refs/remotes/origin/main": "origin", "refs/remotes/origin/topic": "origin", "refs/remotes/backup/main": "backup", "refs/remotes/backup/topic": "backup"},
 	}
 
@@ -790,7 +794,7 @@ func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 		}
 	}
 
-	for _, source := range []string{"lone", "origin", "backup"} {
+	for _, source := range sources {
 		commit(source, "# "+source+" 2\n")
 		test.RunGit(t, filepath.Join(root, source+".git"), "branch", "-D", "topic")
 	}
@@ -800,6 +804,9 @@ func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 			wantReadme := "# " + source + " 2\n"
 			if strings.HasSuffix(ref, "/topic") {
 				wantReadme = ""
+				if path == mirror {
+					wantReadme = "# " + source + " 1\n"
+				}
 			}
 			if got := mirrorReadme(t, path, ref); got != wantReadme {
 				t.Errorf("after sync 2 of %s, %s has README %q, want %q", filepath.Base(path), ref, got, wantReadme)
@@ -808,12 +815,63 @@ func TestMirrorSyncPrunesThroughGit(t *testing.T) {
 	}
 }
 
+// TestMirrorSyncKeepsRefsOtherRemotesWrite checks that a mirror sync does not
+// prune a remote whose refs another remote of the mirror can write: through
+// a destination git expands (remotes/origin/extra), or through a symbolic
+// ref that points into refs/remotes/origin/. The ref the other remote wrote
+// stays over two syncs, the remote's own branch is refreshed, and its
+// branch deleted at the remote stays too.
+func TestMirrorSyncKeepsRefsOtherRemotesWrite(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	for _, tc := range []struct {
+		name, refspec, symref string
+	}{
+		{"abbreviated destination", "+refs/heads/extra:remotes/origin/extra", ""},
+		{"symbolic ref destination", "+refs/heads/extra:refs/heads/alias", "refs/heads/alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMirrorHarness(t)
+			urls, commit, root := syncSources(t, h, "origin", "backup")
+			commit("origin", "# origin 1\n")
+			test.RunGit(t, filepath.Join(root, "origin.git"), "branch", "topic", "main")
+			commit("backup", "# backup extra\n")
+			test.RunGit(t, filepath.Join(root, "backup.git"), "branch", "extra", "main")
+			path := newSyncedMirror(t, h, "written", [3]string{"origin", urls["origin"], ""}, [3]string{"backup", urls["backup"], ""})
+			test.RunGit(t, path, "config", "--replace-all", "remote.backup.fetch", tc.refspec)
+			if tc.symref != "" {
+				test.RunGit(t, path, "symbolic-ref", tc.symref, "refs/remotes/origin/extra")
+			}
+
+			for round := 1; round <= 2; round++ {
+				if round == 2 {
+					commit("origin", "# origin 2\n")
+					test.RunGit(t, filepath.Join(root, "origin.git"), "branch", "-D", "topic")
+				}
+				h.sync()
+				for ref, want := range map[string]string{
+					"refs/remotes/origin/extra": "# backup extra\n",
+					"refs/remotes/origin/main":  fmt.Sprintf("# origin %d\n", round),
+					"refs/remotes/origin/topic": "# origin 1\n",
+				} {
+					if got := mirrorReadme(t, path, ref); got != want {
+						t.Errorf("after sync %d, %s has README %q, want %q", round, ref, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestMirrorSyncPrunesOnlyFromItsFetch checks that a mirror sync removes
 // refs only through git fetch, judged by what the remote advertised to that
 // fetch: it runs no git ls-remote and no git update-ref of its own. A
 // stand-in for those commands answers with an empty listing, or with one
-// that differs from the remote, and nothing calls it. The mirror's branch is
-// refreshed from the remote and its tag stays.
+// that differs from the remote, and nothing calls it. The pruned tracking
+// remote's branch is refreshed, its deleted branch is removed, and the tag
+// stays.
 func TestMirrorSyncPrunesOnlyFromItsFetch(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -826,22 +884,28 @@ func TestMirrorSyncPrunesOnlyFromItsFetch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMirrorHarness(t)
 			urls, commit, root := syncSources(t, h, "source")
+			source := filepath.Join(root, "source.git")
 			commit("source", "# source 1\n")
-			test.RunGit(t, filepath.Join(root, "source.git"), "tag", "v1", "main")
-			path := newSyncedMirror(t, h, "mirror", [3]string{"origin", urls["source"], "mirror"})
+			test.RunGit(t, source, "tag", "v1", "main")
+			test.RunGit(t, source, "branch", "topic", "main")
+			path := newSyncedMirror(t, h, "mirror", [3]string{"origin", urls["source"], ""})
 			h.sync()
 
 			commit("source", "# source 2\n")
+			test.RunGit(t, source, "branch", "-D", "topic")
 			calls := test.RecordGitAnswering(t, 0, tc.listing, "ls-remote", "update-ref")
 			h.sync()
 
 			if n := len(calls()); n != 0 {
 				t.Errorf("mirror sync ran %d git ls-remote or update-ref commands of its own, want none: %v", n, calls())
 			}
-			if got := mirrorReadme(t, path, "refs/heads/main"); got != "# source 2\n" {
+			if got := mirrorReadme(t, path, "refs/remotes/origin/main"); got != "# source 2\n" {
 				t.Errorf("main has README %q, want it refreshed", got)
 			}
-			if got, want := mirrorRef(t, path, "refs/tags/v1"), mirrorRef(t, filepath.Join(root, "source.git"), "refs/tags/v1"); got == "" || got != want {
+			if got := mirrorRef(t, path, "refs/remotes/origin/topic"); got != "" {
+				t.Errorf("topic = %q, want it removed: its branch was deleted at the remote", got)
+			}
+			if got, want := mirrorRef(t, path, "refs/tags/v1"), mirrorRef(t, source, "refs/tags/v1"); got == "" || got != want {
 				t.Errorf("tag v1 = %q, want %q", got, want)
 			}
 		})
@@ -849,8 +913,9 @@ func TestMirrorSyncPrunesOnlyFromItsFetch(t *testing.T) {
 }
 
 // TestMirrorSyncKeepsExactObjectRefspecs checks that a mirror sync keeps a
-// ref its remote's refspec fetches by exact object ID: the ref names that
-// object after each of two syncs, while the remote's branch moves on.
+// ref its remote's refspec fetches by exact object ID while git prunes that
+// remote: the ref names that object after each of two syncs, while the
+// remote's branch moves on.
 func TestMirrorSyncKeepsExactObjectRefspecs(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -863,15 +928,15 @@ func TestMirrorSyncKeepsExactObjectRefspecs(t *testing.T) {
 	first := mirrorRef(t, source, "refs/heads/main")
 	test.RunGit(t, source, "config", "uploadpack.allowReachableSHA1InWant", "true")
 	path := newSyncedMirror(t, h, "exact", [3]string{"origin", urls["source"], ""})
-	test.RunGit(t, path, "config", "--add", "remote.origin.fetch", "+"+first+":refs/pinned/first")
+	test.RunGit(t, path, "config", "--add", "remote.origin.fetch", "+"+first+":refs/remotes/origin/pinned")
 
 	for round := 1; round <= 2; round++ {
 		if round == 2 {
 			commit("source", "# source 2\n")
 		}
 		h.sync()
-		if got := mirrorRef(t, path, "refs/pinned/first"); got != first {
-			t.Errorf("after sync %d, refs/pinned/first = %q, want %s", round, got, first)
+		if got := mirrorRef(t, path, "refs/remotes/origin/pinned"); got != first {
+			t.Errorf("after sync %d, refs/remotes/origin/pinned = %q, want %s", round, got, first)
 		}
 		if got, want := mirrorRef(t, path, "refs/remotes/origin/main"), mirrorRef(t, source, "refs/heads/main"); got != want {
 			t.Errorf("after sync %d, refs/remotes/origin/main = %q, want %s", round, got, want)
@@ -879,28 +944,28 @@ func TestMirrorSyncKeepsExactObjectRefspecs(t *testing.T) {
 	}
 }
 
-// TestMirrorSyncPrunesTags checks that a mirror sync honours tag pruning,
-// set with remote.<name>.pruneTags or fetch.pruneTags: a tag deleted at the
-// remote is removed and a tag still there stays. When another remote of the
-// mirror fetches tags too, the remote is not pruned, so its deleted tag and
-// the other remote's tag both stay; when the other remote fetches no tags,
-// the remote is pruned.
-func TestMirrorSyncPrunesTags(t *testing.T) {
+// TestMirrorSyncKeepsTagsWhenTagPruningIsOn checks that a mirror sync does
+// not prune a remote for which tag pruning is on, from remote.<name>.pruneTags
+// or fetch.pruneTags: the remote's tag deleted at its source stays, its
+// other tag stays, and a tag a second remote fetches stays, also when that
+// remote's tagOpt is --no-tags and tag pruning makes it fetch tags.
+func TestMirrorSyncKeepsTagsWhenTagPruningIsOn(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
 	}
 
 	for _, tc := range []struct {
-		name      string
-		config    [][2]string
-		other     bool
-		otherTags bool
-		pruned    bool
+		name   string
+		config [][2]string
+		other  bool
 	}{
-		{"remote setting", [][2]string{{"remote.origin.pruneTags", "true"}}, false, false, true},
-		{"fetch setting", [][2]string{{"fetch.pruneTags", "true"}}, false, false, true},
-		{"beside a remote that fetches tags", [][2]string{{"remote.origin.pruneTags", "true"}}, true, true, false},
-		{"beside a remote that fetches no tags", [][2]string{{"remote.origin.pruneTags", "true"}, {"remote.backup.tagOpt", "--no-tags"}}, true, false, true},
+		{"remote setting, one remote", [][2]string{{"remote.origin.pruneTags", "true"}}, false},
+		{"fetch setting, one remote", [][2]string{{"fetch.pruneTags", "true"}}, false},
+		{"fetch setting beside a remote with --no-tags", [][2]string{{"fetch.pruneTags", "true"}, {"remote.backup.tagOpt", "--no-tags"}}, true},
+		{"remote settings beside a remote with --no-tags", [][2]string{
+			{"remote.origin.pruneTags", "true"}, {"remote.backup.pruneTags", "true"}, {"remote.backup.tagOpt", "--no-tags"},
+		}, true},
+		{"remote setting beside a remote that fetches tags", [][2]string{{"remote.origin.pruneTags", "true"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newMirrorHarness(t)
@@ -922,22 +987,17 @@ func TestMirrorSyncPrunesTags(t *testing.T) {
 			}
 
 			h.sync()
-			for _, tag := range []string{"gone", "kept"} {
-				if mirrorRef(t, path, "refs/tags/"+tag) == "" {
-					t.Errorf("after sync 1, tag %s is missing", tag)
-				}
-			}
-
 			test.RunGit(t, origin, "tag", "-d", "gone")
 			h.sync()
-			if got := mirrorRef(t, path, "refs/tags/gone") == ""; got != tc.pruned {
-				t.Errorf("after sync 2, tag gone removed = %t, want %t", got, tc.pruned)
+
+			want := []string{"gone", "kept"}
+			if tc.other {
+				want = append(want, "backup-tag")
 			}
-			if mirrorRef(t, path, "refs/tags/kept") == "" {
-				t.Error("after sync 2, tag kept is missing")
-			}
-			if tc.otherTags && mirrorRef(t, path, "refs/tags/backup-tag") == "" {
-				t.Error("after sync 2, the other remote's tag is missing")
+			for _, tag := range want {
+				if mirrorRef(t, path, "refs/tags/"+tag) == "" {
+					t.Errorf("after sync 2, tag %s is missing", tag)
+				}
 			}
 		})
 	}

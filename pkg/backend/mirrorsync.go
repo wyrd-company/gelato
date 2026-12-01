@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
@@ -18,6 +22,34 @@ var errRemoteGroupName = errors.New("a remotes.<group> setting has the name of a
 // errNoRemoteToUpdate is returned when every remote of a mirror is set to be
 // left out of remote updates.
 var errNoRemoteToUpdate = errors.New("every remote is set to be skipped by remote updates")
+
+// ErrMirrorSyncRunning is returned by MirrorSync.Run when another sync of the
+// same repository is running.
+var ErrMirrorSyncRunning = errors.New("another sync of the repository is running")
+
+// repositoryLocks holds, for each repository path, a channel with room for
+// one value: whoever puts a value in it runs git commands that fetch into,
+// prune or push from the repository.
+var repositoryLocks sync.Map
+
+// repositoryLock returns the lock of the repository at path.
+func repositoryLock(path string) chan struct{} {
+	lock, _ := repositoryLocks.LoadOrStore(filepath.Clean(path), make(chan struct{}, 1))
+	return lock.(chan struct{})
+}
+
+// waitForRepository takes the lock of the repository at path, waiting for a
+// sync of it that is running, and returns the function that releases it,
+// or ctx's error if ctx ends first.
+func waitForRepository(ctx context.Context, path string) (release func(), err error) {
+	lock := repositoryLock(path)
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // MirrorSync is a mirror sync whose remotes have been checked, ready to run.
 type MirrorSync struct {
@@ -108,12 +140,23 @@ func PrepareMirrorSync(ctx context.Context, path string, policy ssrf.GitRemotePo
 // Refs a remote no longer has are removed only by git itself: a remote is
 // fetched with --prune, so git removes the refs it writes that are gone from
 // the remote, judged by what the remote advertised to that same fetch, only
-// when nothing that fetch could remove can be written by another of the
-// repository's remotes (see remotesToPrune). Any other remote is fetched
-// with --no-prune, and nothing is removed for it: a mirror remote's
-// +refs/*:refs/* beside a tracking remote's refs/remotes/<name>/* keeps both
-// remotes' refs. The sync itself lists no refs and removes none.
+// when remotesToPrune finds that nothing else can write the refs that fetch
+// could remove. Any other remote is fetched with --no-prune, and nothing is
+// removed for it. The sync itself lists no refs and removes none.
+//
+// Syncs of one repository do not overlap: while one runs, Run returns
+// ErrMirrorSyncRunning at once for another, which then does nothing. A
+// remote push of the repository waits for a running sync (see
+// waitForRepository).
 func (s *MirrorSync) Run(ctx context.Context, env []string) error {
+	lock := repositoryLock(s.path)
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	default:
+		return ErrMirrorSyncRunning
+	}
+
 	var errs []error
 	for _, name := range s.names {
 		prune := "--no-prune"
@@ -134,92 +177,160 @@ func (s *MirrorSync) git(ctx context.Context, env []string, args ...string) ([]b
 	return cmd.RunInDir(s.path)
 }
 
-// refNamespaces are the refs a remote's fetch may remove when it prunes and
-// the refs it writes, as ref patterns: a ref name, or a name with one "*"
-// standing for any text.
-type refNamespaces struct {
-	prunes, writes []string
-}
-
 // remotesToPrune returns which of the participating remotes a sync may fetch
-// with --prune: those for which no ref their fetch could remove can be
-// written by the fetch of another of the repository's remotes, all of them
-// counted, whether they take part in the sync or not.
+// with --prune: only those whose prunable refs nothing but their own fetch
+// writes, so a ref git removes cannot have been written or refreshed by
+// anything else. That holds for a remote when tag pruning is off for it
+// (remote.<name>.pruneTags, or else fetch.pruneTags), it has fetch refspecs
+// and every destination of them lies under refs/remotes/<name>/, no other
+// remote has a destination that could lie there, and no symbolic ref
+// outside refs/remotes/<name>/ points there, since a fetch writes through a
+// symbolic ref. Syncs of one repository do not overlap (see Run), and a
+// remote push waits for a sync of its repository.
 //
-// A fetch with --prune may remove the refs its refspecs write, and the tags
-// under refs/tags/ when tag pruning is on (remote.<name>.pruneTags, or else
-// fetch.pruneTags). A fetch writes the refs its refspecs write, and tags
-// under refs/tags/ unless remote.<name>.tagOpt is --no-tags. Negative
-// refspecs are not taken into account, which can only keep a remote from
-// pruning.
+// Destinations are read as git reads them: an exact destination that does
+// not start with refs/ also stands for the name git expands it to.
+// Negative refspecs are not taken into account, which can only keep a
+// remote from pruning. Every other remote is fetched with --no-prune,
+// including a mirror remote's +refs/*:refs/*.
 func remotesToPrune(ctx context.Context, path string, all, participating []string) (map[string]bool, error) {
-	spaces := make(map[string]refNamespaces, len(all))
+	destinations := make(map[string][]string, len(all))
 	for _, name := range all {
-		ns, err := remoteNamespaces(ctx, path, name)
+		specs, err := configValues(ctx, path, "remote."+name+".fetch")
 		if err != nil {
-			return nil, fmt.Errorf("remote %q: %w", name, err)
+			return nil, fmt.Errorf("remote %q: reading its refspecs: %w", name, err)
 		}
-		spaces[name] = ns
+		for _, spec := range specs {
+			if strings.HasPrefix(spec, "^") {
+				continue
+			}
+			if _, dst, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":"); ok && dst != "" {
+				destinations[name] = append(destinations[name], destinationForms(dst)...)
+			}
+		}
+	}
+
+	symrefs, symrefsKnown, err := symbolicRefs(ctx, path)
+	if err != nil {
+		return nil, err
 	}
 
 	prune := map[string]bool{}
 	for _, name := range participating {
-		prune[name] = true
-	check:
-		for _, other := range all {
-			if other == name {
-				continue
-			}
-			for _, p := range spaces[name].prunes {
-				for _, w := range spaces[other].writes {
-					if refPatternsOverlap(p, w) {
-						prune[name] = false
-						break check
-					}
-				}
-			}
+		own := "refs/remotes/" + name + "/"
+		pruneTags, set, err := configBool(ctx, path, "remote."+name+".pruneTags")
+		if err == nil && !set {
+			pruneTags, _, err = configBool(ctx, path, "fetch.pruneTags")
 		}
+		if err != nil {
+			return nil, fmt.Errorf("remote %q: reading its tag pruning setting: %w", name, err)
+		}
+		prune[name] = symrefsKnown && !pruneTags && len(destinations[name]) > 0 &&
+			allUnder(destinations[name], own) && !othersReach(destinations, name, own) && !symrefsInto(symrefs, own)
 	}
 	return prune, nil
 }
 
-// remoteNamespaces reads the refs the named remote's fetch may remove when it
-// prunes and the refs it writes; see remotesToPrune.
-func remoteNamespaces(ctx context.Context, path, name string) (refNamespaces, error) {
-	var ns refNamespaces
-	specs, err := configValues(ctx, path, "remote."+name+".fetch")
+// symbolicRefs returns the symbolic refs of the repository at path, by name,
+// with their targets, including those whose target does not exist yet,
+// which git for-each-ref does not list. They are read from the loose ref
+// files, since a packed ref cannot be symbolic. known is false for a
+// repository whose refs are not stored in files; no remote is pruned then.
+func symbolicRefs(ctx context.Context, path string) (refs map[string]string, known bool, err error) {
+	storage, err := configValues(ctx, path, "extensions.refStorage")
 	if err != nil {
-		return ns, fmt.Errorf("reading its refspecs: %w", err)
+		return nil, false, fmt.Errorf("reading the ref storage: %w", err)
 	}
-	for _, spec := range specs {
-		if strings.HasPrefix(spec, "^") {
+	if len(storage) > 0 && storage[len(storage)-1] != "files" {
+		return nil, false, nil
+	}
+	out, err := git.NewCommand("rev-parse", "--git-common-dir").WithContext(ctx).RunInDir(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("finding the repository: %w", err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(path, gitDir)
+	}
+
+	refs = map[string]string{}
+	err = filepath.WalkDir(filepath.Join(gitDir, "refs"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if target, ok := strings.CutPrefix(string(content), "ref: "); ok {
+			rel, err := filepath.Rel(gitDir, p)
+			if err != nil {
+				return err
+			}
+			refs[filepath.ToSlash(rel)] = strings.TrimSpace(target)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("reading symbolic refs: %w", err)
+	}
+	return refs, true, nil
+}
+
+// destinationForms returns the ref names or patterns a refspec destination
+// can stand for: the destination itself and, for an exact destination that
+// does not start with refs/, the name git expands it to (refs/ before
+// heads/, tags/ and remotes/, refs/heads/ before anything else).
+func destinationForms(dst string) []string {
+	if strings.HasPrefix(dst, "refs/") || strings.Contains(dst, "*") {
+		return []string{dst}
+	}
+	for _, short := range []string{"heads/", "tags/", "remotes/"} {
+		if strings.HasPrefix(dst, short) {
+			return []string{dst, "refs/" + dst}
+		}
+	}
+	return []string{dst, "refs/heads/" + dst}
+}
+
+// allUnder reports whether every destination lies under prefix: an exact
+// name starting with it, or a pattern whose part before "*" does.
+func allUnder(destinations []string, prefix string) bool {
+	for _, d := range destinations {
+		before, _, _ := strings.Cut(d, "*")
+		if !strings.HasPrefix(before, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// othersReach reports whether a remote other than name has a destination
+// that could lie under prefix.
+func othersReach(destinations map[string][]string, name, prefix string) bool {
+	for other, ds := range destinations {
+		if other == name {
 			continue
 		}
-		if _, dst, ok := strings.Cut(strings.TrimPrefix(spec, "+"), ":"); ok && dst != "" {
-			ns.prunes = append(ns.prunes, dst)
-			ns.writes = append(ns.writes, dst)
+		for _, d := range ds {
+			before, _, glob := strings.Cut(d, "*")
+			if strings.HasPrefix(before, prefix) || (glob && strings.HasPrefix(prefix, before)) {
+				return true
+			}
 		}
 	}
+	return false
+}
 
-	tagOpts, err := configValues(ctx, path, "remote."+name+".tagOpt")
-	if err != nil {
-		return ns, fmt.Errorf("reading its tag option: %w", err)
+// symrefsInto reports whether a symbolic ref outside prefix points to a ref
+// under it.
+func symrefsInto(symrefs map[string]string, prefix string) bool {
+	for ref, target := range symrefs {
+		if !strings.HasPrefix(ref, prefix) && strings.HasPrefix(target, prefix) {
+			return true
+		}
 	}
-	if len(tagOpts) == 0 || tagOpts[len(tagOpts)-1] != "--no-tags" {
-		ns.writes = append(ns.writes, "refs/tags/*")
-	}
-
-	pruneTags, set, err := configBool(ctx, path, "remote."+name+".pruneTags")
-	if err == nil && !set {
-		pruneTags, _, err = configBool(ctx, path, "fetch.pruneTags")
-	}
-	if err != nil {
-		return ns, fmt.Errorf("reading its tag pruning setting: %w", err)
-	}
-	if pruneTags {
-		ns.prunes = append(ns.prunes, "refs/tags/*")
-	}
-	return ns, nil
+	return false
 }
 
 // configBool returns the boolean value of key in the configuration of the
@@ -236,32 +347,6 @@ func configBool(ctx context.Context, path, key string) (value, set bool, err err
 		return false, false, err
 	}
 	return strings.TrimSpace(string(out)) == "true", true, nil
-}
-
-// refPatternsOverlap reports whether some ref name matches both ref
-// patterns. A pattern is a ref name, or a name with one "*" that matches any
-// text, as in refspecs.
-func refPatternsOverlap(a, b string) bool {
-	aPrefix, aSuffix, aGlob := strings.Cut(a, "*")
-	bPrefix, bSuffix, bGlob := strings.Cut(b, "*")
-	switch {
-	case !aGlob && !bGlob:
-		return a == b
-	case !aGlob:
-		return matchesRefPattern(a, bPrefix, bSuffix)
-	case !bGlob:
-		return matchesRefPattern(b, aPrefix, aSuffix)
-	}
-	// A name long enough to start with the longer prefix and end with the
-	// longer suffix matches both, provided one prefix starts the other and
-	// one suffix ends the other.
-	return (strings.HasPrefix(aPrefix, bPrefix) || strings.HasPrefix(bPrefix, aPrefix)) &&
-		(strings.HasSuffix(aSuffix, bSuffix) || strings.HasSuffix(bSuffix, aSuffix))
-}
-
-// matchesRefPattern reports whether name matches the pattern prefix*suffix.
-func matchesRefPattern(name, prefix, suffix string) bool {
-	return len(name) >= len(prefix)+len(suffix) && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix)
 }
 
 // remotesSkippedByUpdates returns the names of the remotes of the

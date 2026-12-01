@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 
@@ -82,6 +83,10 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						return
 					}
 					updateErr := mirrorSync.Run(ctx, syncEnv)
+					if errors.Is(updateErr, backend.ErrMirrorSyncRunning) {
+						logger.Warn("skipping mirror sync: another sync of the repository is running", "repo", name)
+						return
+					}
 					if updateErr != nil {
 						logger.Error("error syncing mirror", "repo", name, "err", updateErr)
 					}

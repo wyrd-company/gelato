@@ -240,6 +240,20 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 		return err
 	}
 
+	// A push updates the remote's tracking refs, so it waits for a mirror
+	// sync of the repository, which may prune them, to finish.
+	waitCtx := ctx
+	if d.cfg.RemotePush.Timeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
+		defer cancel()
+	}
+	release, err := waitForRepository(waitCtx, r.Path)
+	if err != nil {
+		return fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err)
+	}
+	defer release()
+
 	cmd := git.NewCommand(args...).WithContext(ctx).WithTimeout(d.cfg.RemotePush.Timeout)
 	cmd.AddEnvs(env...)
 	if _, err := cmd.RunInDir(r.Path); err != nil {

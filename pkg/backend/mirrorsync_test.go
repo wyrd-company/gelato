@@ -2,95 +2,87 @@ package backend
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/wyrd-company/gelato/pkg/hooks"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/test"
 )
 
-// TestRefPatternsOverlap checks when two ref patterns, as refspecs write
-// them, can match the same ref.
-func TestRefPatternsOverlap(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		want bool
-	}{
-		{"refs/*", "refs/remotes/backup/*", true},
-		{"refs/remotes/origin/*", "refs/remotes/backup/*", false},
-		{"refs/heads/*", "refs/tags/*", false},
-		{"refs/*", "refs/tags/*", true},
-		{"refs/remotes/r/*-y", "refs/remotes/r/a*", true},
-		{"refs/remotes/r/*-y", "refs/remotes/r/*-z", false},
-		{"refs/remotes/r/main", "refs/remotes/r/*", true},
-		{"refs/remotes/r/main", "refs/remotes/s/*", false},
-		{"refs/pinned/main", "refs/pinned/main", true},
-		{"refs/pinned/main", "refs/pinned/other", false},
-	} {
-		if got := refPatternsOverlap(tc.a, tc.b); got != tc.want {
-			t.Errorf("refPatternsOverlap(%q, %q) = %t, want %t", tc.a, tc.b, got, tc.want)
-		}
-		if got := refPatternsOverlap(tc.b, tc.a); got != tc.want {
-			t.Errorf("refPatternsOverlap(%q, %q) = %t, want %t", tc.b, tc.a, got, tc.want)
-		}
-	}
-}
-
 // TestRemotesToPrune checks which remotes a mirror sync fetches with
-// --prune, from the repository's git configuration: only those for which no
-// ref their fetch could remove can be written by another of the
-// repository's remotes, tags included when tag pruning is on for the remote
-// and tags are fetched by another.
+// --prune, from the repository's git configuration and refs: only a remote
+// with tag pruning off whose fetch destinations all lie under
+// refs/remotes/<name>/, where no other remote's destination, as git reads
+// it, and no symbolic ref from outside can reach.
 func TestRemotesToPrune(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		config [][2]string
-		want   map[string]bool
+		name    string
+		config  [][2]string
+		symrefs [][2]string
+		want    map[string]bool
 	}{
 		{"one mirror remote", [][2]string{
 			{"remote.origin.fetch", "+refs/*:refs/*"},
-		}, map[string]bool{"origin": true}},
+		}, nil, map[string]bool{"origin": false}},
+		{"one tracking remote", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+		}, nil, map[string]bool{"origin": true}},
 		{"two tracking remotes", [][2]string{
 			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
 			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-		}, map[string]bool{"origin": true, "backup": true}},
+		}, nil, map[string]bool{"origin": true, "backup": true}},
+		{"tracking remotes whose names start alike", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.originx.fetch", "+refs/heads/*:refs/remotes/originx/*"},
+		}, nil, map[string]bool{"origin": true, "originx": true}},
 		{"mirror remote beside a tracking remote", [][2]string{
 			{"remote.origin.fetch", "+refs/*:refs/*"},
 			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-		}, map[string]bool{"origin": false, "backup": false}},
-		{"tag pruning beside a remote that fetches tags", [][2]string{
+		}, nil, map[string]bool{"origin": false, "backup": false}},
+		{"abbreviated destination into another remote's refs", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/extra:remotes/origin/extra"},
+		}, nil, map[string]bool{"origin": false, "backup": false}},
+		{"destination through a symbolic ref into another remote's refs", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/extra:refs/heads/alias"},
+		}, [][2]string{{"refs/heads/alias", "refs/remotes/origin/extra"}}, map[string]bool{"origin": false, "backup": false}},
+		{"symbolic ref inside the remote's own refs", [][2]string{
+			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
+		}, [][2]string{{"refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}, map[string]bool{"origin": true, "backup": true}},
+		{"tag pruning on the remote", [][2]string{
 			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
 			{"remote.origin.pruneTags", "true"},
-			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-		}, map[string]bool{"origin": false, "backup": true}},
+		}, nil, map[string]bool{"origin": false}},
 		{"tag pruning from fetch.pruneTags", [][2]string{
 			{"fetch.pruneTags", "true"},
 			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
-			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-		}, map[string]bool{"origin": false, "backup": false}},
+		}, nil, map[string]bool{"origin": false}},
 		{"remote setting over fetch.pruneTags", [][2]string{
 			{"fetch.pruneTags", "true"},
 			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
-			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-			{"remote.backup.pruneTags", "false"},
-		}, map[string]bool{"origin": false, "backup": true}},
-		{"tag pruning beside a remote that fetches no tags", [][2]string{
-			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
-			{"remote.origin.pruneTags", "true"},
-			{"remote.backup.fetch", "+refs/heads/*:refs/remotes/backup/*"},
-			{"remote.backup.tagOpt", "--no-tags"},
-		}, map[string]bool{"origin": true, "backup": true}},
-		{"exact refspec under another remote's pattern", [][2]string{
-			{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
-			{"remote.backup.fetch", "+refs/heads/main:refs/remotes/origin/main"},
-		}, map[string]bool{"origin": false, "backup": false}},
+			{"remote.origin.pruneTags", "false"},
+		}, nil, map[string]bool{"origin": true}},
+		{"no refspec", nil, nil, map[string]bool{"origin": false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := filepath.Join(t.TempDir(), "repo.git")
 			test.RunGit(t, filepath.Dir(repo), "init", "--bare", repo)
-			var names []string
 			for _, kv := range tc.config {
 				test.RunGit(t, repo, "config", "--add", kv[0], kv[1])
 			}
+			for _, ref := range tc.symrefs {
+				test.RunGit(t, repo, "symbolic-ref", ref[0], ref[1])
+			}
+			var names []string
 			for name := range tc.want {
 				names = append(names, name)
 			}
@@ -104,5 +96,94 @@ func TestRemotesToPrune(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMirrorSyncRunsOneAtATime checks that syncs of one repository do not
+// overlap. While a sync's fetch is running, another sync of the repository
+// returns ErrMirrorSyncRunning without running git, and a remote push of the
+// repository waits until the sync has finished before it pushes. A sync
+// started after the first has finished runs.
+func TestMirrorSyncRunsOneAtATime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git stand-in is a shell script")
+	}
+	be, cfg := newImportBackend(t)
+	admin := importers(t, be, true)["database user"]
+	head := repositoryWithRemote(t, be, "serial", admin, "https://1.1.1.1/x.git")
+	path := be.repoPath("serial")
+
+	// A stand-in for git logs when fetch and push start and end; fetch
+	// waits until the release file exists. Other commands run git.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	logFile, release := filepath.Join(dir, "log"), filepath.Join(dir, "release")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"fetch) echo 'fetch start' >> '" + logFile + "'; while [ ! -e '" + release + "' ]; do sleep 0.05; done; echo 'fetch end' >> '" + logFile + "'; exit 0 ;;\n" +
+		"push) echo 'push start' >> '" + logFile + "'; exit 0 ;;\n" +
+		"esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logged := func() []string {
+		content, _ := os.ReadFile(logFile)
+		return strings.Fields(strings.ReplaceAll(string(content), " ", "_"))
+	}
+
+	ctx := context.Background()
+	policy := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
+	run := func() error {
+		s, err := PrepareMirrorSync(ctx, path, policy)
+		if err != nil {
+			return err
+		}
+		env, err := RemoteGitEnv(ctx, cfg, path, s.Remotes...)
+		if err != nil {
+			return err
+		}
+		return s.Run(ctx, env)
+	}
+
+	first := make(chan error, 1)
+	go func() { first <- run() }()
+	deadline := time.Now().Add(30 * time.Second)
+	for len(logged()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first sync's fetch did not start within 30s")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if err := run(); !errors.Is(err, ErrMirrorSyncRunning) {
+		t.Errorf("second sync during the first: %v, want %v", err, ErrMirrorSyncRunning)
+	}
+
+	pushed := make(chan error, 1)
+	go func() {
+		pushed <- be.PushUpdatedRef(ctx, "serial", hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil {
+		t.Errorf("first sync: %v", err)
+	}
+	if err := <-pushed; err != nil {
+		t.Errorf("remote push: %v", err)
+	}
+	if got, want := strings.Join(logged(), " "), "fetch_start fetch_end push_start"; got != want {
+		t.Errorf("git ran %q, want %q: one fetch, and the push after it", got, want)
+	}
+
+	if err := run(); err != nil {
+		t.Errorf("sync after the first finished: %v", err)
+	}
+	if got, want := strings.Join(logged(), " "), "fetch_start fetch_end push_start fetch_start fetch_end"; got != want {
+		t.Errorf("git ran %q, want %q", got, want)
 	}
 }
