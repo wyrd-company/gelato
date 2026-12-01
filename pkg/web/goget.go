@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"text/template"
 
 	"charm.land/log/v2"
@@ -66,8 +67,10 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 
 		// Find the repository, walking up the path a bounded number of
 		// times: each step is a lookup. Only a name that exists is checked
-		// for access, which looks it up again.
+		// for access, which looks it up again. A bearer token only
+		// reaches the repositories it names.
 		user := proto.UserFromContext(ctx)
+		scope, scoped := tokenScope(ctx)
 		for lookups := 0; ; lookups++ {
 			if lookups == maxGoGetLookups {
 				renderNotFound(w, r)
@@ -76,8 +79,11 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 			// The answer names the cleaned-up name, so access is decided
 			// for that name.
 			if _, err := be.Repository(ctx, repo); err == nil {
-				if readable, _ := be.Readable(ctx, utils.SanitizeRepo(repo), user); readable != nil {
-					break
+				name := utils.SanitizeRepo(repo)
+				if !scoped || slices.Contains(scope, name) {
+					if readable, _ := be.Readable(ctx, name, user); readable != nil {
+						break
+					}
 				}
 			}
 

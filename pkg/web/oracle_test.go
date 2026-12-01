@@ -424,3 +424,59 @@ func TestGoGetOnlyNamesReadableRepositories(t *testing.T) {
 	// Bad credentials are refused before any lookup.
 	is.Equal(get("/open/pkg?go-get=1", "Bearer garbage").code, http.StatusForbidden)
 }
+
+// A bearer token reaches only the repositories its audience names, also on
+// go-get, which answers with a repository the token was not issued for the
+// requested path: the repository selected for the answer must be one the
+// token names, and others are passed over as ones the caller may not read.
+func TestGoGetBearerTokenReachesOnlyItsRepositories(t *testing.T) {
+	is := is.New(t)
+	f := newOracleFixture(t)
+	_, err := f.be.CreateRepository(proto.WithUserContext(f.ctx, f.owner), "open/inner", f.owner, proto.RepositoryOptions{Private: true})
+	is.NoErr(err)
+	stranger, err := f.be.User(f.ctx, "stranger")
+	is.NoErr(err)
+	get := func(path, authorization string) answer {
+		return f.do(t, oracleRequest{http.MethodGet, "%s", "", ""}, path, authorization)
+	}
+	goImport := func(repo string) string {
+		return `content="localhost:23232/` + repo + ` git http://localhost:23232/` + repo + `.git"`
+	}
+
+	for _, tt := range []struct {
+		name     string
+		user     proto.User
+		audience []string
+		path     string
+		want     string // the repository named, or "" for not found
+	}{
+		{"stranger, token for the repository selected", stranger, []string{"open"}, "/open/inner/pkg", "open"},
+		{"stranger, token for the path only", stranger, []string{"open/inner/pkg"}, "/open/inner/pkg", ""},
+		{"stranger, token for the unreadable child", stranger, []string{"open/inner"}, "/open/inner/pkg", ""},
+		{"stranger, token for another repository", stranger, []string{"elsewhere"}, "/open/inner/pkg", ""},
+		{"owner, token for the child", f.owner, []string{"open/inner"}, "/open/inner/pkg", "open/inner"},
+		{"owner, token for the parent only", f.owner, []string{"open"}, "/open/inner/pkg", "open"},
+		{"owner, token for both", f.owner, []string{"open", "open/inner"}, "/open/inner/pkg", "open/inner"},
+		{"owner, token for the path only", f.owner, []string{"open/inner/pkg"}, "/open/inner/pkg", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := get(tt.path+"?go-get=1", mintJWT(f.ctx, t, tt.user, tt.audience...))
+			if tt.want == "" {
+				if a.code != http.StatusNotFound || strings.Contains(a.body, "go-import") {
+					t.Errorf("status %d, body %q; want not found", a.code, a.body)
+				}
+				return
+			}
+			if a.code != http.StatusOK || !strings.Contains(a.body, goImport(tt.want)) {
+				t.Errorf("status %d, body %q; want the go-import of %s", a.code, a.body, tt.want)
+			}
+		})
+	}
+
+	// With a token for the name asked about, a private repository and a
+	// missing one answer the same.
+	private := get("/secret/pkg?go-get=1", mintJWT(f.ctx, t, stranger, "secret"))
+	missing := get("/ghost/pkg?go-get=1", mintJWT(f.ctx, t, stranger, "ghost"))
+	is.Equal(private.code, http.StatusNotFound)
+	is.Equal(missing, private)
+}

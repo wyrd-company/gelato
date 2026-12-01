@@ -201,10 +201,15 @@ func askCredentials(w http.ResponseWriter, _ *http.Request) {
 // identify stores the authenticated caller in the request context and
 // returns the authentication error, if any.
 func identify(r *http.Request) (*http.Request, error) {
+	user, err := authenticate(r, mux.Vars(r)["repo"])
+	return identified(r, user, err), err
+}
+
+// identified logs the outcome of authenticating the caller and stores the
+// caller in the request context.
+func identified(r *http.Request, user proto.User, err error) *http.Request {
 	ctx := r.Context()
 	logger := log.FromContext(ctx)
-
-	user, err := authenticate(r, mux.Vars(r)["repo"])
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidToken):
@@ -218,7 +223,18 @@ func identify(r *http.Request) (*http.Request, error) {
 		logger.Debug("authenticated", "username", user.Username())
 	}
 
-	return r.WithContext(proto.WithUserContext(ctx, user)), err
+	return r.WithContext(proto.WithUserContext(ctx, user))
+}
+
+// tokenScopeKey is the context key for the repositories the caller's bearer
+// token may be used for, when withCaller authenticated it.
+type tokenScopeKey struct{}
+
+// tokenScope returns the repositories the caller's bearer token may be used
+// for, and whether the caller used one.
+func tokenScope(ctx context.Context) ([]string, bool) {
+	scope, ok := ctx.Value(tokenScopeKey{}).([]string)
+	return scope, ok
 }
 
 // badCredentials reports whether the caller sent credentials that failed.
@@ -239,10 +255,15 @@ func requireCaller(w http.ResponseWriter, r *http.Request) bool {
 
 // withCaller authenticates the caller without authorizing them for a
 // repository. A handler behind it checks access to every repository it
-// tells the caller about.
+// tells the caller about, and, when the caller used a bearer token, that the
+// token names it (see tokenScope).
 func withCaller(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, err := identify(r)
+		user, audience, scoped, err := authenticateCaller(r)
+		r = identified(r, user, err)
+		if scoped {
+			r = r.WithContext(context.WithValue(r.Context(), tokenScopeKey{}, audience))
+		}
 		if !requireCaller(w, r) {
 			return
 		}
