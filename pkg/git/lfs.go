@@ -148,16 +148,15 @@ func (t *lfsTransfer) Batch(op string, pointers []transfer.BatchItem, _ transfer
 			return pointers, db.WrapError(err)
 		}
 
-		pointers[i].Present, err = t.storage.Exists(path.Join("objects", pointers[i].RelativePath()))
+		exists, err := t.storage.Exists(path.Join("objects", pointers[i].RelativePath()))
 		if err != nil {
 			return pointers, err
 		}
 
-		if pointers[i].Present && obj.ID == 0 {
-			if err := t.store.CreateLFSObject(t.ctx, t.dbx, t.repo.ID(), pointers[i].Oid, pointers[i].Size); err != nil {
-				return pointers, db.WrapError(err)
-			}
-		}
+		// An object is present once an upload has recorded it. A stored file
+		// with no record is left from an upload that did not finish: it is
+		// not served, and the next upload replaces it.
+		pointers[i].Present = exists && obj.ID != 0
 	}
 
 	return pointers, nil
@@ -172,6 +171,14 @@ func (t *lfsTransfer) Download(oid string, _ transfer.Args) (io.ReadCloser, int6
 	p := transfer.Pointer{Oid: oid}
 	if !p.IsValid() {
 		return nil, 0, errInvalidOid
+	}
+
+	if _, err := t.store.GetLFSObjectByOid(t.ctx, t.dbx, t.repo.ID(), oid); err != nil {
+		if errors.Is(err, db.ErrRecordNotFound) {
+			// Only recorded objects are served; see Batch.
+			return nil, 0, fs.ErrNotExist
+		}
+		return nil, 0, db.WrapError(err)
 	}
 
 	cfg := config.FromContext(t.ctx)

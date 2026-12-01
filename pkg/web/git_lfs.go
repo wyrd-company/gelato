@@ -136,7 +136,10 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			if !exist {
+			// An object exists once an upload has recorded it. A stored file
+			// with no record is left from an upload that did not finish: it is
+			// not served, and the next upload replaces it.
+			if !exist || obj.ID == 0 {
 				objects = append(objects, &lfs.ObjectResponse{
 					Pointer: o,
 					Error: &lfs.ObjectError{
@@ -168,17 +171,6 @@ func serviceLfsBatch(w http.ResponseWriter, r *http.Request) {
 						lfs.ActionDownload: download,
 					},
 				})
-
-				// If the object doesn't exist in the database, create it
-				if exist && obj.ID == 0 {
-					if err := datastore.CreateLFSObject(ctx, dbx, repo.ID(), o.Oid, o.Size); err != nil {
-						logger.Error("error creating object in datastore", "oid", o.Oid, "repo", name, "err", err)
-						renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
-							Message: "internal server error",
-						})
-						return
-					}
-				}
 			}
 		}
 	case lfs.OperationUpload:
@@ -267,7 +259,13 @@ func serviceLfsBasicDownload(w http.ResponseWriter, r *http.Request) {
 	strg := storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID))
 
 	obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid)
-	if err != nil && !errors.Is(err, db.ErrRecordNotFound) {
+	if errors.Is(err, db.ErrRecordNotFound) {
+		// Only recorded objects are served; see serviceLfsBatch.
+		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
+			Message: "object not found",
+		})
+		return
+	} else if err != nil {
 		logger.Error("error getting object from database", "oid", oid, "repo", repo.Name(), "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",

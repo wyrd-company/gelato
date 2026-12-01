@@ -320,6 +320,25 @@ func TestLFSLockCreateIsAuthorizedByRoute(t *testing.T) {
 	}
 }
 
+// lfsRequest sends a request to the router with the given Authorization
+// header when it is not empty.
+func lfsRequest(ctx context.Context, router http.Handler, method, target, authorization, contentType, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, method, target, strings.NewReader(body))
+	req.Header.Set("Accept", lfs.MediaType)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if method == http.MethodPut {
+		req.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
 // TestLFSDisabledAnswersNotFoundOnEveryRoute checks that with LFS turned off
 // every LFS route answers not found, whatever service query parameter the
 // request carries.
@@ -581,5 +600,52 @@ func TestLFSWriteHandlersCheckAccessThemselves(t *testing.T) {
 	}
 	if _, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/reader.bin"); err == nil {
 		t.Error("lock created for a user with read access")
+	}
+}
+
+// TestLFSBatchDownloadServesOnlyRecordedObjects checks a file stored with no
+// record, as an upload that did not finish can leave: a batch download by a
+// user with read access answers not found for it whatever size the user
+// names, records nothing, and basic download does not serve it.
+func TestLFSBatchDownloadServesOnlyRecordedObjects(t *testing.T) {
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	reader, err := be.CreateUser(ctx, "reader", proto.UserOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, reader, "test", time.Time{})
+	is.NoErr(err)
+
+	oid := strings.Repeat("f", 64)
+	putAtObjectPath(ctx, t, repo, oid)
+	router := lfsTestRouter(ctx)
+
+	for _, size := range []int64{0, int64(len("payload")), 999} {
+		body, err := json.Marshal(lfs.BatchRequest{
+			Operation: lfs.OperationDownload,
+			Objects:   []lfs.Pointer{{Oid: oid, Size: size}},
+		})
+		is.NoErr(err)
+		w := lfsRequest(ctx, router, http.MethodPost, "/shared-name.git/info/lfs/objects/batch", "token "+token, lfs.MediaType, string(body))
+		is.Equal(w.Code, http.StatusOK)
+		var resp lfs.BatchResponse
+		is.NoErr(json.NewDecoder(w.Body).Decode(&resp))
+		is.Equal(len(resp.Objects), 1)
+		if got := resp.Objects[0]; got.Error == nil || got.Error.Code != http.StatusNotFound || len(got.Actions) != 0 {
+			t.Errorf("size %d: got actions %v and error %+v, want 404 object not found", size, got.Actions, got.Error)
+		}
+	}
+	if obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid); err == nil {
+		t.Errorf("a reader's batch recorded the object with size %d", obj.Size)
+	}
+
+	w := lfsRequest(ctx, router, http.MethodGet, "/shared-name.git/info/lfs/objects/basic/"+oid, "token "+token, "", "")
+	if w.Code != http.StatusNotFound {
+		t.Errorf("basic download: got status %d, want 404: %s", w.Code, w.Body.String())
 	}
 }

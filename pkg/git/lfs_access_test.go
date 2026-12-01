@@ -493,3 +493,46 @@ func TestLFSTransferRemovesIncompleteUploads(t *testing.T) {
 	})
 	f.assertNotStored(t, oidOf(data))
 }
+
+// TestLFSTransferServesOnlyRecordedObjects checks a file stored with no
+// record, as an upload that did not finish can leave: it is not offered or
+// served, a reader's batch records nothing for it whatever size the reader
+// names, and a writer's upload replaces it.
+func TestLFSTransferServesOnlyRecordedObjects(t *testing.T) {
+	f := newTransferFixture(t)
+	data := "lfs object\n"
+	oid := oidOf(data)
+	p := filepath.Join(f.root, "objects", lfs.Pointer{Oid: oid}.RelativePath())
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("lfs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := f.session(t, f.user(t, "reader"), access.ReadOnlyAccess, lfs.OperationDownload,
+		batchCmd(oid, 999),
+		batchCmd(oid, len(data)),
+		getObject(oid),
+	)
+	wantAnswer(t, "batch", got[0], 200, oid+" 999 noop")
+	wantAnswer(t, "batch", got[1], 200, oid+" 11 noop")
+	wantAnswer(t, "get-object", got[2], 404, "")
+	if _, err := f.store.GetLFSObjectByOid(f.ctx, f.dbx, f.repo.ID(), oid); err == nil {
+		t.Fatal("a reader's batch recorded the object")
+	}
+
+	got = f.session(t, f.owner, access.AdminAccess, lfs.OperationUpload,
+		batchCmd(oid, len(data)),
+		putData(data),
+	)
+	wantAnswer(t, "batch", got[0], 200, oid+" 11 upload")
+	wantAnswer(t, "put-object", got[1], 200, "")
+	obj, err := f.store.GetLFSObjectByOid(f.ctx, f.dbx, f.repo.ID(), oid)
+	if err != nil || obj.Size != int64(len(data)) {
+		t.Fatalf("recorded object: %+v, %v; want size %d", obj, err, len(data))
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != data {
+		t.Fatalf("stored file: %q, %v", b, err)
+	}
+}
