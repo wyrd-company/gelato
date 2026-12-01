@@ -81,9 +81,12 @@ func parseAllowedHost(raw string) (allowedHost, error) {
 		return allowedHost{}, fmt.Errorf("allowed host %q: empty entry", raw)
 	}
 
-	host, port := splitHostPort(entry)
+	host, port, ok := splitAllowedHostPort(entry)
+	if !ok {
+		return allowedHost{}, fmt.Errorf("allowed host %q: not host, host:port, [address]:port or [network]:port", raw)
+	}
 	if port != "" {
-		if !gitValidPort(port) {
+		if !gitValidPort(port) || normalizePort(port, "") == "0" {
 			return allowedHost{}, fmt.Errorf("allowed host %q: invalid port", raw)
 		}
 		port = normalizePort(port, "")
@@ -158,26 +161,41 @@ func canonicalHostname(host string) string {
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
-// splitHostPort splits an optional trailing ":port" off a host, address,
-// network or bracketed IPv6 form. Anything with more than one colon and no
-// brackets is an IPv6 literal and has no port.
-func splitHostPort(s string) (host, port string) {
+// splitAllowedHostPort splits an allowed-host entry into its host and
+// optional port. The forms are host, host:port, an IPv6 address or network
+// without a port, and [address]:port or [network]:port. ok is false for
+// anything else, such as text after a closing bracket or a colon with no
+// port after it.
+func splitAllowedHostPort(s string) (host, port string, ok bool) {
 	if strings.HasPrefix(s, "[") {
-		end := strings.Index(s, "]")
-		if end < 0 {
-			return s, ""
+		end := strings.IndexByte(s, ']')
+		if end < 0 || strings.Count(s, "[") != 1 || strings.Count(s, "]") != 1 {
+			return "", "", false
 		}
-		host = s[1:end]
-		rest := s[end+1:]
-		if strings.HasPrefix(rest, ":") {
-			return host, rest[1:]
+		host, rest := s[1:end], s[end+1:]
+		switch {
+		case rest == "":
+			return host, "", true
+		case strings.HasPrefix(rest, ":") && len(rest) > 1:
+			return host, rest[1:], true
+		default:
+			return "", "", false
 		}
-		return host, ""
 	}
-
-	colon := strings.LastIndex(s, ":")
-	if colon < 0 || strings.Count(s, ":") > 1 {
-		return s, ""
+	if strings.ContainsAny(s, "[]") {
+		return "", "", false
 	}
-	return s[:colon], s[colon+1:]
+	switch strings.Count(s, ":") {
+	case 0:
+		return s, "", true
+	case 1:
+		colon := strings.IndexByte(s, ':')
+		if colon == len(s)-1 {
+			return "", "", false
+		}
+		return s[:colon], s[colon+1:], true
+	default:
+		// An IPv6 address or network without brackets has no port.
+		return s, "", true
+	}
 }

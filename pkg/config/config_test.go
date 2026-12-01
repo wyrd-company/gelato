@@ -291,3 +291,33 @@ func TestAllowedHostsSurviveEnvironAndConfigFile(t *testing.T) {
 		t.Errorf("allowed hosts from the configuration file = %q, want %q", got, want)
 	}
 }
+
+// TestValidateRefusesMalformedAllowedHosts checks at configuration load that
+// an allowed host written with an explicit empty port or with text after a
+// closing bracket is refused, while the same host with no port loads.
+func TestValidateRefusesMalformedAllowedHosts(t *testing.T) {
+	for _, tt := range []struct {
+		entry string
+		ok    bool
+	}{
+		{"git.internal.example", true},
+		{"git.internal.example:2222", true},
+		{"[fd00::1]", true},
+		{"[fd00::/8]:22", true},
+		{"git.internal.example:", false},
+		{"[fd00::1]:", false},
+		{"[fd00::1]x", false},
+		{"[fd00::/8]:22x", false},
+	} {
+		cfg := DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.SSH.ClientAllowedHosts = []string{tt.entry}
+		err := cfg.Validate()
+		if tt.ok && err != nil {
+			t.Errorf("Validate() with %q: %v, want it loaded", tt.entry, err)
+		}
+		if !tt.ok && err == nil {
+			t.Errorf("Validate() with %q loaded, want an error", tt.entry)
+		}
+	}
+}

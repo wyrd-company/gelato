@@ -84,6 +84,16 @@ func TestParseAllowedHostsRejectsBadEntries(t *testing.T) {
 		":22",
 		"0177.0.0.1",
 		"-oProxyCommand=id",
+		// An explicit empty port, text after a closing bracket, and
+		// brackets where they do not belong.
+		"git.internal.example:",
+		"10.0.0.1:",
+		"[fd00::1]:",
+		"[fd00::1]x",
+		"[fd00::/8]:22x",
+		"[fd00::1]]",
+		"host[1]",
+		"host:0",
 	} {
 		if _, err := ParseAllowedHosts([]string{entry}); err == nil {
 			t.Errorf("ParseAllowedHosts(%q) accepted a bad entry", entry)
@@ -157,25 +167,30 @@ func TestValidateGitRemotePolicy(t *testing.T) {
 	}
 }
 
-func TestSplitHostPort(t *testing.T) {
+func TestSplitAllowedHostPort(t *testing.T) {
 	tests := []struct {
 		in, host, port string
+		ok             bool
 	}{
-		{"example.com", "example.com", ""},
-		{"example.com:2222", "example.com", "2222"},
-		{"10.0.0.0/8", "10.0.0.0/8", ""},
-		{"10.0.0.0/8:2222", "10.0.0.0/8", "2222"},
-		{"fd00::1", "fd00::1", ""},
-		{"fd00::/8", "fd00::/8", ""},
-		{"[fd00::1]", "fd00::1", ""},
-		{"[fd00::1]:2222", "fd00::1", "2222"},
-		{"[fd00::/8]:22", "fd00::/8", "22"},
-		{"fe80::1%eth0", "fe80::1%eth0", ""},
+		{"example.com", "example.com", "", true},
+		{"example.com:2222", "example.com", "2222", true},
+		{"10.0.0.0/8", "10.0.0.0/8", "", true},
+		{"10.0.0.0/8:2222", "10.0.0.0/8", "2222", true},
+		{"fd00::1", "fd00::1", "", true},
+		{"fd00::/8", "fd00::/8", "", true},
+		{"[fd00::1]", "fd00::1", "", true},
+		{"[fd00::1]:2222", "fd00::1", "2222", true},
+		{"[fd00::/8]:22", "fd00::/8", "22", true},
+		{"example.com:", "", "", false},
+		{"[fd00::1]:", "", "", false},
+		{"[fd00::1]x", "", "", false},
+		{"[fd00::1", "", "", false},
+		{"a[b]", "", "", false},
 	}
 	for _, tt := range tests {
-		host, port := splitHostPort(tt.in)
-		if host != tt.host || port != tt.port {
-			t.Errorf("splitHostPort(%q) = %q, %q; want %q, %q", tt.in, host, port, tt.host, tt.port)
+		host, port, ok := splitAllowedHostPort(tt.in)
+		if host != tt.host || port != tt.port || ok != tt.ok {
+			t.Errorf("splitAllowedHostPort(%q) = %q, %q, %t; want %q, %q, %t", tt.in, host, port, ok, tt.host, tt.port, tt.ok)
 		}
 	}
 }
