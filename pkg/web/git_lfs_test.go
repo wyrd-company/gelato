@@ -3,6 +3,8 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -365,7 +367,7 @@ func TestLFSDisabledAnswersNotFoundOnEveryRoute(t *testing.T) {
 	is.NoErr(datastore.CreateLFSLockForUser(ctx, dbx, repo.ID(), owner.ID(), "assets/held.bin", "refs/heads/main"))
 	held, err := datastore.GetLFSLockForPath(ctx, dbx, repo.ID(), "assets/held.bin")
 	is.NoErr(err)
-	uploaded := strings.Repeat("a", 64)
+	uploaded := oidOf("payload")
 
 	batch := func(op string) string {
 		body, err := json.Marshal(lfs.BatchRequest{
@@ -491,9 +493,10 @@ func TestLFSWritersCanUploadAndLock(t *testing.T) {
 
 	router := lfsTestRouter(ctx)
 	for i, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/") {
-		oid := strings.Repeat(strconv.Itoa(i), 64)
+		content := "payload " + strconv.Itoa(i)
+		oid := oidOf(content)
 		target = strings.Replace(target, "/basic/", "/basic/"+oid, 1)
-		w := basicUpload(ctx, router, target, "token "+token, "payload")
+		w := basicUpload(ctx, router, target, "token "+token, content)
 		if w.Code != http.StatusOK {
 			t.Errorf("upload %s: got status %d, want 200: %s", target, w.Code, w.Body.String())
 			continue
@@ -756,5 +759,114 @@ func TestRequestBodyIsNotReadBeforeAccessCheck(t *testing.T) {
 				t.Errorf("%s %s (%s): body read before the access check", target.method, target.path, b.contentType)
 			}
 		}
+	}
+}
+
+// oidOf returns the object ID of content: its SHA-256 digest in hex.
+func oidOf(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// failingReader returns its content, then an error instead of EOF, as a body
+// does when the connection drops partway through an upload.
+type failingReader struct{ r io.Reader }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// TestLFSBasicUploadStoresOnlyMatchingContent checks that a basic upload is
+// stored only when the bytes received hash to the object ID and, when the
+// request gives a Content-Length, there are that many. Anything else answers
+// 422 and leaves nothing stored, recorded or staged. The recorded size is
+// the number of bytes received.
+func TestLFSBasicUploadStoresOnlyMatchingContent(t *testing.T) {
+	is := is.New(t)
+	ctx, be, datastore := newLFSTestContext(t)
+	dbx := db.FromContext(ctx)
+	cfg := config.FromContext(ctx)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
+	is.NoErr(err)
+	router := lfsTestRouter(ctx)
+	incomplete := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10), "incomplete")
+
+	// upload sends body for oid with the given Content-Length (-1: none).
+	upload := func(oid string, body io.Reader, contentLength int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/shared-name.git/info/lfs/objects/basic/"+oid, body)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Authorization", "token "+token)
+		req.ContentLength = contentLength
+		if contentLength >= 0 {
+			req.Header.Set("Content-Length", strconv.FormatInt(contentLength, 10))
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	assertNothingStaged := func(what string) {
+		t.Helper()
+		entries, err := os.ReadDir(incomplete)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			t.Errorf("%s: incomplete upload left behind: %s", what, e.Name())
+		}
+	}
+
+	content := "lfs object content"
+	oid := oidOf(content)
+	refused := []struct {
+		name          string
+		body          io.Reader
+		contentLength int64
+	}{
+		{"other content", strings.NewReader("other content"), int64(len("other content"))},
+		{"other content without a length", strings.NewReader("other content"), -1},
+		{"content cut short", strings.NewReader(content[:5]), int64(len(content))},
+		{"length larger than the content", strings.NewReader(content), int64(len(content) + 1)},
+		{"length smaller than the content", strings.NewReader(content), int64(len(content) - 1)},
+		{"body that fails partway", &failingReader{strings.NewReader(content)}, int64(len(content))},
+	}
+	for _, c := range refused {
+		w := upload(oid, c.body, c.contentLength)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: got status %d, want 422: %s", c.name, w.Code, w.Body.String())
+		}
+		assertNoObject(ctx, t, repo, oid)
+		assertNothingStaged(c.name)
+	}
+
+	// Matching content is stored and recorded with the size received, with or
+	// without a Content-Length.
+	for i, contentLength := range []int64{int64(len(content)), -1} {
+		body := content + strconv.Itoa(i)
+		oid := oidOf(body)
+		if contentLength >= 0 {
+			contentLength = int64(len(body))
+		}
+		w := upload(oid, strings.NewReader(body), contentLength)
+		if w.Code != http.StatusOK {
+			t.Errorf("Content-Length %d: got status %d, want 200: %s", contentLength, w.Code, w.Body.String())
+			continue
+		}
+		obj, err := datastore.GetLFSObjectByOid(ctx, dbx, repo.ID(), oid)
+		is.NoErr(err)
+		is.Equal(obj.Size, int64(len(body)))
+		stored, err := os.ReadFile(filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10),
+			"objects", lfs.Pointer{Oid: oid}.RelativePath()))
+		is.NoErr(err)
+		is.Equal(string(stored), body)
+		assertNothingStaged("matching content")
 	}
 }

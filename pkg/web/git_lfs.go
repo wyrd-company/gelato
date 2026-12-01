@@ -1,9 +1,13 @@
 package web
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net/http"
@@ -351,25 +355,48 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pointer := lfs.Pointer{Oid: oid}
-	if _, err := strg.Put(path.Join("objects", pointer.RelativePath()), r.Body); err != nil {
+	// The upload is staged under incomplete/ and kept only if the bytes
+	// received are the object its ID names: they hash to the ID and, when the
+	// request gives a Content-Length, there are that many. The recorded size
+	// is the number of bytes received.
+	randBytes := make([]byte, 12)
+	if _, err := rand.Read(randBytes); err != nil {
+		logger.Error("error naming incomplete object", "oid", oid, "err", err)
+		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
+			Message: "internal server error",
+		})
+		return
+	}
+	tempName := path.Join("incomplete", fmt.Sprintf("%s%x", oid, randBytes))
+	stored := false
+	defer func() {
+		if stored {
+			return
+		}
+		if err := strg.Delete(tempName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			logger.Error("error removing incomplete object", "oid", oid, "err", err)
+		}
+	}()
+
+	body := &uploadBody{r: r.Body, hash: sha256.New()}
+	received, err := strg.Put(tempName, body)
+	if err != nil && body.err == nil {
 		logger.Error("error writing object", "oid", oid, "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
 		})
 		return
 	}
-
-	size, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
-	if err != nil {
-		logger.Error("error parsing content length", "err", err)
-		renderJSON(w, http.StatusBadRequest, lfs.ErrorResponse{
-			Message: "invalid content length",
+	if body.err != nil || hex.EncodeToString(body.hash.Sum(nil)) != oid ||
+		(r.ContentLength >= 0 && received != r.ContentLength) {
+		logger.Error("object does not match its ID or size", "oid", oid, "received", received, "err", body.err)
+		renderJSON(w, http.StatusUnprocessableEntity, lfs.ErrorResponse{
+			Message: "object does not match its ID or size",
 		})
 		return
 	}
 
-	if err := datastore.CreateLFSObject(ctx, dbx, repo.ID(), oid, size); err != nil {
+	if err := datastore.CreateLFSObject(ctx, dbx, repo.ID(), oid, received); err != nil {
 		logger.Error("error creating object", "oid", oid, "err", err)
 		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
 			Message: "internal server error",
@@ -377,7 +404,36 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pointer := lfs.Pointer{Oid: oid}
+	if err := strg.Rename(tempName, path.Join("objects", pointer.RelativePath())); err != nil {
+		logger.Error("error storing object", "oid", oid, "err", err)
+		_ = datastore.DeleteLFSObjectByOid(ctx, dbx, repo.ID(), oid)
+		renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
+			Message: "internal server error",
+		})
+		return
+	}
+	stored = true
+
 	renderStatus(http.StatusOK)(w, nil)
+}
+
+// uploadBody hashes what is read from an upload's body and keeps the first
+// read error, so an upload that did not arrive whole can be told from a
+// failure to write it.
+type uploadBody struct {
+	r    io.Reader
+	hash hash.Hash
+	err  error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.hash.Write(p[:n])
+	if err != nil && !errors.Is(err, io.EOF) && b.err == nil {
+		b.err = err
+	}
+	return n, err
 }
 
 // POST: /<repo>.git/info/lfs/objects/basic/verify
