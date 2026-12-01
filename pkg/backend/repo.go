@@ -22,6 +22,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/storage"
 	"github.com/wyrd-company/gelato/pkg/utils"
 	"github.com/wyrd-company/gelato/pkg/webhook"
@@ -158,26 +159,12 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 
 	// LFS objects are fetched only when the import asks for them (--lfs or
 	// --lfs-endpoint) and LFS is on, and then a failure to fetch them fails
-	// the import.
-	// The endpoint is read before anything is created, so a remote with no
-	// usable LFS endpoint (scp syntax, IPv6 literals) imports without LFS
-	// objects instead of being cloned and then removed.
-	switch {
-	case opts.LFSEndpoint != "":
-		// The endpoint is stored in the repository's configuration, where
-		// mirror syncs read it, so it gets the same checks as the remote.
-		if _, err := validateImportRemote(opts.LFSEndpoint, policy); err != nil {
-			return nil, err
-		}
-		imp.lfs, err = lfs.NewEndpoint(opts.LFSEndpoint)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
-		}
-		imp.lfsEndpoint = opts.LFSEndpoint
-	case opts.LFS:
-		if ep, err := lfs.NewEndpoint(remote); err == nil {
-			imp.lfsEndpoint, imp.lfs = remote, ep
-		}
+	// the import. The endpoint is worked out before anything is created, and
+	// an import that asks for LFS objects from an endpoint the server cannot
+	// fetch from is refused rather than imported without them.
+	imp.lfsEndpoint, imp.lfs, err = importLFSEndpoint(remote, opts, policy)
+	if err != nil {
+		return nil, err
 	}
 
 	// git rewrites a URL that a url.<base>.insteadOf or pushInsteadOf rule in
@@ -937,4 +924,31 @@ func readOneline(path string) (string, error) {
 	s := bufio.NewScanner(f)
 	s.Scan()
 	return s.Text(), s.Err()
+}
+
+// importLFSEndpoint returns the LFS endpoint an import asks for, as recorded
+// in the repository's configuration and as parsed, or none when it asks for
+// no LFS objects. An endpoint given with --lfs-endpoint is checked like a
+// remote. Only http and https endpoints can be fetched from: with --lfs, an
+// http or https remote gives one under the remote's URL and a git:// remote
+// gives the https one; an ssh remote gives none.
+func importLFSEndpoint(remote string, opts proto.RepositoryOptions, policy ssrf.GitRemotePolicy) (string, lfs.Endpoint, error) {
+	var raw string
+	switch {
+	case opts.LFSEndpoint != "":
+		if _, err := validateImportRemote(opts.LFSEndpoint, policy); err != nil {
+			return "", nil, err
+		}
+		raw = opts.LFSEndpoint
+	case opts.LFS:
+		raw = remote
+	default:
+		return "", nil, nil
+	}
+
+	ep, err := lfs.NewEndpoint(raw)
+	if err != nil || (ep.Scheme != "http" && ep.Scheme != "https") {
+		return "", nil, proto.ErrUnsupportedLFSEndpoint
+	}
+	return raw, ep, nil
 }

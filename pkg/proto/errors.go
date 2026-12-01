@@ -17,6 +17,10 @@ var (
 	// which it does when the installed git is too old to apply the checks on
 	// remotes. The reason is in the server log.
 	ErrImportsDisabled = errors.New("imports are disabled on this server")
+	// ErrUnsupportedLFSEndpoint is returned when an import asks for Git LFS
+	// objects from an endpoint the server cannot fetch from: only http and
+	// https endpoints can be fetched.
+	ErrUnsupportedLFSEndpoint = errors.New("LFS objects can be fetched only from http and https endpoints")
 	// ErrFileNotFound is returned when the file is not found.
 	ErrFileNotFound = errors.New("file not found")
 	// ErrRepoNotFound is returned when a repository is not found.

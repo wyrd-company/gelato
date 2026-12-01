@@ -79,7 +79,7 @@ Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror
 - An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
 - URL rewrites are not followed: an import, mirror sync, remote push or LFS fetch is refused when a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` rule in the repository's, the server user's global or the system git configuration would rewrite a URL it uses.
 
-An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. It fetches every object the repository points to. With LFS off, the endpoint is recorded; for a mirror, a later sync fetches the objects once LFS is on, while a plain import does not fetch them later. A mirror sync fetches only the objects that are not stored yet. An object is stored and recorded only if it is one that was asked for and its content matches its ID; a stored file with no record counts as missing and is replaced.
+An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-endpoint`, `lfs` or `lfsEndpoint` over NATS) and `lfs.enabled` is true. Only `http` and `https` endpoints can be fetched from: `--lfs` uses the endpoint under an `http` or `https` remote, and the `https` one for a `git://` remote. An import that asks for LFS objects from an `ssh` remote or endpoint is refused before cloning. The import fetches every object the repository points to, and fails, leaving nothing behind, unless the LFS server returns each one once. With LFS off, the endpoint is recorded; for a mirror, a later sync fetches the objects once LFS is on, while a plain import does not fetch them later. A mirror sync fetches only the objects that are not stored yet. An object is stored and recorded only if it is one that was asked for and its content matches its ID; a stored file with no record counts as missing and is replaced.
 
 A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's: with no `ssh.client_allowed_hosts`, it may sync from and push to any ssh host, as a server admin's repository may. Its remote was checked with the importer's access when it was imported. A refused sync or push is skipped and logged.
 
@@ -178,7 +178,7 @@ Create repository:
 }
 ```
 
-When `remote` is present, create is functionally an import. `mirror` imports as a mirror. Git LFS objects are fetched only when the request sets `lfs` or `lfsEndpoint` and LFS is enabled. An import that fails responds with the error `import failed`; the cause is in the server log.
+When `remote` is present, create is functionally an import. `mirror` imports as a mirror. Git LFS objects are fetched only when the request sets `lfs` or `lfsEndpoint` and LFS is enabled, and only from `http` or `https` endpoints. An import that fails responds with the error `import failed`; the cause is in the server log.
 
 Rename repository:
 

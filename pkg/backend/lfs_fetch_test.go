@@ -2,11 +2,18 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,9 +48,94 @@ func lfsPointerFiles(objects []lfsObject) map[string]string {
 	return files
 }
 
+// serveLFS serves objects over the Git LFS batch API and basic transfer, on
+// https, at any path ending in /info/lfs, and returns an LFS client builder
+// whose HTTP client reaches this server whatever host an endpoint names. It
+// also returns how many objects the server has sent and how many batch
+// requests it has answered.
+func serveLFS(t *testing.T, objects []lfsObject) (build func(lfs.Endpoint) lfs.Client, sent, batches func() int) {
+	t.Helper()
+
+	byOid := make(map[string]lfsObject, len(objects))
+	for _, o := range objects {
+		byOid[o.pointer.Oid] = o
+	}
+	var mu sync.Mutex
+	objectsSent, batchesAnswered := 0, 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/info/lfs/objects/batch"):
+			var req lfs.BatchRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			batchesAnswered++
+			mu.Unlock()
+			resp := lfs.BatchResponse{Transfer: lfs.TransferBasic, HashAlgo: lfs.HashAlgorithmSHA256}
+			for _, p := range req.Objects {
+				obj := &lfs.ObjectResponse{Pointer: p}
+				if _, ok := byOid[p.Oid]; ok {
+					obj.Actions = map[string]*lfs.Link{lfs.ActionDownload: {Href: "https://" + r.Host + "/objects/" + p.Oid}}
+				} else {
+					obj.Error = &lfs.ObjectError{Code: http.StatusNotFound, Message: "not found"}
+				}
+				resp.Objects = append(resp.Objects, obj)
+			}
+			w.Header().Set("Content-Type", lfs.MediaType)
+			_ = json.NewEncoder(w).Encode(resp)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/objects/"):
+			o, ok := byOid[strings.TrimPrefix(r.URL.Path, "/objects/")]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			objectsSent++
+			mu.Unlock()
+			_, _ = io.WriteString(w, o.content)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	transport := srv.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	client := &http.Client{Transport: transport}
+	count := func(n *int) func() int {
+		return func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return *n
+		}
+	}
+	return func(e lfs.Endpoint) lfs.Client { return lfs.NewHTTPClient(e, client) },
+		count(&objectsSent), count(&batchesAnswered)
+}
+
+// withLFSClients makes the backend build its LFS clients with build for the
+// rest of the test, and returns the endpoints clients were built for.
+func withLFSClients(t *testing.T, build func(lfs.Endpoint) lfs.Client) *[]string {
+	t.Helper()
+	var endpoints []string
+	orig := newLFSClient
+	newLFSClient = func(e lfs.Endpoint) lfs.Client {
+		endpoints = append(endpoints, e.String())
+		return build(e)
+	}
+	t.Cleanup(func() { newLFSClient = orig })
+	return &endpoints
+}
+
 // TestImportRepositoryLFSOption checks that an import fetches LFS objects
-// only when it asks for them, and then fetches every one, including a last
-// batch of fewer than a full batch.
+// only when it asks for them, and then fetches every one over HTTPS from the
+// endpoint it names, including a last batch of fewer than a full batch. An
+// import that asks for them from an ssh endpoint is refused before cloning.
 func TestImportRepositoryLFSOption(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -56,7 +148,8 @@ func TestImportRepositoryLFSOption(t *testing.T) {
 				t.Fatal("LFS is off, want it on")
 			}
 			objects := lfsObjects("import", n)
-			client, endpoints := withFakeLFSClient(t, objects)
+			build, sent, _ := serveLFS(t, objects)
+			endpoints := withLFSClients(t, build)
 
 			clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
 			root := t.TempDir()
@@ -75,50 +168,84 @@ func TestImportRepositoryLFSOption(t *testing.T) {
 			if err != nil {
 				t.Fatalf("import without LFS: %v", err)
 			}
-			if len(*endpoints) != 0 || len(client.requested) != 0 {
-				t.Errorf("import without LFS built clients for %v and requested %d objects, want none", *endpoints, len(client.requested))
+			if len(*endpoints) != 0 || sent() != 0 {
+				t.Errorf("import without LFS built clients for %v and fetched %d objects, want none", *endpoints, sent())
 			}
 			if files := storedLFSFiles(t, cfg, plain); len(files) != 0 {
 				t.Errorf("import without LFS stored %d objects, want none", len(files))
 			}
 
-			// With an endpoint, every object is fetched from it.
-			endpoint := "https://1.1.1.1/x.git/info/lfs"
+			// With an https endpoint, every object is fetched from it.
+			endpoint := "https://1.1.1.1/source.git"
 			withEndpoint, err := importWithin(t, 30*time.Second, be, "with-endpoint", admin, remote, proto.RepositoryOptions{LFSEndpoint: endpoint})
 			if err != nil {
 				t.Fatalf("import with an LFS endpoint: %v", err)
 			}
-			wantEndpoint, err := lfs.NewEndpoint(endpoint)
-			if err != nil {
-				t.Fatal(err)
+			if want := "https://1.1.1.1/source.git/info/lfs"; len(*endpoints) != 1 || (*endpoints)[0] != want {
+				t.Errorf("clients built for %v, want [%s]", *endpoints, want)
 			}
-			if len(*endpoints) != 1 || (*endpoints)[0] != wantEndpoint.String() {
-				t.Errorf("clients built for %v, want [%s]", *endpoints, wantEndpoint)
-			}
-			if got := len(client.requested); got != n {
-				t.Errorf("requested %d objects, want %d", got, n)
+			if got := sent(); got != n {
+				t.Errorf("fetched %d objects, want %d", got, n)
 			}
 			if got := len(storedLFSFiles(t, cfg, withEndpoint)); got != n {
 				t.Errorf("stored %d objects, want %d", got, n)
 			}
 
-			// --lfs takes the endpoint from the remote.
-			fromRemote, err := importWithin(t, 30*time.Second, be, "from-remote", admin, remote, proto.RepositoryOptions{LFS: true})
+			// An ssh remote, or an ssh endpoint, gives no endpoint the
+			// server can fetch from: the import is refused before cloning.
+			before := srv.Connections()
+			for _, opts := range []proto.RepositoryOptions{
+				{LFS: true},
+				{LFSEndpoint: remote},
+			} {
+				_, err := importWithin(t, 30*time.Second, be, "ssh-lfs", admin, remote, opts)
+				if !errors.Is(err, proto.ErrUnsupportedLFSEndpoint) {
+					t.Errorf("import with %+v: error = %v, want %v", opts, err, proto.ErrUnsupportedLFSEndpoint)
+				}
+			}
+			if srv.Connections() != before {
+				t.Error("refused imports connected to the remote")
+			}
+		})
+	}
+}
+
+// TestImportLFSEndpoint checks which LFS endpoint an import asks for.
+func TestImportLFSEndpoint(t *testing.T) {
+	admin := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
+	for _, tt := range []struct {
+		name, remote string
+		opts         proto.RepositoryOptions
+		want         string
+		wantErr      error
+	}{
+		{"no option", "https://1.1.1.1/x.git", proto.RepositoryOptions{}, "", nil},
+		{"https remote", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFS: true}, "https://1.1.1.1/x.git/info/lfs", nil},
+		{"http remote", "http://1.1.1.1/x", proto.RepositoryOptions{LFS: true}, "http://1.1.1.1/x.git/info/lfs", nil},
+		{"git remote gives https", "git://1.1.1.1/x.git", proto.RepositoryOptions{LFS: true}, "https://1.1.1.1/x.git/info/lfs", nil},
+		{"ssh remote", "ssh://git@1.1.1.1/x.git", proto.RepositoryOptions{LFS: true}, "", proto.ErrUnsupportedLFSEndpoint},
+		{"scp remote", "git@1.1.1.1:x.git", proto.RepositoryOptions{LFS: true}, "", proto.ErrUnsupportedLFSEndpoint},
+		{"https endpoint", "git@1.1.1.1:x.git", proto.RepositoryOptions{LFSEndpoint: "https://1.0.0.1/x.git"}, "https://1.0.0.1/x.git/info/lfs", nil},
+		{"ssh endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "ssh://git@1.0.0.1/x.git"}, "", proto.ErrUnsupportedLFSEndpoint},
+		{"internal endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "https://127.0.0.1/x.git"}, "", proto.ErrInvalidRemote},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ep, err := importLFSEndpoint(tt.remote, tt.opts, admin)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("importLFSEndpoint() error = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
 			if err != nil {
-				t.Fatalf("import with --lfs: %v", err)
+				t.Fatalf("importLFSEndpoint() = %v", err)
 			}
-			want, err := lfs.NewEndpoint(remote)
-			if err != nil {
-				t.Fatal(err)
+			got := ""
+			if ep != nil {
+				got = ep.String()
 			}
-			if len(*endpoints) != 2 || (*endpoints)[1] != want.String() {
-				t.Errorf("clients built for %v, want the remote's endpoint %s last", *endpoints, want)
-			}
-			if got := strings.TrimSpace(test.RunGit(t, be.repoPath(fromRemote.Name()), "config", "lfs.url")); got != remote {
-				t.Errorf("lfs.url = %q, want %q", got, remote)
-			}
-			if got := len(storedLFSFiles(t, cfg, fromRemote)); got != n {
-				t.Errorf("stored %d objects, want %d", got, n)
+			if got != tt.want {
+				t.Errorf("endpoint = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -134,7 +261,8 @@ func TestFetchMirrorLFSObjects(t *testing.T) {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			be, cfg := newImportBackend(t)
 			objects := lfsObjects("mirror", n)
-			client, _ := withFakeLFSClient(t, objects)
+			build, sent, batches := serveLFS(t, objects)
+			withLFSClients(t, build)
 
 			owner, err := be.CreateUser(context.Background(), "mirror-owner", proto.UserOptions{Admin: true})
 			if err != nil {
@@ -145,33 +273,33 @@ func TestFetchMirrorLFSObjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.CommitFilesToBareRepository(t, be.repoPath("mirror"), lfsPointerFiles(objects))
-			test.RunGit(t, be.repoPath("mirror"), "config", "lfs.url", "https://1.1.1.1/x.git/info/lfs")
+			test.RunGit(t, be.repoPath("mirror"), "config", "lfs.url", "https://1.1.1.1/x.git")
 
 			cfg.LFS.Enabled = false
 			if err := be.FetchMirrorLFSObjects(context.Background(), repo, admin); err != nil {
 				t.Fatalf("fetch with LFS off: %v", err)
 			}
-			if len(client.requested) != 0 {
-				t.Errorf("fetch with LFS off requested %d objects, want none", len(client.requested))
+			if batches() != 0 {
+				t.Errorf("fetch with LFS off made %d batch requests, want none", batches())
 			}
 
 			cfg.LFS.Enabled = true
 			if err := be.FetchMirrorLFSObjects(be.ctx, repo, admin); err != nil {
 				t.Fatalf("first fetch: %v", err)
 			}
-			if got := len(client.requested); got != n {
-				t.Errorf("first fetch requested %d objects, want %d", got, n)
+			if got := sent(); got != n {
+				t.Errorf("first fetch got %d objects, want %d", got, n)
 			}
 			if got := len(storedLFSFiles(t, cfg, repo)); got != n {
 				t.Errorf("stored %d objects, want %d", got, n)
 			}
 
-			client.requested = nil
+			before := batches()
 			if err := be.FetchMirrorLFSObjects(be.ctx, repo, admin); err != nil {
 				t.Errorf("second fetch: %v, want nil", err)
 			}
-			if len(client.requested) != 0 {
-				t.Errorf("second fetch requested %d objects, want none", len(client.requested))
+			if got := batches() - before; got != 0 {
+				t.Errorf("second fetch made %d batch requests, want none", got)
 			}
 		})
 	}
