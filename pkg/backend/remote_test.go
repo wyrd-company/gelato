@@ -263,7 +263,7 @@ func TestURLRewriteRulesEmptyAndMissingPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			rules, err := urlRewriteRules(ctx, repo, true)
+			rules, err := urlRewriteRules(ctx, repo)
 			if err != nil {
 				t.Fatalf("urlRewriteRules() = %v", err)
 			}

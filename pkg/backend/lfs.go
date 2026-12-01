@@ -50,7 +50,7 @@ func (d *Backend) FetchMirrorLFSObjects(ctx context.Context, repo proto.Reposito
 	if _, err := ssrf.ValidateGitRemote(endpoint, policy); err != nil {
 		return fmt.Errorf("lfs endpoint not allowed: %w", err)
 	}
-	rules, err := urlRewriteRules(ctx, r.Path, true)
+	rules, err := urlRewriteRules(ctx, r.Path)
 	if err != nil {
 		return err
 	}

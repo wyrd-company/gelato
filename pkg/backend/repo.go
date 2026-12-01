@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -143,21 +144,11 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, err
 	}
 
-	env, err := RemoteGitEnv(d.ctx, d.cfg, d.cfg.DataPath, v)
-	if errors.Is(err, errRedirectsAllowed) {
-		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
-	}
-	if err != nil {
-		d.logger.Error("failed to prepare the git environment", "err", err)
-		return nil, err
-	}
-
 	imp := importSpec{
 		name:      name,
 		path:      d.repoPath(name),
 		remote:    remote,
 		logRemote: redactRemote(remote),
-		env:       env,
 		opts:      opts,
 	}
 
@@ -171,25 +162,17 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, err
 	}
 
-	// git rewrites a URL that a url.<base>.insteadOf or pushInsteadOf rule in
-	// its configuration matches. Such a remote or endpoint is refused rather
-	// than followed, so the URL that was checked is the URL used.
-	rules, err := urlRewriteRules(d.ctx, d.cfg.DataPath, false)
-	if err != nil {
-		d.logger.Error("failed to read git url rewrite rules", "err", err)
-		return nil, err
-	}
-	used := []string{remote}
-	if imp.lfsEndpoint != "" {
-		used = append(used, imp.lfsEndpoint)
-	}
-	if err := refuseRewrittenURLs(rules, used...); err != nil {
-		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
-	}
-
 	// Claiming the directory is what stops two imports of one name from
 	// cloning into the same place: the second fails here.
 	if err := claimRepoPath(imp.path); err != nil {
+		return nil, err
+	}
+
+	imp.env, err = d.checkCloneConfig(imp, v)
+	if err != nil {
+		if rerr := os.RemoveAll(imp.path); rerr != nil {
+			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", imp.path)
+		}
 		return nil, err
 	}
 
@@ -223,6 +206,66 @@ func claimRepoPath(rp string) error {
 		return err
 	}
 	return nil
+}
+
+// checkCloneConfig checks the git configuration the clone will use, and
+// returns the environment the clone runs with (see RemoteGitEnv). Some of
+// that configuration applies only inside the new repository: includes
+// conditional on its path (includeIf "gitdir:...") or on its remote's URL
+// (includeIf "hasconfig:remote.*.url:..."), and the config file of
+// init.templateDir. So the claimed directory is first set up as git clone
+// sets it up, a bare repository made from the template with the remote's
+// URL recorded, and git's configuration is read there. The import is
+// refused if that configuration could follow HTTP redirects for the remote,
+// or if a url.<base>.insteadOf or pushInsteadOf rule in it would rewrite the
+// remote or the LFS endpoint: such a URL is refused rather than followed, so
+// the URL that was checked is the URL used. The directory is then emptied
+// for the clone.
+func (d *Backend) checkCloneConfig(imp importSpec, v ssrf.ValidatedGitRemote) ([]string, error) {
+	for _, args := range [][]string{
+		{"init", "--bare", "--quiet", "--", imp.path},
+		{"-C", imp.path, "config", "--", "remote.origin.url", imp.remote},
+	} {
+		cmd := exec.CommandContext(d.ctx, "git", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			d.logger.Error("failed to set up the repository to check its git configuration", "err", err, "path", imp.path,
+				"output", strings.TrimSpace(string(out)))
+			return nil, err
+		}
+	}
+
+	env, err := RemoteGitEnv(d.ctx, d.cfg, imp.path, v)
+	if errors.Is(err, errRedirectsAllowed) {
+		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
+	}
+	if err != nil {
+		d.logger.Error("failed to prepare the git environment", "err", err)
+		return nil, err
+	}
+
+	rules, err := urlRewriteRules(d.ctx, imp.path)
+	if err != nil {
+		d.logger.Error("failed to read git url rewrite rules", "err", err)
+		return nil, err
+	}
+	used := []string{imp.remote}
+	if imp.lfsEndpoint != "" {
+		used = append(used, imp.lfsEndpoint)
+	}
+	if err := refuseRewrittenURLs(rules, used...); err != nil {
+		return nil, fmt.Errorf("%w: %w", proto.ErrInvalidRemote, err)
+	}
+
+	entries, err := os.ReadDir(imp.path)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(imp.path, e.Name())); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
 }
 
 // importSpec is a checked import, ready to run.

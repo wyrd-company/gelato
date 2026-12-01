@@ -557,3 +557,78 @@ func TestImportRepositoryRefusesRewrittenRemotes(t *testing.T) {
 		t.Errorf("refused imports made %d connections, want 0", n)
 	}
 }
+
+// TestImportRepositoryChecksTheCloneConfiguration checks that an import is
+// checked against the git configuration its clone uses, including the parts
+// that apply only inside the new repository: an include conditional on the
+// repository's path or on its remote's URL, and the config file of
+// init.templateDir. A url.<base>.insteadOf rule or an
+// http.<url>.followRedirects setting in any of them, as in the global
+// configuration, refuses the import; nothing is left behind and nothing is
+// connected to.
+func TestImportRepositoryChecksTheCloneConfiguration(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	be, cfg := newImportBackend(t)
+	users := importers(t, be, true)
+	dir := t.TempDir()
+	write := func(t *testing.T, content string) string {
+		t.Helper()
+		f, err := os.CreateTemp(dir, "config-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close() //nolint:errcheck
+		if _, err := f.WriteString(content); err != nil {
+			t.Fatal(err)
+		}
+		return f.Name()
+	}
+
+	for _, setting := range []struct {
+		name, config string
+		want         error
+	}{
+		{"rewrite rule", "[url \"ssh://git@" + addr + "/\"]\n\tinsteadOf = https://1.1.1.1/\n", errRewrittenURL},
+		{"redirect setting", "[http \"https://1.1.1.1/\"]\n\tfollowRedirects = true\n", errRedirectsAllowed},
+	} {
+		for _, place := range []string{"global", "gitdir include", "hasconfig include", "template"} {
+			t.Run(setting.name+" in "+place, func(t *testing.T) {
+				var global string
+				switch place {
+				case "global":
+					global = setting.config
+				case "gitdir include":
+					global = fmt.Sprintf("[includeIf \"gitdir:%s/\"]\n\tpath = %s\n",
+						filepath.Join(cfg.DataPath, "repos"), write(t, setting.config))
+				case "hasconfig include":
+					global = fmt.Sprintf("[includeIf \"hasconfig:remote.*.url:https://1.1.1.1/**\"]\n\tpath = %s\n",
+						write(t, setting.config))
+				case "template":
+					template := t.TempDir()
+					if err := os.WriteFile(filepath.Join(template, "config"), []byte(setting.config), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					global = fmt.Sprintf("[init]\n\ttemplateDir = %s\n", template)
+				}
+				t.Setenv("GIT_CONFIG_GLOBAL", write(t, global))
+
+				for kind, user := range users {
+					_, err := importWithin(t, 30*time.Second, be, "configured", user, "https://1.1.1.1/x.git", proto.RepositoryOptions{})
+					if !errors.Is(err, proto.ErrInvalidRemote) || !errors.Is(err, setting.want) {
+						t.Errorf("%s import: error = %v, want %v and %v", kind, err, proto.ErrInvalidRemote, setting.want)
+					}
+					if _, err := os.Stat(be.repoPath("configured")); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("%s import left the repository directory behind: %v", kind, err)
+					}
+				}
+			})
+		}
+	}
+	if n := connections(); n != 0 {
+		t.Errorf("refused imports made %d connections, want 0", n)
+	}
+}

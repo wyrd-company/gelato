@@ -76,7 +76,7 @@ func ValidateRepositoryRemotes(ctx context.Context, path string, policy ssrf.Git
 		return nil, errors.New("no remote configured")
 	}
 
-	rules, err := urlRewriteRules(ctx, path, true)
+	rules, err := urlRewriteRules(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -119,13 +119,12 @@ func ValidateRepositoryRemotes(ctx context.Context, path string, policy ssrf.Git
 var errRewrittenURL = errors.New("URL is rewritten by url.<base>.insteadOf or pushInsteadOf in git configuration")
 
 // urlRewriteRules returns the URL prefixes that url.<base>.insteadOf and
-// url.<base>.pushInsteadOf rules rewrite, as git run in dir reads them:
-// system, global and command-line configuration (and their includes), and,
-// when local is true, the repository's own configuration. The command runs
-// with the server's environment only, so Gelato's own address pins are not
-// among them.
-func urlRewriteRules(ctx context.Context, dir string, local bool) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "config", "--show-scope", "--includes", "-z",
+// url.<base>.pushInsteadOf rules rewrite, as git run in the repository at
+// dir reads them: system, global, the repository's own and command-line
+// configuration, with their includes. The command runs with the server's
+// environment only, so Gelato's own address pins are not among them.
+func urlRewriteRules(ctx context.Context, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--includes", "-z",
 		"--get-regexp", `^url\..*\.(insteadof|pushinsteadof)$`)
 	cmd.Dir = dir
 	var stderr strings.Builder
@@ -140,19 +139,14 @@ func urlRewriteRules(ctx context.Context, dir string, local bool) ([]string, err
 		return nil, fmt.Errorf("reading url rewrite rules: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	// Each entry is "<scope>\0<key>\n<value>\0", or "<scope>\0<key>\0" for a
-	// key written with no value. git refuses a rule with no value as bad
-	// configuration, so it rewrites nothing; an empty value is a prefix
-	// every URL starts with.
-	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	// Each entry is "<key>\n<value>\0", or "<key>\0" for a key written with
+	// no value. git refuses a rule with no value as bad configuration, so it
+	// rewrites nothing; an empty value is a prefix every URL starts with.
 	var prefixes []string
-	for i := 0; i+1 < len(fields); i += 2 {
-		scope := fields[i]
-		_, value, hasValue := strings.Cut(fields[i+1], "\n")
-		if !hasValue || (!local && (scope == "local" || scope == "worktree")) {
-			continue
+	for _, entry := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if _, value, hasValue := strings.Cut(entry, "\n"); hasValue {
+			prefixes = append(prefixes, value)
 		}
-		prefixes = append(prefixes, value)
 	}
 	return prefixes, nil
 }
