@@ -439,3 +439,105 @@ func TestLFSWritersCanUploadAndLock(t *testing.T) {
 		is.Equal(got.Path, path)
 	}
 }
+
+// malformedOidPairs pairs object IDs that are not a SHA-256 hex digest: the
+// first names a path where the test puts a file, the second names a path
+// with no file.
+var malformedOidPairs = []struct{ present, absent string }{
+	{strings.Repeat("A", 64), strings.Repeat("B", 64)},
+	{"../../present", "../../absent"},
+}
+
+// putAtObjectPath writes a file where the repository's LFS storage would
+// keep oid, resolving the name the way storage did before it checked names.
+func putAtObjectPath(ctx context.Context, t *testing.T, repo proto.Repository, oid string) {
+	t.Helper()
+	cfg := config.FromContext(ctx)
+	root := filepath.Join(cfg.DataPath, "lfs", strconv.FormatInt(repo.ID(), 10))
+	p := filepath.Join(root, "objects", lfs.Pointer{Oid: oid}.RelativePath())
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLFSBatchDownloadRefusesMalformedOids checks that a batch download
+// answers a malformed object ID with 422 "invalid object", whether or not a
+// file exists at the path the ID would name.
+func TestLFSBatchDownloadRefusesMalformedOids(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
+	is.NoErr(err)
+	router := lfsTestRouter(ctx)
+
+	batch := func(oid string) *lfs.ObjectError {
+		t.Helper()
+		body, err := json.Marshal(lfs.BatchRequest{
+			Operation: lfs.OperationDownload,
+			Objects:   []lfs.Pointer{{Oid: oid, Size: int64(len("payload"))}},
+		})
+		is.NoErr(err)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/shared-name.git/info/lfs/objects/batch", bytes.NewReader(body))
+		req.Header.Set("Accept", lfs.MediaType)
+		req.Header.Set("Content-Type", lfs.MediaType)
+		req.Header.Set("Authorization", "token "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		is.Equal(w.Code, http.StatusOK)
+		var resp lfs.BatchResponse
+		is.NoErr(json.NewDecoder(w.Body).Decode(&resp))
+		is.Equal(len(resp.Objects), 1)
+		return resp.Objects[0].Error
+	}
+
+	for _, pair := range malformedOidPairs {
+		putAtObjectPath(ctx, t, repo, pair.present)
+		for _, oid := range []string{pair.present, pair.absent} {
+			got := batch(oid)
+			if got == nil || got.Code != http.StatusUnprocessableEntity || got.Message != "invalid object" {
+				t.Errorf("oid %q: got object error %+v, want 422 invalid object", oid, got)
+			}
+		}
+	}
+}
+
+// TestLFSBasicVerifyRefusesMalformedOids checks that basic verify answers a
+// malformed object ID with 422 "invalid object", whether or not a file
+// exists at the path the ID would name.
+func TestLFSBasicVerifyRefusesMalformedOids(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	repo, err := be.CreateRepository(ctx, "shared-name", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, owner, "test", time.Time{})
+	is.NoErr(err)
+	router := lfsTestRouter(ctx)
+
+	for _, pair := range malformedOidPairs {
+		putAtObjectPath(ctx, t, repo, pair.present)
+		for _, oid := range []string{pair.present, pair.absent} {
+			body, err := json.Marshal(lfs.Pointer{Oid: oid, Size: int64(len("payload"))})
+			is.NoErr(err)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/shared-name.git/info/lfs/objects/basic/verify", bytes.NewReader(body))
+			req.Header.Set("Accept", lfs.MediaType)
+			req.Header.Set("Content-Type", lfs.MediaType)
+			req.Header.Set("Authorization", "token "+token)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "invalid object") {
+				t.Errorf("oid %q: got %d %s, want 422 invalid object", oid, w.Code, w.Body.String())
+			}
+		}
+	}
+}
