@@ -53,12 +53,29 @@ ssh:
   # first contact and refuses a changed one; "yes" accepts only hosts already
   # in <data_path>/ssh/known_hosts.
   client_strict_host_key_checking: "accept-new"
+  # The ssh hosts repositories may be imported from, mirrored from or pushed
+  # to: hostnames, IP addresses or CIDR ranges, each with an optional port.
+  # When empty, only server admins may use ssh remotes.
+  client_allowed_hosts:
+    - "git.internal.example"
+    - "10.0.0.0/8:2222"
 ```
 
 When `openbao.enabled` is true, plain SSH public keys and keyboard-interactive login are rejected. SSH user certificates signed by the cached OpenBao CA are required.
 The OpenBao public key URL must use HTTPS unless `allow_insecure_http` is explicitly enabled for a local demo or trusted private network.
 
 Gelato refuses DSA (`ssh-dss`) keys. When loading an account with an unreadable stored key, Gelato skips the key and logs the username and key ID so that supported keys and access tokens can still be used. An administrator can remove the stored key with `user remove-pubkey USERNAME --id KEY_ID`, using the values from the warning.
+
+## Remotes
+
+Imports (`repo import` and NATS `repo.create` with a `remote`), scheduled mirror syncs and remote pushes reach other Git servers. Gelato checks each remote before git connects to it:
+
+- `http`, `https` and `git` remotes must resolve to public addresses. Loopback, private, shared, link-local (including cloud metadata) and reserved addresses are refused for every user, server admins included, as are IPv6 addresses that carry an IPv4 address (6to4, NAT64, Teredo, IPv4-compatible). Git does not follow HTTP redirects for these remotes, so name a moved repository by its new URL.
+- `ssh` remotes, including scp-style `user@host:path`, are reached with the server's client key. When `ssh.client_allowed_hosts` is set, they must name one of its hosts, for everyone. When it is empty, only server admins may use them. Set `ssh.client_allowed_hosts` to use an ssh host inside your network.
+- `file://`, `ext::` and local paths are refused.
+- An LFS endpoint given with `--lfs-endpoint` or `lfsEndpoint` is checked the same way.
+
+A mirror sync checks every remote of the mirror again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's. A refused sync or push is skipped and logged.
 
 ## Certificate Principals
 
@@ -244,7 +261,7 @@ Published event types:
 
 ## Remote Push On Update
 
-When `remote_push.enabled` is true, Gelato's update hook pushes changed refs back to the first configured Git remote.
+When `remote_push.enabled` is true, Gelato's update hook pushes changed refs back to the first configured Git remote. The remote is checked first, as [Remotes](#remotes) describes.
 
 - mirror repositories use `git push --mirror <remote>`
 - non-mirror imported repositories push or delete the updated ref

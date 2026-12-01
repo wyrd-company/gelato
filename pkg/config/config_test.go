@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,5 +226,68 @@ func TestValidateRejectsUnquotableDataPath(t *testing.T) {
 	cfg.DataPath = t.TempDir() + "/Application Support/gelato"
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate() rejected a data path with spaces: %v", err)
+	}
+}
+
+func TestValidateParsesAllowedHosts(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if len(cfg.SSH.AllowedHosts()) != 0 {
+		t.Fatal("allowed hosts parsed before Validate")
+	}
+
+	cfg.SSH.ClientAllowedHosts = []string{"git.internal.example", "", "10.0.0.0/8:2222", " "}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.SSH.ClientAllowedHosts; len(got) != 2 {
+		t.Errorf("blank entries kept: %q", got)
+	}
+	if got := cfg.SSH.AllowedHosts(); len(got) != 2 {
+		t.Errorf("parsed %d entries, want 2", len(got))
+	}
+	if err := cfg.SSH.AllowedHosts().Match("git.internal.example", ""); err != nil {
+		t.Errorf("parsed entries do not match their own host: %v", err)
+	}
+
+	cfg.SSH.ClientAllowedHosts = []string{"10.0.0.0/99"}
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() accepted an invalid network")
+	}
+}
+
+// TestAllowedHostsSurviveEnvironAndConfigFile checks that the allowed hosts
+// reach a hook process, which reads them from the environment the server
+// hands it, and survive a round trip through the written configuration file.
+func TestAllowedHostsSurviveEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.SSH.ClientAllowedHosts = []string{"git.internal.example", "10.0.0.0/8:2222"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fromEnv.SSH.ClientAllowedHosts, cfg.SSH.ClientAllowedHosts; !slices.Equal(got, want) {
+		t.Errorf("allowed hosts from Environ() = %q, want %q", got, want)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fromFile.SSH.ClientAllowedHosts, cfg.SSH.ClientAllowedHosts; !slices.Equal(got, want) {
+		t.Errorf("allowed hosts from the configuration file = %q, want %q", got, want)
 	}
 }

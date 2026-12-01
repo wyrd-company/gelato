@@ -28,6 +28,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -241,9 +242,20 @@ func TestRepoCreateRequiresAdminCertificate(t *testing.T) {
 }
 
 func TestRepoImportWithAdminCertificate(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
 	h := newAdminHarness(t)
 	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
-	remote := serveSourceRepository(t)
+
+	// A server admin may import from any ssh host when no allowed hosts are
+	// configured; the server presents its own client key.
+	clientKey := test.WriteClientKey(t, h.server.cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	remote := "ssh://git@" + srv.Addr + "/source.git"
 
 	resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
 		"repository": "imported",
@@ -317,9 +329,36 @@ func TestRepoImportFailureReturnsError(t *testing.T) {
 	}
 }
 
+// TestRepoImportRefusesInternalAddress checks that an import over NATS from
+// a remote on a loopback address is refused before anything connects to it,
+// although the request comes from a server admin.
+func TestRepoImportRefusesInternalAddress(t *testing.T) {
+	h := newAdminHarness(t)
+	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
+	remote, requests := serveSourceRepository(t)
+
+	resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
+		"repository": "imported",
+		"remote":     remote,
+	})
+	if resp.OK {
+		t.Fatal("repo.create with a loopback remote succeeded, want it refused")
+	}
+	if want := "remote must be a network URL"; !strings.HasPrefix(resp.Error, want) {
+		t.Errorf("error = %q, want it to start with %q", resp.Error, want)
+	}
+	if n := requests(); n != 0 {
+		t.Errorf("refused import made %d requests to the remote, want 0", n)
+	}
+	if _, err := h.be.Repository(h.ctx, "imported"); err == nil {
+		t.Error("refused import left a repository behind")
+	}
+}
+
 // serveSourceRepository serves a one-commit repository over Git's smart HTTP
-// protocol and returns its URL.
-func serveSourceRepository(t *testing.T) string {
+// protocol on the loopback address and returns its URL and a function that
+// counts the requests made to it.
+func serveSourceRepository(t *testing.T) (string, func() int64) {
 	t.Helper()
 
 	gitPath, err := exec.LookPath("git")
@@ -356,11 +395,16 @@ func serveSourceRepository(t *testing.T) string {
 	run(work, "commit", "-m", "first")
 	run(root, "clone", "--bare", work, "source.git")
 
-	srv := httptest.NewServer(&cgi.Handler{
+	var requests atomic.Int64
+	backend := &cgi.Handler{
 		Path: gitPath,
 		Args: []string{"http-backend"},
 		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
-	})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		backend.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	return srv.URL + "/source.git"
+	return srv.URL + "/source.git", requests.Load
 }

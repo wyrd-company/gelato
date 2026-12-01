@@ -6,19 +6,21 @@ import (
 	"strings"
 
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 )
 
-// RemoteGitEnv returns the environment for a git command that reaches a
-// repository's remote: an import, a mirror sync or a remote push. Every such
-// command must run with it.
+// RemoteGitEnv returns the environment for a git command that reaches the
+// given checked remotes: an import, a mirror sync or a remote push. It holds
+// the settings the remotes' checks depend on (see ssrf.GitEnv) and the
+// server's ssh client command. Every such command must run with it.
 //
 // It creates the directory that holds the ssh client's known_hosts file, so
 // that ssh can record a host key on first contact.
-func RemoteGitEnv(cfg *config.Config) ([]string, error) {
+func RemoteGitEnv(cfg *config.Config, remotes ...ssrf.ValidatedGitRemote) ([]string, error) {
 	if err := os.MkdirAll(filepath.Dir(knownHostsPath(cfg)), 0o700); err != nil {
 		return nil, err
 	}
-	return []string{gitSSHCommandEnv(cfg)}, nil
+	return append(ssrf.GitEnv(remotes...), gitSSHCommandEnv(cfg)), nil
 }
 
 // knownHostsPath is the server's own known_hosts file for its ssh client.

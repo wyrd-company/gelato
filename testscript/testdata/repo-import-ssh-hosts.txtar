@@ -1,0 +1,44 @@
+# vi: set ft=conf
+
+# ssh.client_allowed_hosts lists the ssh hosts the operator trusts with the
+# server's client key. Once set, any user may import from those hosts, and
+# no one, admins included, may import from another ssh host.
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=30
+env GELATO_SSH_CLIENT_ALLOWED_HOSTS=127.0.0.1:1
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+
+# an allowed host is allowed for a user, and the clone fails only because
+# nothing listens on port 1
+! usoft repo import allowed1 ssh://git@127.0.0.1:1/x.git
+stderr 'import failed'
+! stderr 'unauthorized'
+! usoft repo import allowed2 '[git@127.0.0.1:1]:x.git'
+stderr 'import failed'
+
+# the same host on a port the entry does not name is refused
+! usoft repo import denied1 ssh://git@127.0.0.1:2/x.git
+stderr 'remote host is not allowed'
+
+# a host that is not listed is refused for an admin too
+! soft repo import denied2 ssh://git@127.0.0.2:1/x.git
+stderr 'remote host is not allowed'
+
+# scp-style syntax gets the same policy
+! usoft repo import denied3 git@127.0.0.1:x.git
+stderr 'remote host is not allowed'
+
+soft repo list
+! stdout 'allowed'
+! stdout 'denied'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

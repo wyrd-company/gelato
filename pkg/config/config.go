@@ -5,12 +5,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )
@@ -48,11 +50,27 @@ type SSHConfig struct {
 	// changed one) or "yes" (only hosts already in known_hosts).
 	ClientStrictHostKeyChecking string `env:"CLIENT_STRICT_HOST_KEY_CHECKING" yaml:"client_strict_host_key_checking"`
 
+	// ClientAllowedHosts lists the ssh hosts repositories may be imported
+	// from, mirrored from or pushed to. The server's client key is presented
+	// to each of them. Entries are hostnames, IP addresses or CIDR ranges,
+	// each with an optional port. When the list is empty, only server admins
+	// may use ssh remotes.
+	ClientAllowedHosts []string `env:"CLIENT_ALLOWED_HOSTS" yaml:"client_allowed_hosts"`
+
 	// MaxTimeout is the maximum number of seconds a connection can take.
 	MaxTimeout int `env:"MAX_TIMEOUT" yaml:"max_timeout"`
 
 	// IdleTimeout is the number of seconds a connection can be idle before it is closed.
 	IdleTimeout int `env:"IDLE_TIMEOUT" yaml:"idle_timeout"`
+
+	// allowedHosts is ClientAllowedHosts as parsed by Validate.
+	allowedHosts ssrf.AllowedHosts
+}
+
+// AllowedHosts returns the parsed ClientAllowedHosts. It is empty until
+// Validate has run.
+func (c *SSHConfig) AllowedHosts() ssrf.AllowedHosts {
+	return c.allowedHosts
 }
 
 // GitConfig is the Git daemon configuration for the server.
@@ -266,6 +284,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_SSH_KEY_PATH=%s", c.SSH.KeyPath),
 		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_KEY_PATH=%s", c.SSH.ClientKeyPath),
 		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_STRICT_HOST_KEY_CHECKING=%s", c.SSH.ClientStrictHostKeyChecking),
+		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_ALLOWED_HOSTS=%s", strings.Join(c.SSH.ClientAllowedHosts, ",")),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_TIMEOUT=%d", c.SSH.MaxTimeout),
 		fmt.Sprintf("SOFT_SERVE_SSH_IDLE_TIMEOUT=%d", c.SSH.IdleTimeout),
 		fmt.Sprintf("SOFT_SERVE_GIT_ENABLED=%t", c.Git.Enabled),
@@ -545,6 +564,18 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("ssh.client_strict_host_key_checking: %q is not %q or %q",
 			c.SSH.ClientStrictHostKeyChecking, StrictHostKeyCheckingAcceptNew, StrictHostKeyCheckingYes)
 	}
+
+	// Drop blank entries, so an empty environment variable is not read as
+	// one empty entry, then parse the list once, so a mistake is reported
+	// now rather than at the first import.
+	c.SSH.ClientAllowedHosts = slices.DeleteFunc(slices.Clone(c.SSH.ClientAllowedHosts), func(s string) bool {
+		return strings.TrimSpace(s) == ""
+	})
+	allowed, err := ssrf.ParseAllowedHosts(c.SSH.ClientAllowedHosts)
+	if err != nil {
+		return fmt.Errorf("ssh.client_allowed_hosts: %w", err)
+	}
+	c.SSH.allowedHosts = allowed
 
 	if c.HTTP.TLSKeyPath != "" && !filepath.IsAbs(c.HTTP.TLSKeyPath) {
 		c.HTTP.TLSKeyPath = filepath.Join(c.DataPath, c.HTTP.TLSKeyPath)

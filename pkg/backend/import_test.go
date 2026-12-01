@@ -3,9 +3,12 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,17 +20,20 @@ import (
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test"
 	"golang.org/x/crypto/ssh"
 )
 
 // newImportBackend returns a backend on a fresh SQLite database in a
-// temporary data path.
+// temporary data path, configured from the environment.
 func newImportBackend(t *testing.T) (*Backend, *config.Config) {
 	t.Helper()
 
 	cfg := config.DefaultConfig()
 	cfg.DataPath = t.TempDir()
-	if err := cfg.Validate(); err != nil {
+	// The environment carries settings a test sets with t.Setenv, as an
+	// operator would.
+	if err := cfg.ParseEnv(); err != nil {
 		t.Fatal(err)
 	}
 	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(io.Discard))
@@ -55,7 +61,7 @@ func importers(t *testing.T, be *Backend, admin bool) map[string]proto.User {
 	principals := []string{"user:certimporter", "access-level:read-write"}
 	if admin {
 		name = "importer-admin"
-		principals = []string{"user:certimporter", "role:admin"}
+		principals = []string{"user:certimporteradmin", "role:admin"}
 	}
 	dbUser, err := be.CreateUser(context.Background(), name, proto.UserOptions{Admin: admin})
 	if err != nil {
@@ -118,5 +124,188 @@ func TestImportRepositoryReturnsWhenCloneFails(t *testing.T) {
 				t.Errorf("repository directory after a failed import: %v, want it absent", err)
 			}
 		})
+	}
+}
+
+// TestImportRepositoryRefusesInternalAddresses checks that an import from a
+// remote on a loopback address is refused before anything connects to it,
+// whatever form the address is written in, and that an LFS endpoint given at
+// import is checked the same way. Server admins are held to it too.
+func TestImportRepositoryRefusesInternalAddresses(t *testing.T) {
+	addr, connections := test.CountConnections(t)
+	_, port, _ := strings.Cut(addr, ":")
+
+	remotes := []string{
+		"http://127.0.0.1:" + port + "/x.git",
+		"https://127.0.0.1:" + port + "/x.git",
+		"http://localhost:" + port + "/x.git",
+		"http://[::ffff:127.0.0.1]:" + port + "/x.git",
+		"git://127.0.0.1:" + port + "/x.git",
+		// Go and libcurl read these forms differently.
+		"http://0177.0.0.1:" + port + "/x.git",
+		"http://127.1:" + port + "/x.git",
+		"http://2130706433:" + port + "/x.git",
+		// Go cannot parse this one; git can.
+		"http://a{b@127.0.0.1:" + port + "/x.git",
+	}
+
+	be, _ := newImportBackend(t)
+	for _, admin := range []bool{false, true} {
+		for kind, user := range importers(t, be, admin) {
+			t.Run(fmt.Sprintf("%s admin=%t", kind, admin), func(t *testing.T) {
+				for _, remote := range remotes {
+					_, err := importWithin(t, 30*time.Second, be, "internal", user, remote, proto.RepositoryOptions{})
+					if !errors.Is(err, proto.ErrInvalidRemote) {
+						t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrInvalidRemote)
+					}
+				}
+
+				// A public remote with an LFS endpoint on the loopback
+				// address is refused before anything is cloned.
+				_, err := importWithin(t, 30*time.Second, be, "internal", user, "https://1.1.1.1/x.git", proto.RepositoryOptions{
+					LFSEndpoint: "http://127.0.0.1:" + port + "/x.git/info/lfs",
+				})
+				if !errors.Is(err, proto.ErrInvalidRemote) {
+					t.Errorf("import with a loopback LFS endpoint: error = %v, want %v", err, proto.ErrInvalidRemote)
+				}
+
+				if _, err := be.Repository(context.Background(), "internal"); !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Errorf("repository after refused imports: %v, want %v", err, proto.ErrRepoNotFound)
+				}
+			})
+		}
+	}
+
+	if n := connections(); n != 0 {
+		t.Errorf("refused imports made %d connections to the loopback address, want 0", n)
+	}
+}
+
+// TestImportRepositorySSHRemotesNeedAdmin checks that, with no allowed ssh
+// hosts configured, only a server admin may import from an ssh remote. git
+// presents the server's client key to the host an ssh remote names.
+func TestImportRepositorySSHRemotesNeedAdmin(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	addr, connections := test.CountConnections(t)
+	_, port, _ := strings.Cut(addr, ":")
+	remotes := []string{
+		"ssh://git@127.0.0.1:" + port + "/x.git",
+		"git+ssh://git@127.0.0.1:" + port + "/x.git",
+		"[git@127.0.0.1:" + port + "]:x.git",
+	}
+
+	be, _ := newImportBackend(t)
+	for kind, user := range importers(t, be, false) {
+		t.Run(kind, func(t *testing.T) {
+			for _, remote := range remotes {
+				_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, remote, proto.RepositoryOptions{})
+				if !errors.Is(err, proto.ErrUnauthorized) {
+					t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrUnauthorized)
+				}
+			}
+			// An ssh LFS endpoint is held to the same rule.
+			_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, "https://1.1.1.1/x.git", proto.RepositoryOptions{
+				LFSEndpoint: remotes[0],
+			})
+			if !errors.Is(err, proto.ErrUnauthorized) {
+				t.Errorf("import with an ssh LFS endpoint: error = %v, want %v", err, proto.ErrUnauthorized)
+			}
+		})
+	}
+	if n := connections(); n != 0 {
+		t.Fatalf("refused ssh imports made %d connections, want 0", n)
+	}
+
+	// A server admin may name any ssh host. Nothing at the address speaks
+	// ssh, so the clone fails after connecting.
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind+" admin", func(t *testing.T) {
+			before := connections()
+			_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, remotes[0], proto.RepositoryOptions{})
+			if err == nil || err.Error() != "import failed" {
+				t.Errorf("admin import from %q: error = %v, want %q", remotes[0], err, "import failed")
+			}
+			if connections() == before {
+				t.Errorf("admin import from %q did not connect", remotes[0])
+			}
+		})
+	}
+}
+
+// TestImportRepositoryAllowedSSHHosts checks that configured allowed ssh
+// hosts let any importer use them, by host and port, and that no one, server
+// admins included, may use another ssh host.
+func TestImportRepositoryAllowedSSHHosts(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	allowedAddr, allowedConnections := test.CountConnections(t)
+	otherAddr, otherConnections := test.CountConnections(t)
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", allowedAddr)
+
+	be, _ := newImportBackend(t)
+	for _, admin := range []bool{false, true} {
+		for kind, user := range importers(t, be, admin) {
+			t.Run(fmt.Sprintf("%s admin=%t", kind, admin), func(t *testing.T) {
+				before := allowedConnections()
+				_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, "ssh://git@"+allowedAddr+"/x.git", proto.RepositoryOptions{})
+				if err == nil || err.Error() != "import failed" {
+					t.Errorf("import from the allowed host: error = %v, want %q", err, "import failed")
+				}
+				if allowedConnections() == before {
+					t.Error("import from the allowed host did not connect")
+				}
+
+				for _, remote := range []string{
+					"ssh://git@" + otherAddr + "/x.git",
+					"[git@" + otherAddr + "]:x.git",
+				} {
+					_, err := importWithin(t, 30*time.Second, be, "ssh-import", user, remote, proto.RepositoryOptions{})
+					if !errors.Is(err, proto.ErrInvalidRemote) {
+						t.Errorf("import from %q: error = %v, want %v", remote, err, proto.ErrInvalidRemote)
+					}
+				}
+			})
+		}
+	}
+	if n := otherConnections(); n != 0 {
+		t.Errorf("imports from a host that is not allowed made %d connections, want 0", n)
+	}
+}
+
+// TestImportRepositoryFromSSHRemote checks that a server admin imports a
+// repository over ssh with the server's client key, and that the host key is
+// recorded in the server's known_hosts file.
+func TestImportRepositoryFromSSHRemote(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	head := test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "imported-" + strings.ReplaceAll(kind, " ", "-")
+			repo, err := importWithin(t, 30*time.Second, be, name, user, "ssh://git@"+srv.Addr+"/source.git", proto.RepositoryOptions{})
+			if err != nil {
+				t.Fatalf("import over ssh: %v", err)
+			}
+			if got := strings.TrimSpace(test.RunGit(t, be.repoPath(repo.Name()), "rev-parse", "refs/heads/main")); got != head {
+				t.Errorf("imported main = %s, want %s", got, head)
+			}
+		})
+	}
+
+	knownHosts, err := os.ReadFile(filepath.Join(cfg.DataPath, "ssh", "known_hosts"))
+	if err != nil || len(knownHosts) == 0 {
+		t.Errorf("known_hosts after an ssh import: %v (%d bytes), want the host key recorded", err, len(knownHosts))
 	}
 }

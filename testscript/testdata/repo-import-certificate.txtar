@@ -52,34 +52,43 @@ rgit -C repo1-reader add READER.md
 rgit -C repo1-reader commit -m 'reader'
 ! rgit -C repo1-reader push origin HEAD
 
-# a public repository on this server to import from
-csoft repo create fixture
-cgit clone ssh://localhost:$SSH_PORT/fixture fixture
-mkfile ./fixture/FIXTURE.md 'fixture'
-cgit -C fixture add FIXTURE.md
-cgit -C fixture commit -m 'fixture'
-cgit -C fixture push origin HEAD
+# remotes on loopback addresses are refused for every certificate, admin
+# included, before anything connects to them
+! csoft repo import local-import http://localhost:$HTTP_PORT/repo1.git
+stderr 'remote must be a network URL'
+! gwsoft repo import local-import http://127.0.0.1:$HTTP_PORT/repo1.git
+stderr 'remote must be a network URL'
+! wsoft repo import writer-repo 'http://[::ffff:127.0.0.1]:'$HTTP_PORT'/repo1.git'
+stderr 'remote must be a network URL'
+
+# with no allowed ssh hosts configured, only an admin certificate may name
+# an ssh host
+! gwsoft repo import ssh-import ssh://git@127.0.0.1:1/x.git
+stderr 'unauthorized'
+! wsoft repo import writer-repo git@127.0.0.1:x.git
+stderr 'unauthorized'
+! csoft repo info ssh-import
+stderr 'repository not found'
 
 # a certificate with global read-write access imports under any name
-gwsoft repo import global-import http://localhost:$HTTP_PORT/fixture.git
+gwsoft repo import global-import https://github.com/charmbracelet/wizard-tutorial.git
 gwsoft repo tree global-import
-stdout 'FIXTURE.md'
+stdout 'README.md'
 
 # a certificate with write access to writer-repo cannot import under another name
-! wsoft repo import other-import http://localhost:$HTTP_PORT/fixture.git
+! wsoft repo import other-import https://github.com/charmbracelet/wizard-tutorial.git
 stderr 'unauthorized'
 ! csoft repo info other-import
 stderr 'repository not found'
 
 # but imports under the name its principal grants
-wsoft repo import writer-repo http://localhost:$HTTP_PORT/fixture.git
+wsoft repo import writer-repo https://github.com/charmbracelet/wizard-tutorial.git
 wsoft repo tree writer-repo
-stdout 'FIXTURE.md'
+stdout 'README.md'
 
 # the importers delete what they imported
 gwsoft repo delete global-import
 wsoft repo delete writer-repo
-csoft repo delete fixture
 
 # it lists, renames and deletes the imported repository
 csoft repo list

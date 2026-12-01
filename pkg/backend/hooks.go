@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -212,6 +213,14 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	remote := remotes[0]
 
+	// The push goes to the remote's stored URLs, which may predate the check
+	// at import, so check them, and push only with the environment the check
+	// depends on.
+	checked, err := ValidateRepositoryRemotes(ctx, r.Path, d.RepositoryRemotePolicy(ctx, repo), true, remote)
+	if err != nil {
+		return fmt.Errorf("remote push: %w", err)
+	}
+
 	refspec := arg.RefName + ":" + arg.RefName
 	if git.IsZeroHash(arg.NewSha) {
 		refspec = ":" + arg.RefName
@@ -220,7 +229,7 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	args := []string{"push", remote, refspec}
 
-	env, err := RemoteGitEnv(d.cfg)
+	env, err := RemoteGitEnv(d.cfg, checked...)
 	if err != nil {
 		return err
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,15 +26,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/utils"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
-
-func validateImportRemote(remote string) error {
-	endpoint, err := lfs.NewEndpoint(remote)
-	if err != nil || endpoint.Host == "" {
-		return proto.ErrInvalidRemote
-	}
-
-	return nil
-}
 
 // CreateRepository creates a new repository.
 //
@@ -140,11 +130,13 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	}
 
 	remote = utils.Sanitize(remote)
-	if err := validateImportRemote(remote); err != nil {
+	policy := RemotePolicy(d.cfg, user)
+	v, err := validateImportRemote(remote, policy)
+	if err != nil {
 		return nil, err
 	}
 
-	env, err := RemoteGitEnv(d.cfg)
+	env, err := RemoteGitEnv(d.cfg, v)
 	if err != nil {
 		d.logger.Error("failed to prepare the ssh client", "err", err)
 		return nil, err
@@ -166,7 +158,9 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	// objects instead of being cloned and then removed.
 	switch {
 	case opts.LFSEndpoint != "":
-		if err := validateImportRemote(opts.LFSEndpoint); err != nil {
+		// The endpoint is stored in the repository's configuration, where
+		// mirror syncs read it, so it gets the same checks as the remote.
+		if _, err := validateImportRemote(opts.LFSEndpoint, policy); err != nil {
 			return nil, err
 		}
 		imp.lfs, err = lfs.NewEndpoint(opts.LFSEndpoint)
@@ -216,16 +210,6 @@ func claimRepoPath(rp string) error {
 		return err
 	}
 	return nil
-}
-
-// redactRemote removes any password from a remote URL so it can be logged.
-// scp-style remotes have no password to remove and pass through unchanged.
-func redactRemote(remote string) string {
-	u, err := url.Parse(remote)
-	if err != nil || u.User == nil {
-		return remote
-	}
-	return u.Redacted()
 }
 
 // importSpec is a checked import, ready to run.

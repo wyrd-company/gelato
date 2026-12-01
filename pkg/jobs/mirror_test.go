@@ -1,0 +1,202 @@
+package jobs
+
+import (
+	"context"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"charm.land/log/v2"
+	"github.com/wyrd-company/gelato/pkg/backend"
+	"github.com/wyrd-company/gelato/pkg/certauth"
+	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/db/migrate"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
+	"github.com/wyrd-company/gelato/pkg/store/database"
+	"github.com/wyrd-company/gelato/pkg/test"
+	"golang.org/x/crypto/ssh"
+)
+
+// mirrorHarness is a backend on a fresh SQLite database with the context the
+// mirror job runs in.
+type mirrorHarness struct {
+	ctx context.Context
+	cfg *config.Config
+	be  *backend.Backend
+}
+
+func newMirrorHarness(t *testing.T) *mirrorHarness {
+	t.Helper()
+
+	cfg := config.DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(io.Discard))
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dbx.Close() })
+	if err := migrate.Migrate(ctx, dbx); err != nil {
+		t.Fatal(err)
+	}
+	st := database.New(ctx, dbx)
+	ctx = db.WithContext(ctx, dbx)
+	ctx = store.WithContext(ctx, st)
+	be := backend.New(ctx, cfg, dbx, st)
+	ctx = backend.WithContext(ctx, be)
+	return &mirrorHarness{ctx: ctx, cfg: cfg, be: be}
+}
+
+// mirror creates a mirror repository owned by owner whose remotes are the
+// given name and URL pairs, and returns its path.
+func (h *mirrorHarness) mirror(t *testing.T, name string, owner proto.User, remotes ...[2]string) string {
+	t.Helper()
+
+	repo, err := h.be.CreateRepository(h.ctx, name, owner, proto.RepositoryOptions{Mirror: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := repo.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range remotes {
+		test.RunGit(t, r.Path, "remote", "add", "--mirror=fetch", remote[0], remote[1])
+	}
+	return r.Path
+}
+
+// sync runs one mirror job pass and waits for it to finish.
+func (h *mirrorHarness) sync() {
+	mirrorPull{}.Func(h.ctx)()
+}
+
+func certificateUser(principals ...string) proto.User {
+	return certauth.NewIdentity(&ssh.Certificate{CertType: ssh.UserCert, KeyId: principals[0], ValidPrincipals: principals})
+}
+
+// TestMirrorSyncRefusesInternalRemotes checks that a mirror sync does not
+// reach a stored remote on a loopback address, from any of the mirror's
+// remotes or its LFS endpoint, and does not use an ssh remote for a mirror
+// whose owner is not a server admin. Nothing connects to such a remote.
+func TestMirrorSyncRefusesInternalRemotes(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	h := newMirrorHarness(t)
+	addr, connections := test.CountConnections(t)
+
+	clientKey := test.WriteClientKey(t, h.cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	source := "ssh://git@" + srv.Addr + "/source.git"
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := h.be.CreateUser(h.ctx, "mirror-user", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerless := certificateUser("user:certwriter", "access-level:read-write")
+
+	h.mirror(t, "http-origin-user", user, [2]string{"origin", "http://" + addr + "/x.git"})
+	h.mirror(t, "http-origin-admin", admin, [2]string{"origin", "http://" + addr + "/x.git"})
+	h.mirror(t, "http-origin-ownerless", ownerless, [2]string{"origin", "http://" + addr + "/x.git"})
+	h.mirror(t, "git-origin-admin", admin, [2]string{"origin", "git://" + addr + "/x.git"})
+	h.mirror(t, "ssh-origin-user", user, [2]string{"origin", "ssh://git@" + addr + "/x.git"})
+	// `remote update` fetches every remote, so an internal second remote
+	// stops the sync of an allowed origin too.
+	h.mirror(t, "second-remote-admin", admin,
+		[2]string{"origin", source},
+		[2]string{"upstream", "http://" + addr + "/x.git"},
+	)
+	// The LFS endpoint stored at import is checked before LFS objects are
+	// fetched from it.
+	lfsMirror := h.mirror(t, "lfs-endpoint-admin", admin, [2]string{"origin", source})
+	test.RunGit(t, lfsMirror, "config", "lfs.url", "http://"+addr+"/x.git/info/lfs")
+
+	h.sync()
+
+	if n := connections(); n != 0 {
+		t.Errorf("mirror sync made %d connections to the loopback address, want 0", n)
+	}
+	if got := strings.TrimSpace(test.RunGit(t, lfsMirror, "for-each-ref", "--format=%(refname)", "refs/heads/main")); got != "refs/heads/main" {
+		t.Errorf("mirror with an allowed origin did not sync main: %q", got)
+	}
+}
+
+// TestMirrorSyncOverSSH checks that a mirror syncs from an ssh remote with
+// the server's client key when its owner is a server admin or it has no
+// owning user, not when its owner is another user, and that a configured
+// allowed ssh host lets a mirror owned by any user sync.
+func TestMirrorSyncOverSSH(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	for _, tc := range []struct {
+		name      string
+		allowHost bool
+		owner     string
+		wantSync  bool
+	}{
+		{"admin owner", false, "admin", true},
+		{"no owning user", false, "none", true},
+		{"user owner", false, "user", false},
+		{"user owner, host allowed", true, "user", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+			clientKey := test.WriteClientKey(t, keyPath)
+			root := t.TempDir()
+			head := test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+			srv := test.ServeGitOverSSH(t, root, clientKey)
+
+			t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+			if tc.allowHost {
+				t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", srv.Addr)
+			}
+			h := newMirrorHarness(t)
+
+			var owner proto.User
+			switch tc.owner {
+			case "admin":
+				u, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner = u
+			case "user":
+				u, err := h.be.CreateUser(h.ctx, "mirror-user", proto.UserOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner = u
+			default:
+				owner = certificateUser("user:certwriter", "access-level:read-write")
+			}
+			path := h.mirror(t, "mirror", owner, [2]string{"origin", "ssh://git@" + srv.Addr + "/source.git"})
+
+			h.sync()
+
+			got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "--format=%(objectname)", "refs/heads/main"))
+			if synced := got == head; synced != tc.wantSync {
+				t.Errorf("main after sync = %q (synced %t), want synced %t", got, synced, tc.wantSync)
+			}
+			if !tc.wantSync && srv.Connections() != 0 {
+				t.Errorf("refused sync made %d ssh connections, want 0", srv.Connections())
+			}
+		})
+	}
+}

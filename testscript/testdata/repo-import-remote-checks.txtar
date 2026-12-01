@@ -1,0 +1,102 @@
+# vi: set ft=conf
+
+# Import sources must be network remotes on public addresses. Remotes on
+# loopback, private or link-local addresses, in any form, are refused before
+# anything connects to them, for admins and users alike.
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=30
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+
+# a repository on this server, reachable over its own HTTP port
+soft repo create local
+
+# loopback, by address and by name
+! soft repo import bad1 http://127.0.0.1:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+! usoft repo import bad1 http://127.0.0.1:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+! soft repo import bad2 http://localhost:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+! usoft repo import bad3 'http://[::1]:'$HTTP_PORT'/local.git'
+stderr 'remote must be a network URL'
+! usoft repo import bad4 'http://[::ffff:127.0.0.1]:'$HTTP_PORT'/local.git'
+stderr 'remote must be a network URL'
+
+# cloud metadata, private and shared address ranges
+! soft repo import bad5 http://169.254.169.254/latest/meta-data/
+stderr 'remote must be a network URL'
+! usoft repo import bad6 http://10.0.0.1/x.git
+stderr 'remote must be a network URL'
+! usoft repo import bad7 http://192.168.1.1/x.git
+stderr 'remote must be a network URL'
+! usoft repo import bad8 http://100.64.0.1/x.git
+stderr 'remote must be a network URL'
+
+# IPv6 addresses that carry an IPv4 address
+! soft repo import bad9 'http://[64:ff9b::a9fe:a9fe]/latest/meta-data/'
+stderr 'remote must be a network URL'
+! usoft repo import bad10 'http://[2002:7f00:1::]:'$HTTP_PORT'/local.git'
+stderr 'remote must be a network URL'
+
+# git:// gets the same address check
+! usoft repo import bad11 git://127.0.0.1:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+
+# IPv4 addresses written in forms that Go and git read differently
+! usoft repo import bad12 http://0177.0.0.1:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+! usoft repo import bad13 http://127.1:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+! usoft repo import bad14 http://2130706433:$HTTP_PORT/local.git
+stderr 'remote must be a network URL'
+
+# a URL Go cannot parse is refused, with a fixed reason
+! usoft repo import bad15 'http://a{b@127.0.0.1:'$HTTP_PORT'/local.git'
+stderr 'remote must be a network URL: invalid URL: cannot parse remote'
+
+# a hostname that does not resolve is refused, with a fixed reason
+! usoft repo import bad16 https://does-not-exist.invalid/x.git
+stderr 'cannot resolve hostname'
+! stderr 'lookup'
+
+# non-network remotes
+! usoft repo import bad17 file:///etc/passwd
+stderr 'remote must be a network URL'
+! soft repo import bad18 ext::true
+stderr 'remote must be a network URL'
+
+# an LFS endpoint given at import is checked the same way
+! usoft repo import bad19 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint http://127.0.0.1:$HTTP_PORT/local.git/info/lfs
+stderr 'remote must be a network URL'
+
+# with no allowed ssh hosts configured, only an admin may name an ssh host,
+# since the server presents its own client key to it
+! usoft repo import bad20 ssh://git@127.0.0.1:$SSH_PORT/local.git
+stderr 'unauthorized'
+! usoft repo import bad21 git@127.0.0.1:local.git
+stderr 'unauthorized'
+! usoft repo import bad22 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint ssh://git@127.0.0.1:$SSH_PORT/local.git
+stderr 'unauthorized'
+
+# an admin may; nothing listens on port 1, so the clone fails, and the
+# clone's own message is not returned
+! soft repo import bad23 ssh://git@127.0.0.1:1/x.git
+stderr 'import failed'
+! stderr 'unauthorized'
+! stderr 'refused'
+
+# none of the refused imports left a repository behind
+soft repo list
+! stdout 'bad'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

@@ -47,6 +47,22 @@ ssh:
   # known_hosts file you fill in yourself. The client never prompts.
   client_strict_host_key_checking: "{{ .SSH.ClientStrictHostKeyChecking }}"
 
+  # The ssh hosts repositories may be imported from, mirrored from or pushed
+  # to. The client key above is presented to each of them, so list only hosts
+  # you trust with it. Entries are hostnames, IP addresses or CIDR ranges,
+  # each with an optional port. When the list is empty, only server admins
+  # may use ssh remotes. A CIDR entry is checked against what the name
+  # resolves to at import, sync or push time, and ssh looks the name up
+  # again, so prefer hostnames for hosts you do not control.
+  client_allowed_hosts:
+{{- range .SSH.ClientAllowedHosts }}
+    - "{{ . }}"
+{{- else }} []
+    # - "git.internal.example"
+    # - "gitlab.corp:2222"
+    # - "10.0.0.0/8"
+{{- end }}
+
   # The maximum number of seconds a connection can take.
   # A value of 0 means no timeout.
   max_timeout: {{ .SSH.MaxTimeout }}
