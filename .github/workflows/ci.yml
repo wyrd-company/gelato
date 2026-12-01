@@ -31,11 +31,13 @@ jobs:
 
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
         with:
+          # renovate: datasource=github-releases depName=go-task/task
           version: "3.54.0"
 
       - name: Install golangci-lint
         shell: bash
         run: |
+          # renovate: datasource=github-releases depName=golangci/golangci-lint
           curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/25c5369a93aacb8cccea0d46e1569ca4a194564d/install.sh |
             sh -s -- -b "$RUNNER_TEMP/bin" v2.15.0
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

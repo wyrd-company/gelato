@@ -1,0 +1,36 @@
+name: dependency audit
+
+on:
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - packages/gelato-messages/package.json
+      - packages/gelato-messages/package-lock.json
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - packages/gelato-messages/package.json
+      - packages/gelato-messages/package-lock.json
+  schedule:
+    - cron: '0 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: 1.27.4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: python3 scripts/check-govulncheck.py
+      - run: npm audit
+        working-directory: packages/gelato-messages
