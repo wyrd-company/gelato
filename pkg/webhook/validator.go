@@ -11,9 +11,11 @@ var (
 	ErrInvalidURL    = ssrf.ErrInvalidURL
 )
 
+var validateWebhookURL = ssrf.ValidateURL
+
 // ValidateWebhookURL validates that a webhook URL is safe to use.
 func ValidateWebhookURL(rawURL string) error {
-	return ssrf.ValidateURL(rawURL) //nolint:wrapcheck
+	return validateWebhookURL(rawURL) //nolint:wrapcheck
 }
 
 // ValidateIPBeforeDial validates an IP address before establishing a connection.

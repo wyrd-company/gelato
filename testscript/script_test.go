@@ -3,13 +3,13 @@ package testscript
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -35,12 +35,12 @@ var (
 )
 
 func PrepareBuildCommand(binPath string) *exec.Cmd {
-	_, disableRaceSet := os.LookupEnv("SOFT_SERVE_DISABLE_RACE_CHECKS")
-	if disableRaceSet {
-		// don't add the -race flag
-		return exec.Command("go", "build", "-cover", "-o", binPath, filepath.Join("..", "cmd", "soft")) //nolint:noctx
+	args := []string{"build", "-tags", "gelato_testscript", "-cover"}
+	if _, disableRaceSet := os.LookupEnv("SOFT_SERVE_DISABLE_RACE_CHECKS"); !disableRaceSet {
+		args = append(args, "-race")
 	}
-	return exec.Command("go", "build", "-race", "-cover", "-o", binPath, filepath.Join("..", "cmd", "soft")) //nolint:noctx
+	args = append(args, "-o", binPath, filepath.Join("..", "cmd", "soft"))
+	return exec.Command("go", args...) //nolint:noctx
 }
 
 func TestMain(m *testing.M) {
@@ -379,26 +379,18 @@ func cmdEnvfile(ts *testscript.TestScript, neg bool, args []string) {
 }
 
 func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
-	type webhookSite struct {
-		UUID string `json:"uuid"`
-	}
-
-	if len(args) != 1 {
+	if neg || len(args) != 1 {
 		ts.Fatalf("usage: new-webhook <env-name>")
 	}
 
-	const whSite = "https://webhook.site"
-	req, err := http.NewRequest(http.MethodPost, whSite+"/token", nil) //nolint:noctx
-	check(ts, err, neg)
-
-	resp, err := http.DefaultClient.Do(req)
-	check(ts, err, neg)
-
-	defer resp.Body.Close()
-	var site webhookSite
-	check(ts, json.NewDecoder(resp.Body).Decode(&site), neg)
-
-	ts.Setenv(args[0], whSite+"/"+site.UUID)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /webhook", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	ts.Defer(server.Close)
+	ts.Setenv("GELATO_TEST_WEBHOOK_PORT", strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
+	ts.Setenv(args[0], server.URL+"/webhook")
 }
 
 func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
