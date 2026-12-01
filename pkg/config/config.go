@@ -98,8 +98,15 @@ type SSHConfig struct {
 	// to each of them. Entries are hostnames, IP addresses or CIDR ranges,
 	// each with an optional port. A hostname entry allows remotes that name
 	// that host; an address or CIDR entry allows only remotes written as an
-	// IP address inside it. When the list is empty, only server admins may
-	// use ssh remotes.
+	// IP address inside it. When the list is set, it applies to everyone,
+	// server admins included.
+	//
+	// When the list is empty, only a server admin may import from an ssh
+	// remote. Mirror syncs and remote pushes then use a repository's stored
+	// ssh remotes with its owner's current access: they run when the owner
+	// is a server admin, and when the repository has no owning user, as a
+	// repository created by a user signed in with a certificate has. Other
+	// repositories' syncs and pushes to ssh remotes are skipped.
 	ClientAllowedHosts []string `env:"CLIENT_ALLOWED_HOSTS" yaml:"client_allowed_hosts"`
 
 	// MaxTimeout is the maximum number of seconds a connection may last. 0

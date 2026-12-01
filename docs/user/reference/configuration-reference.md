@@ -102,7 +102,7 @@ The `StrictHostKeyChecking` value the server's ssh client uses when it imports f
 
 ### `ssh.client_allowed_hosts`
 
-Lists the ssh hosts repositories may be imported from, mirrored from or pushed to. The server's client key is presented to each of them. Entries are hostnames, IP addresses or CIDR ranges, each with an optional port. A hostname entry allows remotes that name that host; an address or CIDR entry allows only remotes written as an IP address inside it. When the list is empty, only server admins may use ssh remotes.
+Lists the ssh hosts repositories may be imported from, mirrored from or pushed to. The server's client key is presented to each of them. Entries are hostnames, IP addresses or CIDR ranges, each with an optional port. A hostname entry allows remotes that name that host; an address or CIDR entry allows only remotes written as an IP address inside it. When the list is set, it applies to everyone, server admins included. When the list is empty, only a server admin may import from an ssh remote. Mirror syncs and remote pushes then use a repository's stored ssh remotes with its owner's current access: they run when the owner is a server admin, and when the repository has no owning user, as a repository created by a user signed in with a certificate has. Other repositories' syncs and pushes to ssh remotes are skipped.
 
 - Type: list of strings
 - Default: empty
