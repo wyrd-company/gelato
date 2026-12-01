@@ -252,3 +252,39 @@ func TestPushUpdatedRefPinsTheCheckedAddress(t *testing.T) {
 		}
 	}
 }
+
+// TestPushUpdatedRefToARemoteNamedLikeAnOption checks that a remote push
+// reaches the checked remote when the remote's name starts with a dash: git
+// reads the name as the destination, not as an option, and the ref arrives
+// at the remote.
+func TestPushUpdatedRefToARemoteNamedLikeAnOption(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	for kind, owner := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			slug := strings.ReplaceAll(kind, " ", "-")
+			target := "dashed-" + slug + ".git"
+			test.RunGit(t, root, "init", "--bare", target)
+			name := "dashed-" + slug
+			if _, err := be.CreateRepository(context.Background(), name, owner, proto.RepositoryOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			head := test.CommitToBareRepository(t, be.repoPath(name), "README.md", "# "+name+"\n")
+			test.RunGit(t, be.repoPath(name), "config", "remote.-dash.url", "ssh://git@"+srv.Addr+"/"+target)
+
+			if err := be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head}); err != nil {
+				t.Fatalf("push to the remote named -dash: %v", err)
+			}
+			if got := strings.TrimSpace(test.RunGit(t, filepath.Join(root, target), "rev-parse", "refs/heads/main")); got != head {
+				t.Errorf("remote main = %s, want %s", got, head)
+			}
+		})
+	}
+}

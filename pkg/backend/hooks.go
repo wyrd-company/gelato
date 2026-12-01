@@ -231,7 +231,9 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	} else if repo.IsMirror() {
 		refspec = "+" + refspec
 	}
-	args := []string{"push", remote, refspec}
+	// "--" makes git read the remote as the destination even when its name
+	// starts with a dash.
+	args := []string{"push", "--", remote, refspec}
 
 	env, err := RemoteGitEnv(ctx, d.cfg, r.Path, checked...)
 	if err != nil {
