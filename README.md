@@ -55,6 +55,8 @@ The OpenBao public key URL must use HTTPS unless `allow_insecure_http` is explic
 
 Gelato treats the OpenBao-signed SSH certificate as the identity token. The certificate `ValidPrincipals` field drives authorization.
 
+Gelato refuses SSH certificates with an empty principal list because login requires an explicit principal. It also refuses unsupported critical options such as `source-address`, even with an unrestricted range, because Gelato cannot enforce them.
+
 Supported principals:
 
 - `role:admin` or `admin`: full server and repository administration
