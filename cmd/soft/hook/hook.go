@@ -24,6 +24,10 @@ var (
 	// ErrInternalServerError indicates that an internal server error occurred.
 	ErrInternalServerError = errors.New("internal server error")
 
+	// ErrCustomHookFailed indicates that a custom hook in the data
+	// directory's hooks folder exited with an error or could not be run.
+	ErrCustomHookFailed = errors.New("custom hook failed")
+
 	// Deprecated: this flag is ignored.
 	configPath string
 
@@ -116,12 +120,11 @@ var (
 			hks.PostUpdate(ctx, stdout, stderr, repoName, args...)
 		}
 
-		// Custom hooks
-		if stat, err := os.Stat(customHookPath); err == nil && !stat.IsDir() && stat.Mode()&0o111 != 0 {
-			// If the custom hook is executable, run it
-			if err := runCommand(ctx, &buf, stdout, stderr, customHookPath, args...); err != nil {
-				logger.Error("failed to run custom hook", "err", err)
-			}
+		// Custom hooks. A failing custom hook fails this hook, so a
+		// pre-receive or update hook can reject the push.
+		if err := runCustomHook(ctx, customHookPath, &buf, stdout, stderr, args...); err != nil {
+			logger.Error("failed to run custom hook", "err", err)
+			return ErrCustomHookFailed
 		}
 
 		return nil
@@ -190,4 +193,16 @@ func runCommand(ctx context.Context, in io.Reader, out io.Writer, err io.Writer,
 	cmd.Stdout = out
 	cmd.Stderr = err
 	return cmd.Run()
+}
+
+// runCustomHook runs the custom hook at path when it is an executable file,
+// and returns its error. A missing, directory or non-executable hook is not
+// run and returns nil.
+func runCustomHook(ctx context.Context, path string, in io.Reader, out io.Writer, err io.Writer, args ...string) error {
+	stat, statErr := os.Stat(path)
+	if statErr != nil || stat.IsDir() || stat.Mode()&0o111 == 0 {
+		return nil
+	}
+
+	return runCommand(ctx, in, out, err, path, args...)
 }
