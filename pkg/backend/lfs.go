@@ -90,7 +90,10 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 		return err
 	}
 
-	// Stop the pointer search if this returns early.
+	// Cancelling on return stops the git commands of the pointer search
+	// early. The search's last send on pointerChan does not watch the
+	// context, so an early return can still leave that goroutine waiting
+	// (an older limit of pkg/lfs).
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
