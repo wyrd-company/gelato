@@ -79,7 +79,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: packages/gelato-messages/package-lock.json
 
@@ -89,7 +89,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "26.13.1"
           registry-url: https://registry.npmjs.org
           scope: "@wyrd-company"
       - run: npm publish --access public
@@ -98,7 +98,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "26.13.1"
           registry-url: https://npm.pkg.github.com
           scope: "@wyrd-company"
       - run: npm publish
