@@ -9,6 +9,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/utils"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -131,6 +132,7 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 	}{
 		{"global write", []string{"access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"global write and repository read", []string{"access-level:write", "repo:team/repo:read"}, access.ReadWriteAccess, access.ReadWriteAccess},
+		{"repository read before global write", []string{"repo:team/repo:read", "access-level:write"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"global write and repository none", []string{"access-level:write", "repo:team/repo:none"}, access.NoAccess, access.ReadWriteAccess},
 		{"repository no-access and global write", []string{"repo:team/repo:no-access", "access-level:write"}, access.NoAccess, access.ReadWriteAccess},
 		{"repository none and other repository write", []string{"repo:team/repo:none", "repo:team/other:write"}, access.NoAccess, access.ReadWriteAccess},
@@ -140,6 +142,7 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 		{"global write, repository none and repository read", []string{"access-level:write", "repo:team/repo:none", "repo:team/repo:read"}, access.ReadOnlyAccess, access.ReadWriteAccess},
 		{"global write and repository suffix principal", []string{"access-level:write", "repo:team/repo.git:none"}, access.NoAccess, access.ReadWriteAccess},
 		{"global write and repository slashes principal", []string{"access-level:write", "repo://team//repo/:none"}, access.NoAccess, access.ReadWriteAccess},
+		{"repository write requires the repository name", []string{"repo:team/repo.git:write", "repo://team//repo/:write"}, access.NoAccess, access.NoAccess},
 		{"global write and unrecognised repository level", []string{"access-level:write", "repo:team/repo:noaccess"}, access.ReadWriteAccess, access.ReadWriteAccess},
 		{"server admin role and repository none", []string{"role:admin", "repo:team/repo:none"}, access.AdminAccess, access.AdminAccess},
 		{"global admin and repository none", []string{"access-level:admin", "repo:team/repo:none"}, access.AdminAccess, access.AdminAccess},
@@ -176,25 +179,44 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := certificateIdentity("cert-user", "access-level:read", "repo:team/repo:none")
-	certCtx := proto.WithUserContext(s.ctx, identity)
 
-	// A caller may pass a name it already cleaned or a repository it looked up.
-	for _, name := range []string{"team/repo", "team/repo.git", "/team//repo/", "team/repo/", "team/repo/."} {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		request string
+		clean   bool
+	}{
+		{"team/repo", false},
+		{"team/repo.git", false},
+		{"/team//repo/", false},
+		{"team/repo/.git", true},
+		{"team/repo/..git", true},
+	} {
+		t.Run(tt.request, func(t *testing.T) {
+			// The SSH commands clean the request before the backend lookup.
+			name := tt.request
+			if tt.clean {
+				name = utils.SanitizeRepo(name)
+			}
 			r, err := s.be.Repository(s.ctx, name)
 			if err != nil || r.Name() != "team/repo" {
 				t.Fatalf("Repository(%q) = %v, %v, want team/repo", name, r, err)
 			}
-			for _, ctx := range []context.Context{certCtx, proto.WithRepositoryContext(certCtx, r)} {
-				if got := s.be.AccessLevelForUser(ctx, name, identity); got != access.NoAccess {
+			for _, call := range []struct {
+				name string
+				ctx  context.Context
+			}{
+				{name, s.ctx},
+				{tt.request, proto.WithRepositoryContext(s.ctx, r)},
+			} {
+				ctx := proto.WithUserContext(call.ctx, identity)
+				if got := s.be.AccessLevelForUser(ctx, call.name, identity); got != access.NoAccess {
 					t.Errorf("certificate access = %s, want %s", got, access.NoAccess)
 				}
-				if got := s.be.AccessLevelByPublicKey(ctx, name, key); got != access.NoAccess {
+				if got := s.be.AccessLevelByPublicKey(ctx, call.name, key); got != access.NoAccess {
 					t.Errorf("certificate context access = %s, want %s", got, access.NoAccess)
 				}
-			}
-			if got := s.be.AccessLevelByPublicKey(s.ctx, name, key); got != access.NoAccess {
-				t.Errorf("plain key access = %s, want %s", got, access.NoAccess)
+				if got := s.be.AccessLevelByPublicKey(call.ctx, call.name, key); got != access.NoAccess {
+					t.Errorf("plain key access = %s, want %s", got, access.NoAccess)
+				}
 			}
 		})
 	}
