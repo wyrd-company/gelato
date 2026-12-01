@@ -281,16 +281,24 @@ func TestUITabKeysMoveFromTheTabWaitingForItsCheck(t *testing.T) {
 
 // A tab's check applies only to the repository view it was made for: when
 // it finishes after another repository was opened, it neither interrupts
-// that repository with its failure nor changes its tab.
+// that repository with its failure nor changes its tab. A check that
+// finishes before is answered as it arrives: a failure is shown at once, and
+// nothing the UI does after for that check interrupts a repository opened
+// in the meantime.
 func TestUITabCheckForAnEarlierRepositoryIsIgnored(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		// revoke, when set, removes the caller's access to secret, so
 		// that the earlier check fails.
 		revoke bool
+		// arrived, when set, delivers the check's result before open is
+		// opened, and runs the commands the UI returns for it after.
+		arrived bool
 	}{
-		{"failing check", true},
-		{"passing check", false},
+		{"failing check", true, false},
+		{"passing check", false, false},
+		{"failing check acted on after open is opened", true, true},
+		{"passing check acted on after open is opened", false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			u, ui := openForReader(t)
@@ -302,6 +310,19 @@ func TestUITabCheckForAnEarlierRepositoryIsIgnored(t *testing.T) {
 				}
 			}
 			late := runCmd(earlier)
+			var cmds []tea.Cmd
+			deliver := func() {
+				for _, msg := range late {
+					_, cmd := ui.Update(msg)
+					cmds = append(cmds, cmd)
+				}
+			}
+			if tt.arrived {
+				deliver()
+				if view := render(ui); tt.revoke && !strings.Contains(view, common.ErrMissingRepo.Error()) {
+					t.Errorf("after the check failed, the UI shows:\n%s\nwant the missing repository answer", view)
+				}
+			}
 
 			// The caller goes back to the list and opens open.
 			ui.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -310,10 +331,8 @@ func TestUITabCheckForAnEarlierRepositoryIsIgnored(t *testing.T) {
 				t.Fatalf("open is not shown:\n%s", view)
 			}
 
-			var cmds []tea.Cmd
-			for _, msg := range late {
-				_, cmd := ui.Update(msg)
-				cmds = append(cmds, cmd)
+			if !tt.arrived {
+				deliver()
 			}
 			pump(ui, tea.Batch(cmds...))
 			view := render(ui)

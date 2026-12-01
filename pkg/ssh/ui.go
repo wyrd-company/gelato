@@ -222,14 +222,7 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ui.showFooter = ui.footer.ShowAll()
 		cmds = append(cmds, repo.UpdateRefCmd(msg))
 	case common.ErrorMsg:
-		ui.error = msg
-		ui.state = errorState
-		ui.showFooter = true
-		// A repository the caller can no longer read is gone from the
-		// repository page: going back from the error shows the list.
-		if errors.Is(msg, common.ErrMissingRepo) {
-			ui.activePage = selectionPage
-		}
+		ui.showError(msg)
 	case selector.SelectMsg:
 		switch msg.IdentifiableItem.(type) {
 		case selection.Item:
@@ -254,10 +247,30 @@ func (ui *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		// A tab whose read check failed is answered in the update that
+		// received the check's result, while the repository view the
+		// check was made for is still the one shown.
+		if r, ok := ui.pages[ui.activePage].(*repo.Repo); ok {
+			if err := r.TakeRefusal(); err != nil {
+				ui.showError(err)
+			}
+		}
 	}
 	// This fixes determining the height margin of the footer.
 	ui.SetSize(ui.common.Width, ui.common.Height)
 	return ui, tea.Batch(cmds...)
+}
+
+// showError shows err in place of the active page.
+func (ui *UI) showError(err error) {
+	ui.error = err
+	ui.state = errorState
+	ui.showFooter = true
+	// A repository the caller can no longer read is gone from the
+	// repository page: going back from the error shows the list.
+	if errors.Is(err, common.ErrMissingRepo) {
+		ui.activePage = selectionPage
+	}
 }
 
 // View implements tea.Model.

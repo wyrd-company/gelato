@@ -72,6 +72,10 @@ type Repo struct {
 	// tabRequest numbers the read checks, so that only the latest one
 	// shows its tab.
 	tabRequest int
+	// refused is the error the latest read check failed with, set by the
+	// update that receives the check's result, until the UI takes it
+	// with TakeRefusal.
+	refused error
 }
 
 // New returns a new Repo.
@@ -157,6 +161,7 @@ func (r *Repo) Init() tea.Cmd {
 	r.pendingTab = -1
 	// The results of checks started before no longer apply.
 	r.tabRequest++
+	r.refused = nil
 	return tea.Batch(
 		r.tabs.Init(),
 		r.statusbar.Init(),
@@ -188,9 +193,10 @@ func (r *Repo) Update(msg tea.Msg) (common.Model, tea.Cmd) {
 		// Only the latest check for this repository view counts.
 		if msg.request == r.tabRequest && msg.tab == r.pendingTab && msg.repo == r.selectedRepo {
 			if msg.err != nil {
-				// The tab stays hidden until the error is shown.
-				err := msg.err
-				cmds = append(cmds, func() tea.Msg { return common.ErrorMsg(err) })
+				// The tab stays hidden. The UI shows the error in this
+				// same update, while this view is the one the check was
+				// made for.
+				r.refused = msg.err
 				break
 			}
 			r.pendingTab = -1
@@ -455,6 +461,19 @@ func copyCmd(text, msg string) tea.Cmd {
 			Message: msg,
 		}
 	}
+}
+
+// TakeRefusal returns the error the read check of the tab waiting for it
+// failed with, in the update that received the check's result, and stops
+// waiting for that tab. It returns nil when there is none, and the error only
+// once.
+func (r *Repo) TakeRefusal() error {
+	err := r.refused
+	r.refused = nil
+	if err != nil {
+		r.pendingTab = -1
+	}
+	return err
 }
 
 // requestTab starts the check made before showing tab i: the repository is
