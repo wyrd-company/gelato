@@ -461,7 +461,7 @@ func TestImportRepositoryKeepsExistingRepository(t *testing.T) {
 
 			// A name another import has claimed but not recorded yet.
 			claimed := "claimed-" + strings.ReplaceAll(kind, " ", "-")
-			if err := claimRepoPath(be.repoPath(claimed)); err != nil {
+			if err := os.MkdirAll(be.repoPath(claimed), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			marker := filepath.Join(be.repoPath(claimed), "being-cloned")

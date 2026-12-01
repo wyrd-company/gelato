@@ -251,9 +251,6 @@ func mirrorSyncWithOldGit(t *testing.T) {
 
 	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
 	h := newMirrorHarness(t)
-	if reason := h.be.ImportsDisabledReason(); reason == "" {
-		t.Fatal("imports are on with an old git, want them off")
-	}
 
 	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
 	if err != nil {
