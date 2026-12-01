@@ -36,6 +36,15 @@ stderr $PRIVATE_IP_ERROR
 ! soft repo webhook create test-repo http://10.0.0.1/webhook -e push
 stderr $PRIVATE_IP_ERROR
 
+# IPv6 addresses that carry an IPv4 address (NAT64, 6to4, IPv4-compatible)
+# are refused too
+! soft repo webhook create test-repo 'http://[64:ff9b::a9fe:a9fe]/latest/meta-data/' -e push
+stderr $PRIVATE_IP_ERROR
+! soft repo webhook create test-repo 'http://[2002:7f00:1::]/webhook' -e push
+stderr $PRIVATE_IP_ERROR
+! soft repo webhook create test-repo 'http://[::7f00:1]/webhook' -e push
+stderr $PRIVATE_IP_ERROR
+
 # Register a public IP literal so validation needs no DNS lookup.
 # The script does not trigger delivery to this address.
 soft repo webhook create test-repo http://93.184.216.34/webhook -e push

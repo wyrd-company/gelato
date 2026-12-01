@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -73,55 +74,68 @@ func NewSecureClient() *http.Client {
 	}
 }
 
-// isPrivateOrInternal checks if an IP address is private, internal, or reserved.
-func isPrivateOrInternal(ip net.IP) bool {
-	// Normalize IPv6-mapped IPv4 (e.g. ::ffff:127.0.0.1) to IPv4 form
-	// so all checks apply consistently.
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-	}
+// blockedPrefixes lists every network an outbound request must not reach.
+//
+// The ranges are written as prefixes so each line can be checked against the
+// RFC that defines it.
+//
+// Several IPv6 ranges carry an IPv4 address inside them (6to4, NAT64,
+// Teredo, IPv4-compatible). A relay or gateway turns such an address into the
+// IPv4 address it carries, which may be loopback, private or link-local.
+// These ranges are refused in full rather than decoded, so an address in one
+// of them is refused even when the IPv4 address it carries is public.
+var blockedPrefixes = []netip.Prefix{
+	// IPv4.
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
+	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 shared address space
+	netip.MustParsePrefix("127.0.0.0/8"),     // loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // link-local, including cloud metadata
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.88.99.0/24"),  // RFC 7526 6to4 relay anycast
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("224.0.0.0/4"),     // multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, including broadcast
 
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() {
+	// IPv6.
+	netip.MustParsePrefix("::1/128"),        // loopback
+	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 NAT64 local-use prefix
+	netip.MustParsePrefix("100::/64"),       // RFC 6666 discard-only
+	netip.MustParsePrefix("2001::/32"),      // RFC 4380 Teredo
+	netip.MustParsePrefix("2001:db8::/32"),  // documentation
+	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4
+	netip.MustParsePrefix("fc00::/7"),       // unique local
+	netip.MustParsePrefix("fe80::/10"),      // link-local
+	netip.MustParsePrefix("ff00::/8"),       // multicast
+
+	// IPv4-compatible IPv6 (::a.b.c.d), deprecated by RFC 4291 but still
+	// parsed. Unmap leaves this form alone, so the IPv4 prefixes above do not
+	// cover it. It includes the unspecified address.
+	netip.MustParsePrefix("::/96"),
+}
+
+// isPrivateOrInternal reports whether an IP address is private, internal, or
+// otherwise not a public destination for an outbound request.
+func isPrivateOrInternal(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		// An address that cannot be read is not known to be public.
 		return true
 	}
 
-	if ip4 := ip.To4(); ip4 != nil {
-		// 0.0.0.0/8
-		if ip4[0] == 0 {
-			return true
-		}
-		// 100.64.0.0/10 (Shared Address Space / CGNAT)
-		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-			return true
-		}
-		// 192.0.0.0/24 (IETF Protocol Assignments)
-		if ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0 {
-			return true
-		}
-		// 192.0.2.0/24 (TEST-NET-1)
-		if ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2 {
-			return true
-		}
-		// 198.18.0.0/15 (benchmarking)
-		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
-			return true
-		}
-		// 198.51.100.0/24 (TEST-NET-2)
-		if ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100 {
-			return true
-		}
-		// 203.0.113.0/24 (TEST-NET-3)
-		if ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113 {
-			return true
-		}
-		// 240.0.0.0/4 (Reserved, includes 255.255.255.255 broadcast)
-		if ip4[0] >= 240 {
-			return true
-		}
-	}
+	// An IPv4-mapped address (::ffff:a.b.c.d) is the IPv4 address it names,
+	// so the IPv4 prefixes apply to it.
+	addr = addr.Unmap()
 
-	return false
+	return slices.ContainsFunc(blockedPrefixes, func(p netip.Prefix) bool {
+		return p.Contains(addr)
+	})
 }
 
 // ValidateURL validates that a URL is safe to make requests to.
