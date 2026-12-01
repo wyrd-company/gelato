@@ -47,7 +47,7 @@ func webhookListCommand() *cobra.Command {
 		Use:               "list REPOSITORY",
 		Short:             "List repository webhooks",
 		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -94,7 +94,7 @@ func webhookCreateCommand() *cobra.Command {
 		Use:               "create REPOSITORY URL",
 		Short:             "Create a repository webhook",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -141,7 +141,7 @@ func webhookDeleteCommand() *cobra.Command {
 		Use:               "delete REPOSITORY WEBHOOK_ID",
 		Short:             "Delete a repository webhook",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -172,7 +172,7 @@ func webhookUpdateCommand() *cobra.Command {
 		Use:               "update REPOSITORY WEBHOOK_ID",
 		Short:             "Update a repository webhook",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -274,7 +274,7 @@ func webhookDeliveriesListCommand() *cobra.Command {
 		Use:               "list REPOSITORY WEBHOOK_ID",
 		Short:             "List webhook deliveries",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -314,7 +314,7 @@ func webhookDeliveriesRedeliverCommand() *cobra.Command {
 		Use:               "redeliver REPOSITORY WEBHOOK_ID DELIVERY_ID",
 		Short:             "Redeliver a webhook delivery",
 		Args:              cobra.ExactArgs(3),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -345,7 +345,7 @@ func webhookDeliveriesGetCommand() *cobra.Command {
 		Use:               "get REPOSITORY WEBHOOK_ID DELIVERY_ID",
 		Short:             "Get a webhook delivery",
 		Args:              cobra.ExactArgs(3),
-		PersistentPreRunE: checkIfAdmin,
+		PersistentPreRunE: checkIfRepoAdmin,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)

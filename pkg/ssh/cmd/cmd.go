@@ -137,32 +137,37 @@ func IsPublicKeyAdmin(cfg *config.Config, pk ssh.PublicKey) bool {
 	return false
 }
 
-func checkIfAdmin(cmd *cobra.Command, args []string) error {
-	var repo string
-	if len(args) > 0 {
-		repo = args[0]
-	}
-
+func checkIfServerAdmin(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
-	cfg := config.FromContext(ctx)
-	be := backend.FromContext(ctx)
-	rn := utils.SanitizeRepo(repo)
-	pk := sshutils.PublicKeyFromContext(ctx)
-	if IsPublicKeyAdmin(cfg, pk) {
+	if IsPublicKeyAdmin(config.FromContext(ctx), sshutils.PublicKeyFromContext(ctx)) {
 		return nil
 	}
 
+	if user := proto.UserFromContext(ctx); user != nil && user.IsAdmin() {
+		return nil
+	}
+
+	return proto.ErrUnauthorized
+}
+
+func checkIfRepoAdmin(cmd *cobra.Command, args []string) error {
+	if err := checkIfServerAdmin(cmd, args); err == nil {
+		return nil
+	}
+
+	ctx := cmd.Context()
 	user := proto.UserFromContext(ctx)
 	if user == nil {
 		return proto.ErrUnauthorized
 	}
 
-	if user.IsAdmin() {
-		return nil
+	var repo string
+	if len(args) > 0 {
+		repo = utils.SanitizeRepo(args[0])
 	}
 
-	auth := be.AccessLevelForUser(cmd.Context(), rn, user)
-	if auth >= access.AdminAccess {
+	be := backend.FromContext(ctx)
+	if be.AccessLevelForUser(ctx, repo, user) >= access.AdminAccess {
 		return nil
 	}
 

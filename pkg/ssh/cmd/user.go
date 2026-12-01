@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
-	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
 	"golang.org/x/crypto/ssh"
@@ -16,18 +15,18 @@ import (
 // UserCommand returns the user subcommand.
 func UserCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "user",
-		Aliases: []string{"users"},
-		Short:   "Manage users",
+		Use:               "user",
+		Aliases:           []string{"users"},
+		Short:             "Manage users",
+		PersistentPreRunE: checkIfServerAdmin,
 	}
 
 	var admin bool
 	var key string
 	userCreateCommand := &cobra.Command{
-		Use:               "create USERNAME",
-		Short:             "Create a new user",
-		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "create USERNAME",
+		Short: "Create a new user",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var pubkeys []ssh.PublicKey
 			ctx := cmd.Context()
@@ -56,10 +55,9 @@ func UserCommand() *cobra.Command {
 	userCreateCommand.Flags().StringVarP(&key, "key", "k", "", "add a public key to the user")
 
 	userDeleteCommand := &cobra.Command{
-		Use:               "delete USERNAME",
-		Short:             "Delete a user",
-		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "delete USERNAME",
+		Short: "Delete a user",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -70,11 +68,10 @@ func UserCommand() *cobra.Command {
 	}
 
 	userListCommand := &cobra.Command{
-		Use:               "list",
-		Aliases:           []string{"ls"},
-		Short:             "List users",
-		Args:              cobra.NoArgs,
-		PersistentPreRunE: checkIfAdmin,
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List users",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -93,10 +90,9 @@ func UserCommand() *cobra.Command {
 	}
 
 	userAddPubkeyCommand := &cobra.Command{
-		Use:               "add-pubkey USERNAME AUTHORIZED_KEY",
-		Short:             "Add a public key to a user",
-		Args:              cobra.MinimumNArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "add-pubkey USERNAME AUTHORIZED_KEY",
+		Short: "Add a public key to a user",
+		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -127,19 +123,6 @@ func UserCommand() *cobra.Command {
 			}
 			return nil
 		},
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("id") {
-				return checkIfAdmin(cmd, args)
-			}
-			ctx := cmd.Context()
-			if user := proto.UserFromContext(ctx); user != nil && user.IsAdmin() {
-				return nil
-			}
-			if IsPublicKeyAdmin(config.FromContext(ctx), sshutils.PublicKeyFromContext(ctx)) {
-				return nil
-			}
-			return proto.ErrUnauthorized
-		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -160,10 +143,9 @@ func UserCommand() *cobra.Command {
 	userRemovePubkeyCommand.Flags().Int64Var(&keyID, "id", 0, "remove the stored key with this ID")
 
 	userSetAdminCommand := &cobra.Command{
-		Use:               "set-admin USERNAME [true|false]",
-		Short:             "Make a user an admin",
-		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "set-admin USERNAME [true|false]",
+		Short: "Make a user an admin",
+		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -174,10 +156,9 @@ func UserCommand() *cobra.Command {
 	}
 
 	userInfoCommand := &cobra.Command{
-		Use:               "info USERNAME",
-		Short:             "Show information about a user",
-		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "info USERNAME",
+		Short: "Show information about a user",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
@@ -202,10 +183,9 @@ func UserCommand() *cobra.Command {
 	}
 
 	userSetUsernameCommand := &cobra.Command{
-		Use:               "set-username USERNAME NEW_USERNAME",
-		Short:             "Change a user's username",
-		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfAdmin,
+		Use:   "set-username USERNAME NEW_USERNAME",
+		Short: "Change a user's username",
+		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)

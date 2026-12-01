@@ -39,6 +39,14 @@ cgit -C private-repo push origin HEAD
 csoft settings anon-access
 stdout 'read-only.*'
 
+# Certificate mode does not provide local account management.
+! wsoft user list
+stderr 'unknown command "user"'
+! wsoft settings allow-keyless
+stderr '^Error: unauthorized$'
+! wsoft settings anon-access
+stderr '^Error: unauthorized$'
+
 # anonymous users clone the public repository over HTTP and the Git daemon
 git clone http://localhost:$HTTP_PORT/public-repo anon-http
 exists anon-http/README.md
