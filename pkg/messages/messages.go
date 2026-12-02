@@ -6,6 +6,8 @@
 //
 // A client sends an admin command as a NATS request to the subject of its
 // action and receives the admin response on the request's reply subject.
+// Gelato refuses a command that arrives on any other subject, so NATS subject
+// permissions can limit which actions a client may run.
 // Gelato publishes each repository event on two subjects, so that a
 // subscriber can follow a repository path or an event type with a wildcard:
 // `gelato.events.repo.platform.>` receives every event of the repositories

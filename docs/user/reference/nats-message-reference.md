@@ -6,7 +6,7 @@ product: gelato
 
 Gelato receives admin commands, which manage repositories, branches and tags, and replies to each with an admin response. It publishes repository events, which report completed repository operations.
 
-A client sends an admin command as a NATS request to the subject of its action and receives the admin response on the request's reply subject. Gelato publishes each repository event on two subjects, so that a subscriber can follow a repository path or an event type with a wildcard: `gelato.events.repo.platform.>` receives every event of the repositories under `platform/`, and `gelato.events.type.repository.added.>` receives every `repository.added` event.
+A client sends an admin command as a NATS request to the subject of its action and receives the admin response on the request's reply subject. Gelato refuses a command that arrives on any other subject, so NATS subject permissions can limit which actions a client may run. Gelato publishes each repository event on two subjects, so that a subscriber can follow a repository path or an event type with a wildcard: `gelato.events.repo.platform.>` receives every event of the repositories under `platform/`, and `gelato.events.type.repository.added.>` receives every `repository.added` event.
 
 Every message carries the NATS header `Content-Type: application/vnd.msgpack`. The examples below use the default subject prefix `gelato`, which the setting [`nats.subject_prefix`](configuration-reference.md) changes.
 

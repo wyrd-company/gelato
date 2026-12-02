@@ -147,6 +147,8 @@ Gelato subscribes to:
 gelato.admin.repo.*
 ```
 
+Send each command to the subject of its action. Gelato refuses a command whose signed `action` is not the subject's, so NATS subject permissions can limit which actions a client may run.
+
 Supported action subjects:
 
 ```text
@@ -183,6 +185,7 @@ Gelato verifies that:
 4. the `requestId` has not already been used inside the skew window
 5. the signature verifies against the certified public key
 6. the certificate principals include admin access
+7. the subject is that of the payload's `action`
 
 The signed JSON payload contains `requestId`, `action`, `timestamp`, and action-specific fields. The signature covers exactly the UTF-8 bytes of that JSON payload; the outer NATS envelope is MessagePack.
 
