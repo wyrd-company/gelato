@@ -67,7 +67,8 @@ Error: import timed out after 10m0s
 It leaves no repository or Git LFS objects behind, so you can run it again under the same name. While it runs, its name is taken: Gelato refuses to create, delete or rename a repository by that name until the import ends. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
 
 ```bash
-  --env GELATO_REMOTE_FETCH_TIMEOUT=30m ```
+  --env GELATO_REMOTE_FETCH_TIMEOUT=30m \
+```
 
 Each mirror pull of one repository has the same limit. A pull that reaches it stops, the server log says so, and the next scheduled pull tries again.
 
