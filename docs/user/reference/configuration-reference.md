@@ -34,7 +34,7 @@ Gelato reads these variables only from the environment.
 
 | Variable | Description |
 | --- | --- |
-| `GELATO_DATA_PATH`, or `SOFT_SERVE_DATA_PATH` for compatibility | The directory where Gelato stores its data. A relative path is resolved against the working directory. Default: `data`. |
+| `GELATO_DATA_PATH`, or `SOFT_SERVE_DATA_PATH` for compatibility | The directory where Gelato stores its data. A relative path is resolved against the working directory. One server uses a data path, with its database, at a time: a server started on a data path another running server holds stops with an error naming it. Default: `data`. |
 | `GELATO_CONFIG_LOCATION`, or `SOFT_SERVE_CONFIG_LOCATION` for compatibility | The path of the configuration file to read. When no file exists at that path, Gelato reads `config.yaml` in the data path. |
 | `GELATO_DEBUG`, or `SOFT_SERVE_DEBUG` for compatibility | Turns on debug logging when set to true. |
 | `GELATO_VERBOSE`, or `SOFT_SERVE_VERBOSE` for compatibility | Adds verbose debug output when set to true. It applies only while debug logging is on. |
@@ -434,7 +434,7 @@ The first part of every subject on which Gelato receives admin commands and publ
 
 ### `nats.admin_queue`
 
-The NATS queue group in which Gelato servers receive admin commands, so that one server handles each command.
+The NATS queue group in which Gelato servers receive admin commands, so that one server handles each command. Each server in the group needs its own data path and database: one server uses a data path at a time.
 
 - Type: string
 - Default: `gelato-admin`

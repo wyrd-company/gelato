@@ -309,7 +309,9 @@ type NATSConfig struct {
 	SubjectPrefix string `env:"SUBJECT_PREFIX" yaml:"subject_prefix"`
 
 	// AdminQueue is the NATS queue group in which Gelato servers receive
-	// admin commands, so that one server handles each command.
+	// admin commands, so that one server handles each command. Each server
+	// in the group needs its own data path and database: one server uses a
+	// data path at a time.
 	AdminQueue string `env:"ADMIN_QUEUE" yaml:"admin_queue"`
 
 	// RequestMaxSkew is how far an admin command's timestamp may be from the
@@ -404,7 +406,9 @@ type Config struct {
 	InitialAdminKeys []string `env:"INITIAL_ADMIN_KEYS" envSeparator:"\n" yaml:"initial_admin_keys"`
 
 	// DataPath is the directory where Gelato stores its data. A relative path
-	// is resolved against the working directory.
+	// is resolved against the working directory. One server uses a data path,
+	// with its database, at a time: a server started on a data path another
+	// running server holds stops with an error naming it.
 	DataPath string `env:"DATA_PATH" yaml:"-"`
 }
 
