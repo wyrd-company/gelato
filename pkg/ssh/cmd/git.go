@@ -353,6 +353,20 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
+		// An upload holds the repository's name while it writes, as a
+		// push does.
+		if service == git.LFSTransferService && operation == lfs.OperationUpload {
+			release, err := be.HoldRepository(ctx, repo)
+			if errors.Is(err, proto.ErrRepoNotFound) {
+				return gitDenyRead(user)
+			}
+			if err != nil {
+				logger.Error("failed to hold the repository for an LFS upload", "err", err, "repo", name)
+				return err
+			}
+			defer release()
+		}
+
 		scmd := serviceCommand(repo)
 		scmd.Args = []string{
 			repo.Name(),
