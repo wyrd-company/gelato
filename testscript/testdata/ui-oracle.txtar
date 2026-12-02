@@ -63,7 +63,7 @@ soft repo create tmp -p -d '"the second repository"'
 # so the test stores it
 ! soft repo rename tmp secret.git.git.git
 stderr 'unauthorized'
-renamerepo tmp secret.git.git.git
+storerepo tmp secret.git secret.git.git
 soft repo list
 stdout '^secret\.git$'
 uui '"    q"' secret.git.git

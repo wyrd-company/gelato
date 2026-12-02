@@ -5,11 +5,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/certauth"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
 	"github.com/wyrd-company/gelato/pkg/utils"
 	"golang.org/x/crypto/ssh"
 )
@@ -285,26 +287,24 @@ func TestCollaboratorAccessUsesMatchedRepository(t *testing.T) {
 	s.createTestRepo(t, "repo", proto.RepositoryOptions{Private: true})
 	// Existing data can contain a stored name with a final .git component.
 	const request = "repo.git.git.git"
-	s.createTestRepo(t, request, proto.RepositoryOptions{Private: true})
+	s.createTestRepo(t, "second", proto.RepositoryOptions{Private: true})
+	test.StoreRepositoryUnder(t, s.ctx, s.db, s.cfg.DataPath, "second", "repo.git", "repo.git.git")
 	user := s.createTestUser(t, "reader")
 	if err := s.be.AddCollaborator(s.ctx, "repo", user.Username(), access.ReadOnlyAccess); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := s.be.Repository(s.ctx, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if repo.Name() != "repo.git" {
-		t.Errorf("repository name = %q, want repo.git", repo.Name())
-	}
-	ctx := proto.WithRepositoryContext(s.ctx, repo)
-	if got := s.be.AccessLevelForUser(ctx, repo.Name(), user); got != access.NoAccess {
+	// The repository as a caller that looked it up holds it.
+	second := &repo{path: filepath.Join(s.cfg.DataPath, "repos", "repo.git.git"), repo: test.StoredRepository(t, s.ctx, s.db, "repo.git")}
+	ctx := proto.WithRepositoryContext(s.ctx, second)
+	if got := s.be.AccessLevelForUser(ctx, second.Name(), user); got != access.NoAccess {
 		t.Errorf("access to distinct repository = %s, want %s", got, access.NoAccess)
 	}
-	if err := s.be.store.AddCollabByUsernameAndRepo(s.ctx, s.db, user.Username(), "repo.git.git", access.ReadWriteAccess); err != nil {
+	if _, err := s.db.ExecContext(s.ctx, s.db.Rebind(
+		"INSERT INTO collabs (user_id, repo_id, access_level, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP);"),
+		user.ID(), second.ID(), access.ReadWriteAccess); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.be.AccessLevelForUser(ctx, repo.Name(), user); got != access.ReadWriteAccess {
+	if got := s.be.AccessLevelForUser(ctx, second.Name(), user); got != access.ReadWriteAccess {
 		t.Errorf("access to matched repository = %s, want %s", got, access.ReadWriteAccess)
 	}
 	for _, caller := range []proto.User{user, proto.UserFromContext(s.ctx), certificateIdentity("admin", "role:admin")} {

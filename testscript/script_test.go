@@ -27,12 +27,8 @@ import (
 	"github.com/charmbracelet/keygen"
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/spf13/cobra"
-	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
-	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/store"
-	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
 	"golang.org/x/crypto/ssh"
 )
@@ -187,7 +183,7 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			"stallserver":            cmdStallServer,
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
-			"renamerepo":             cmdRenameRepo,
+			"storerepo":              cmdStoreRepo,
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
@@ -597,14 +593,16 @@ func cmdStallServer(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Setenv(args[0], l.Addr().String())
 }
 
-// cmdRenameRepo renames a repository in the server's database and data
-// directory directly, as data written before the repository commands checked
-// the new name can hold: it can store a name the repository commands refuse,
-// such as one ending in .git. The server may be running.
-// Usage: renamerepo OLD NEW
-func cmdRenameRepo(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) != 2 {
-		ts.Fatalf("usage: renamerepo OLD NEW")
+// cmdStoreRepo gives a repository another stored name in the server's
+// database, exactly as given, and moves its directory, as data written by an
+// earlier version can hold: it can store a name that creating or renaming a
+// repository does not store, such as one ending in .git, with its Git
+// directory elsewhere than the name gives. The server may be running.
+// Usage: storerepo NAME STORED DIR
+// DIR is relative to the data path's repos directory.
+func cmdStoreRepo(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 3 {
+		ts.Fatalf("usage: storerepo NAME STORED DIR")
 	}
 	cfg := config.DefaultConfig()
 	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
@@ -621,12 +619,13 @@ func cmdRenameRepo(ts *testscript.TestScript, neg bool, args []string) {
 	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
 	ts.Check(err)
 	defer dbx.Close() //nolint:errcheck
-	ds := database.New(ctx, dbx)
-	ctx = store.WithContext(db.WithContext(ctx, dbx), ds)
-	be := backend.New(ctx, cfg, dbx, ds)
-	admin, err := be.User(ctx, "admin")
+	res, err := dbx.ExecContext(ctx, dbx.Rebind("UPDATE repos SET name = ? WHERE name = ?;"), args[1], args[0])
 	ts.Check(err)
-	ts.Check(be.RenameRepository(proto.WithUserContext(ctx, admin), args[0], args[1]))
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		ts.Fatalf("storing %s as %s: %d rows, %v; want 1", args[0], args[1], n, err)
+	}
+	repos := filepath.Join(cfg.DataPath, "repos")
+	ts.Check(os.Rename(filepath.Join(repos, args[0]+".git"), filepath.Join(repos, args[2])))
 }
 
 func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {

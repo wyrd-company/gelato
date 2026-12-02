@@ -7,8 +7,11 @@ import (
 	"testing"
 
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/git"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
 func TestRepositoryInfoUsesRepositoryAccessLevel(t *testing.T) {
@@ -62,14 +65,11 @@ func TestRepositoryDescriptionUsesStoredNameForAccess(t *testing.T) {
 func TestRepositoryCommandsKeepCertificateAccessWithinRepository(t *testing.T) {
 	h := newCollabHarness(t, true)
 	// This fixture includes a second stored name with a Git suffix.
-	if _, err := h.be.CreateRepository(h.ownerCtx, "shared.git.git.git", proto.UserFromContext(h.ownerCtx),
+	if _, err := h.be.CreateRepository(h.ownerCtx, "second", proto.UserFromContext(h.ownerCtx),
 		proto.RepositoryOptions{Private: true, Description: "second repository"}); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := h.be.Repository(h.ctx, "shared.git.git.git")
-	if err != nil || repo.Name() != "shared.git" {
-		t.Fatalf("second repository = %v, %v, want shared.git", repo, err)
-	}
+	test.StoreRepositoryUnder(t, h.ctx, db.FromContext(h.ctx), config.FromContext(h.ctx).DataPath, "second", "shared.git", "shared.git.git")
 	cert, _ := withKey(t, certificateCaller("repo:shared:read")(t, h))
 	if _, err := runRepo(cert, "description", "shared"); err != nil {
 		t.Fatalf("description of permitted repository: %v", err)

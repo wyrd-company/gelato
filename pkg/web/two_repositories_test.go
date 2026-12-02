@@ -14,7 +14,9 @@ import (
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
 // HTTP serves the repository access was decided for. Beside a public
@@ -32,15 +34,14 @@ func TestHTTPActsOnTheRepositoryDecidedFor(t *testing.T) {
 	is.NoErr(err)
 	_, err = be.CreateRepository(ctx, "shared", owner, proto.RepositoryOptions{})
 	is.NoErr(err)
-	_, err = be.CreateRepository(ctx, "shared.git.git.git", owner, proto.RepositoryOptions{Private: true})
+	_, err = be.CreateRepository(ctx, "second", owner, proto.RepositoryOptions{Private: true})
 	is.NoErr(err)
-	second, err := be.Repository(ctx, "shared.git.git.git")
-	is.NoErr(err)
-	is.Equal(second.Name(), "shared.git")
+	dataPath := config.FromContext(ctx).DataPath
+	test.StoreRepositoryUnder(t, ctx, db.FromContext(ctx), dataPath, "second", "shared.git", "shared.git.git")
 
 	// The private repository's Git directory holds every file a dumb HTTP
 	// request below asks for, so that serving it would answer 200.
-	secondDir := filepath.Join(config.FromContext(ctx).DataPath, "repos", "shared.git.git")
+	secondDir := filepath.Join(dataPath, "repos", "shared.git.git")
 	for _, file := range []string{
 		"HEAD", "objects/info/packs", "objects/info/alternates", "objects/info/http-alternates",
 		oracleLooseObject, oraclePack, oraclePackIndex,

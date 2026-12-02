@@ -36,7 +36,7 @@ git -C second push origin HEAD --tags
 # so the test stores it
 ! soft repo rename second shared.git.git.git
 stderr 'unauthorized'
-renamerepo second shared.git.git.git
+storerepo second shared.git shared.git.git
 soft repo list
 stdout '^shared$'
 stdout '^shared\.git$'

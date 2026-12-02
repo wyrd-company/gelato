@@ -5,6 +5,7 @@ import (
 
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
 // Readable returns a repository only to a caller who may read it, so a
@@ -137,10 +138,8 @@ func TestReadableByPublicKey(t *testing.T) {
 func TestReadableDecidesForTheNameGiven(t *testing.T) {
 	s := newTestServer(t)
 	s.createTestRepo(t, "shared", proto.RepositoryOptions{Private: true})
-	s.createTestRepo(t, "shared.git.git.git", proto.RepositoryOptions{Private: true})
-	if second, err := s.be.Repository(s.ctx, "shared.git.git.git"); err != nil || second.Name() != "shared.git" {
-		t.Fatalf("second repository = %v, %v; want it stored as shared.git", second, err)
-	}
+	s.createTestRepo(t, "second", proto.RepositoryOptions{Private: true})
+	test.StoreRepositoryUnder(t, s.ctx, s.db, s.cfg.DataPath, "second", "shared.git", "shared.git.git")
 	owner := proto.UserFromContext(s.ctx)
 	cert := certificateIdentity("cert", "repo:shared:admin", "repo:new:write")
 

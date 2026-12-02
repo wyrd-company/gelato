@@ -26,6 +26,8 @@ import (
 var (
 	testDaemon  *GitDaemon
 	testBackend *backend.Backend
+	testDB      *db.DB
+	testData    string
 )
 
 func TestMain(m *testing.M) {
@@ -57,6 +59,8 @@ func TestMain(m *testing.M) {
 	ctx = store.WithContext(ctx, datastore)
 	be := backend.New(ctx, cfg, dbx, datastore)
 	testBackend = be
+	testDB = dbx
+	testData = tmp
 	ctx = backend.WithContext(ctx, be)
 	d, err := NewGitDaemon(ctx)
 	if err != nil {
@@ -174,12 +178,10 @@ func TestDaemonServesTheRepositoryDecidedFor(t *testing.T) {
 	if _, err := testBackend.CreateRepository(ctx, "dshared", owner, proto.RepositoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testBackend.CreateRepository(ctx, "dshared.git.git.git", owner, proto.RepositoryOptions{Private: true}); err != nil {
+	if _, err := testBackend.CreateRepository(ctx, "dsecond", owner, proto.RepositoryOptions{Private: true}); err != nil {
 		t.Fatal(err)
 	}
-	if second, err := testBackend.Repository(ctx, "dshared.git.git.git"); err != nil || second.Name() != "dshared.git" {
-		t.Fatalf("second repository = %v, %v; want it stored as dshared.git", second, err)
-	}
+	test.StoreRepositoryUnder(t, ctx, testDB, testData, "dsecond", "dshared.git", "dshared.git.git")
 
 	// requestUploadPack asks for "/NAME.git".
 	want := git.ErrNotAuthed.Error()

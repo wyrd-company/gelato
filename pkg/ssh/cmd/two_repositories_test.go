@@ -4,31 +4,34 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/git"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
 )
 
 // newTwoRepositoryHarness is a collabHarness whose private repository
-// "shared" has a second private repository stored as "shared.git" beside it.
-// Names such as "shared.git.git" are cleaned up to "shared.git", whose Git
-// directory is the second repository's, while a further cleanup reaches
-// "shared".
+// "shared" has a second private repository stored as "shared.git" beside it,
+// with its Git directory at "shared.git.git", as data written by an earlier
+// version can hold. Names such as "shared.git.git" are cleaned up to
+// "shared.git", whose Git directory is the second repository's, while a
+// further cleanup reaches "shared".
 func newTwoRepositoryHarness(t *testing.T) *collabHarness {
 	t.Helper()
 	h := newCollabHarness(t, true)
-	if _, err := h.be.CreateRepository(h.ownerCtx, "shared.git.git.git", proto.UserFromContext(h.ownerCtx),
+	if _, err := h.be.CreateRepository(h.ownerCtx, "second", proto.UserFromContext(h.ownerCtx),
 		proto.RepositoryOptions{Private: true, Description: "second repository", ProjectName: "second"}); err != nil {
 		t.Fatal(err)
 	}
-	second, err := h.be.Repository(h.ctx, "shared.git.git.git")
-	if err != nil || second.Name() != "shared.git" {
-		t.Fatalf("second repository = %v, %v; want it stored as shared.git", second, err)
-	}
+	test.StoreRepositoryUnder(t, h.ctx, db.FromContext(h.ctx), config.FromContext(h.ctx).DataPath, "second", "shared.git", "shared.git.git")
 	return h
 }
 
@@ -36,17 +39,18 @@ func newTwoRepositoryHarness(t *testing.T) *collabHarness {
 // "shared.git" still exists with the settings it was created with.
 func checkSecondRepositoryUnchanged(t *testing.T, h *collabHarness) {
 	t.Helper()
-	second, err := h.be.Repository(h.ctx, "shared.git.git.git")
-	if err != nil || second.Name() != "shared.git" {
-		t.Fatalf("second repository = %v, %v; want it stored as shared.git", second, err)
-	}
-	if !second.IsPrivate() || second.IsHidden() || second.IsMirror() ||
-		second.Description() != "second repository" || second.ProjectName() != "second" {
+	dbx := db.FromContext(h.ctx)
+	second := test.StoredRepository(t, h.ctx, dbx, "shared.git")
+	if !second.Private || second.Hidden || second.Mirror ||
+		second.Description != "second repository" || second.ProjectName != "second" {
 		t.Errorf("second repository changed: private %t, hidden %t, mirror %t, description %q, project name %q",
-			second.IsPrivate(), second.IsHidden(), second.IsMirror(), second.Description(), second.ProjectName())
+			second.Private, second.Hidden, second.Mirror, second.Description, second.ProjectName)
 	}
-	if collabs, err := h.be.Collaborators(h.ctx, "shared.git.git.git"); err != nil || len(collabs) != 0 {
-		t.Errorf("second repository's collaborators = %v, %v; want none", collabs, err)
+	if n := test.StoredCollaborators(t, h.ctx, dbx, "shared.git"); n != 0 {
+		t.Errorf("second repository's collaborators = %d; want none", n)
+	}
+	if _, err := os.Stat(filepath.Join(config.FromContext(h.ctx).DataPath, "repos", "shared.git.git", "HEAD")); err != nil {
+		t.Errorf("second repository's Git directory: %v", err)
 	}
 }
 
