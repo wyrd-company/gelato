@@ -16,7 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/matryer/is"
+	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/lfs"
@@ -424,5 +427,40 @@ func TestLFSUploadSizeLimitAcknowledgesStoredObjects(t *testing.T) {
 	other := strings.Repeat("o", 64)
 	if got := f.batch(t, f.writer, lfs.OperationUpload, oidOf(other), len(other)); got.Error == nil || got.Error.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("upload batch, object not stored: got actions %v and error %+v, want 413", got.Actions, got.Error)
+	}
+}
+
+// An HTTP basic LFS upload stores and records the object for the repository
+// its access check matched, whatever its name has come to mean since: here
+// the repository was renamed and another one created under its old name.
+func TestLFSUploadUsesTheRepositoryAccessWasDecidedFor(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	be := backend.FromContext(f.ctx)
+	owner, err := be.User(f.ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := proto.WithUserContext(f.ctx, owner)
+	ctx = access.WithContext(proto.WithRepositoryContext(ctx, f.repo), access.ReadWriteAccess)
+	if err := be.RenameRepository(ctx, f.repo.Name(), "new-name"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := be.CreateRepository(f.ctx, f.repo.Name(), owner, proto.RepositoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const content = "an upload already decided for"
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader(content))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req = mux.SetURLVars(req, map[string]string{"repo": f.repo.Name(), "oid": oidOf(content)})
+	res := httptest.NewRecorder()
+	serviceLfsBasicUpload(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("upload: status %d, body %s; want 200", res.Code, res.Body)
+	}
+	f.assertStored(t, content)
+	if _, err := f.store.GetLFSObjectByOid(f.ctx, db.FromContext(f.ctx), other.ID(), oidOf(content)); !errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+		t.Errorf("record for the repository now named %s: %v, want none", f.repo.Name(), err)
 	}
 }

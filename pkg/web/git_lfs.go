@@ -14,7 +14,6 @@ import (
 	"charm.land/log/v2"
 	"github.com/gorilla/mux"
 	"github.com/wyrd-company/gelato/pkg/access"
-	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
@@ -340,7 +339,6 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 
 	oid := mux.Vars(r)["oid"]
 	cfg := config.FromContext(ctx)
-	be := backend.FromContext(ctx)
 	dbx := db.FromContext(ctx)
 	datastore := store.FromContext(ctx)
 	logger := log.FromContext(ctx).WithPrefix("http.lfs-basic")
@@ -352,18 +350,12 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The storage and the records both belong to the repository access was
+	// decided for; its name is not looked up again.
 	repoID := strconv.FormatInt(repo.ID(), 10)
 	strg := storage.NewLocalStorage(filepath.Join(cfg.DataPath, "lfs", repoID))
-	name := mux.Vars(r)["repo"]
 
 	defer r.Body.Close() //nolint: errcheck
-	repo, err := be.Repository(ctx, name)
-	if err != nil {
-		renderJSON(w, http.StatusNotFound, lfs.ErrorResponse{
-			Message: "repository not found",
-		})
-		return
-	}
 
 	// NOTE: Git LFS client will retry uploading the same object if there was a
 	// partial error, so we need to skip existing objects. Only an object that
