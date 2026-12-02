@@ -383,8 +383,9 @@ type importSpec struct {
 // what it created.
 //
 // The clone and the LFS fetch, which reach the remote, run on fetchCtx and
-// stop when it ends. Recording the repository, and removing what the import
-// created, run on ctx, so they still run once fetchCtx has ended.
+// stop when it ends. Recording the repository runs on ctx, and removing
+// what the import created runs on ctx without its cancellation, so it still
+// runs once fetchCtx, or ctx itself, has ended.
 func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.User, imp importSpec) (_ proto.Repository, err error) {
 	args := []string{"clone"}
 	if imp.opts.Mirror {
@@ -410,7 +411,10 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 
 	defer func() {
 		if err != nil {
-			if rerr := d.deleteRepository(ctx, imp.name); rerr != nil {
+			// The removal runs even when the backend's context has been
+			// cancelled, as it is when the server shuts down during the
+			// import: a stopped import leaves nothing behind.
+			if rerr := d.deleteRepository(context.WithoutCancel(ctx), imp.name); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it

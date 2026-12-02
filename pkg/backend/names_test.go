@@ -273,3 +273,61 @@ func TestImportTimeLimitCoversWaitingForItsName(t *testing.T) {
 		})
 	}
 }
+
+// TestImportRemovesWhatItCreatedWhenTheServerStops checks that an import
+// interrupted by the server's context ending, as at shutdown, during its LFS
+// fetch still removes the repository it created: a backend opened again on
+// the same data finds neither its record nor its directory.
+func TestImportRemovesWhatItCreatedWhenTheServerStops(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	be, cfg := newImportBackend(t)
+	user := importers(t, be, true)["database user"]
+	build, requests := stallLFS(t)
+	withLFSClients(t, build)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(lfsObjects("shutdown", 1)))
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	liveCtx := be.ctx
+	var cancel context.CancelFunc
+	be.ctx, cancel = context.WithCancel(liveCtx)
+	defer cancel()
+
+	const name = "interrupted"
+	done := make(chan error, 1)
+	go func() {
+		_, err := be.ImportRepository(context.Background(), name, user, "ssh://git@"+srv.Addr+"/source.git", proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"})
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for requests() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the import did not reach the LFS server, so the test proves nothing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("an import interrupted during its LFS fetch succeeded")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the import did not return within 30s of the server's context ending")
+	}
+
+	again := New(liveCtx, cfg, be.db, be.store)
+	if _, err := again.Repository(liveCtx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Errorf("repository after the interrupted import: %v, want %v", err, proto.ErrRepoNotFound)
+	}
+	if _, err := os.Stat(again.repoPath(name)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("repository directory after the interrupted import: %v, want it absent", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(cfg.DataPath, "lfs")); err == nil && len(entries) != 0 {
+		t.Errorf("LFS storage after the interrupted import: %d entries, want none", len(entries))
+	}
+}
