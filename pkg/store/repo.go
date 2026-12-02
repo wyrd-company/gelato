@@ -12,10 +12,12 @@ import (
 // resolves the name a request gives before it reaches the store.
 type RepositoryStore interface {
 	GetRepoByName(ctx context.Context, h db.Handler, name string) (models.Repo, error)
+	GetRepoByID(ctx context.Context, h db.Handler, id int64) (models.Repo, error)
 	GetAllRepos(ctx context.Context, h db.Handler) ([]models.Repo, error)
 	GetUserRepos(ctx context.Context, h db.Handler, userID int64) ([]models.Repo, error)
 	CreateRepo(ctx context.Context, h db.Handler, name string, userID int64, projectName string, description string, isPrivate bool, isHidden bool, isMirror bool) error
 	DeleteRepoByName(ctx context.Context, h db.Handler, name string) error
+	DeleteRepoByID(ctx context.Context, h db.Handler, id int64) error
 	SetRepoNameByName(ctx context.Context, h db.Handler, name string, newName string) error
 
 	GetRepoProjectNameByName(ctx context.Context, h db.Handler, name string) (string, error)

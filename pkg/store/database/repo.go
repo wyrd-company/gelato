@@ -37,6 +37,13 @@ func (*repoStore) DeleteRepoByName(ctx context.Context, tx db.Handler, name stri
 	return db.WrapError(err)
 }
 
+// DeleteRepoByID implements store.RepositoryStore.
+func (*repoStore) DeleteRepoByID(ctx context.Context, tx db.Handler, id int64) error {
+	query := tx.Rebind("DELETE FROM repos WHERE id = ?;")
+	_, err := tx.ExecContext(ctx, query, id)
+	return db.WrapError(err)
+}
+
 // GetAllRepos implements store.RepositoryStore.
 func (*repoStore) GetAllRepos(ctx context.Context, tx db.Handler) ([]models.Repo, error) {
 	var repos []models.Repo
@@ -51,6 +58,14 @@ func (*repoStore) GetUserRepos(ctx context.Context, tx db.Handler, userID int64)
 	query := tx.Rebind("SELECT * FROM repos WHERE user_id = ?;")
 	err := tx.SelectContext(ctx, &repos, query, userID)
 	return repos, db.WrapError(err)
+}
+
+// GetRepoByID implements store.RepositoryStore.
+func (*repoStore) GetRepoByID(ctx context.Context, tx db.Handler, id int64) (models.Repo, error) {
+	var repo models.Repo
+	query := tx.Rebind("SELECT * FROM repos WHERE id = ?;")
+	err := tx.GetContext(ctx, &repo, query, id)
+	return repo, db.WrapError(err)
 }
 
 // GetRepoByName implements store.RepositoryStore.

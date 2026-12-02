@@ -481,7 +481,7 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 			// The removal runs even when the backend's context has been
 			// cancelled, as it is when the server shuts down during the
 			// import: a stopped import leaves nothing behind.
-			if rerr := d.deleteRepository(context.WithoutCancel(ctx), imp.name); rerr != nil {
+			if rerr := d.discardImport(context.WithoutCancel(ctx), r); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it
@@ -535,6 +535,30 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 	}
 
 	return r, nil
+}
+
+// discardImport removes the repository r a failed import recorded: the row
+// with r's ID and the directory of the name that row has. It goes by the
+// ID, so it never removes another repository that has come to hold the
+// import's name. Like DeleteRepository, it sends the delete webhook.
+func (d *Backend) discardImport(ctx context.Context, r proto.Repository) error {
+	wh, err := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
+	if err != nil {
+		return err
+	}
+	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		m, err := d.store.GetRepoByID(ctx, tx, r.ID())
+		if err != nil {
+			return err
+		}
+		if err := d.store.DeleteRepoByID(ctx, tx, r.ID()); err != nil {
+			return err
+		}
+		return os.RemoveAll(d.repoPath(m.Name))
+	}); err != nil {
+		return wrapRepoError(err)
+	}
+	return webhook.SendEvent(ctx, wh)
 }
 
 // DeleteRepository deletes a repository.
