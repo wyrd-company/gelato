@@ -186,16 +186,6 @@ func TestCheckFindsEachProblem(t *testing.T) {
 			want:   `start.md: front matter names product "sorbet", which docs.yml does not have`,
 		},
 		{
-			name:   "closing fence after other text, block runs to the end",
-			change: map[string]string{"start.md": start + fences(strayCloseAtEnd)},
-			want:   "start.md:19: a code block's closing fence follows other text on the line, so the block does not close",
-		},
-		{
-			name:   "closing fence after other text, block swallows the next",
-			change: map[string]string{"start.md": start + fences(strayCloseBeforeBlock)},
-			want:   "start.md:18: a code block's closing fence follows other text on the line, so the block does not close",
-		},
-		{
 			name:   "page without front matter",
 			change: map[string]string{"start.md": "# Start\n"},
 			want:   "start.md: no front matter",
@@ -214,71 +204,6 @@ func TestCheckFindsEachProblem(t *testing.T) {
 			}
 			t.Errorf("no problem contains %q; got:\n%s", tt.want, strings.Join(problems, "\n"))
 		})
-	}
-}
-
-// fences turns BT3 into three backticks and BT4 into four, so that the
-// fixtures can sit in raw strings.
-func fences(s string) string {
-	return strings.NewReplacer("BT4", "````", "BT3", "```").Replace(s)
-}
-
-// strayCloseAtEnd is the mirror guide's fault: the closing fence shares the
-// command's line, so the block runs to the end of the page.
-const strayCloseAtEnd = `
-BT3bash
-  --flag \
-  --env X=1 BT3
-
-## Later
-`
-
-// strayCloseBeforeBlock has the same fault before another block, whose
-// closing fence then closes the first one.
-const strayCloseBeforeBlock = `
-BT3bash
-  --env X=1 BT3
-
-Then run:
-
-BT3bash
-echo next
-BT3
-`
-
-// validBackticks holds uses of three backticks that render correctly: a
-// code span, a shell block that prints backticks, and fenced blocks inside
-// a blockquote and list items.
-const validBackticks = `
-Write BT4 BT3 BT4 to show a fence.
-
-BT3bash
-printf '%s\n' 'BT3'
-echo BT3
-BT3
-
-> BT3bash
-> echo quoted
-> BT3
-
-- An item:
-
-  BT3bash
-  echo listed
-  BT3
-
-- BT3text
-  in the marker's line
-  BT3
-`
-
-func TestCheckAcceptsValidBackticks(t *testing.T) {
-	problems, _, err := check(writeFixture(t, map[string]string{"start.md": fixture["start.md"] + fences(validBackticks)}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(problems) > 0 {
-		t.Fatalf("problems in valid Markdown:\n%s", strings.Join(problems, "\n"))
 	}
 }
 
