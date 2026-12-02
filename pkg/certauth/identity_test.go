@@ -78,3 +78,42 @@ func TestIdentityRepositoryGrantMatchesTheExactName(t *testing.T) {
 		t.Errorf("none: AccessLevel(platform/other) = %s, want %s", got, access.ReadWriteAccess)
 	}
 }
+
+// A "none" principal keeps its matching rules: the principal and the name
+// are lowercased, then another spelling of the name is cleaned up, so a
+// mixed-case .git suffix still matches; Unicode case folding plays no part,
+// so a different letter that folds to the same one does not.
+func TestIdentityNonePrincipalMatchingRules(t *testing.T) {
+	for _, tt := range []struct {
+		principal, repo string
+		want            bool
+	}{
+		{"repo:Team/Docs:none", "team/docs", true},
+		{"repo:Team/Docs.GIT:none", "Team/Docs", true},
+		{"REPO: /Team//Docs.Git/ :NO-ACCESS", "team/docs", true},
+		{"repo:team/docs/.GIT:none", "Team/Docs", true},
+		{"repo:team/ſervice:none", "team/service", false},
+		{"repo:team/docs.git.git:none", "team/docs", false},
+		{"repo:team/other:none", "team/docs", false},
+	} {
+		level, ok := repoAccessPrincipal(tt.principal, tt.repo)
+		if ok != tt.want || level != access.NoAccess {
+			t.Errorf("repoAccessPrincipal(%q, %q) = %s, %t; want no-access, %t", tt.principal, tt.repo, level, ok, tt.want)
+		}
+	}
+
+	// Grants are matched exactly, whatever the case of the prefix and level.
+	for _, tt := range []struct {
+		principal, repo string
+		want            bool
+	}{
+		{"REPO:Team/Docs:WRITE", "Team/Docs", true},
+		{"repo:Team/Docs:write", "team/docs", false},
+		{"repo:Team/Docs.git:write", "Team/Docs", false},
+		{"repo: Team/Docs:write", "Team/Docs", false},
+	} {
+		if level, ok := repoAccessPrincipal(tt.principal, tt.repo); ok != tt.want || (ok && level != access.ReadWriteAccess) {
+			t.Errorf("repoAccessPrincipal(%q, %q) = %s, %t; want read-write, %t", tt.principal, tt.repo, level, ok, tt.want)
+		}
+	}
+}

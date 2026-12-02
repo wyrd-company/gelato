@@ -171,28 +171,38 @@ func globalAccessPrincipal(principal string) (access.AccessLevel, bool) {
 // prefix and the level are matched ignoring case. A grant applies only to the
 // repository whose stored name is exactly <name>, letter case included, since
 // repository names that differ only in case name different repositories. A
-// "none" principal also applies when <name> is another spelling of the
-// repository's name, or differs from it only in letter case: it can only take
-// access away.
+// "none" principal, which can only take access away, is matched as before:
+// the principal and the name are lowercased, and <name> also matches when its
+// lowercased form cleans up to the lowercased name, so another spelling, such
+// as one with a trailing .git, extra slashes or spaces, applies too.
 func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
 	trimmed := strings.TrimSpace(principal)
-	if len(trimmed) < len(principalRepoPrefix) || !strings.EqualFold(trimmed[:len(principalRepoPrefix)], principalRepoPrefix) {
+	value, ok := strings.CutPrefix(strings.ToLower(trimmed), principalRepoPrefix)
+	if !ok {
 		return access.NoAccess, false
 	}
-
-	repoName, level, ok := strings.Cut(trimmed[len(principalRepoPrefix):], ":")
+	loweredName, level, ok := strings.Cut(value, ":")
 	if !ok {
 		return access.NoAccess, false
 	}
 	parsed, ok := parsePrincipalAccess(level)
-	if !ok || repoName == repo {
-		return parsed, ok
+	if !ok {
+		return access.NoAccess, false
 	}
+
 	if parsed == access.NoAccess {
-		cleaned := path.Clean("/" + utils.SanitizeRepo(strings.TrimSpace(repoName)))
-		return parsed, strings.EqualFold(cleaned[1:], repo)
+		loweredRepo := strings.ToLower(repo)
+		if loweredName == loweredRepo {
+			return parsed, true
+		}
+		cleaned := path.Clean("/" + utils.SanitizeRepo(strings.TrimSpace(loweredName)))
+		return parsed, cleaned[1:] == loweredRepo
 	}
-	return access.NoAccess, false
+
+	// The prefix is ASCII, so it has the same length in the principal as
+	// written.
+	name, _, _ := strings.Cut(trimmed[len(principalRepoPrefix):], ":")
+	return parsed, name == repo
 }
 
 func parsePrincipalAccess(value string) (access.AccessLevel, bool) {
