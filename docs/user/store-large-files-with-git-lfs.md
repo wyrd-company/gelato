@@ -40,6 +40,13 @@ The push uploads the objects before the commit:
 Uploading LFS objects: 100% (1/1), 200 KB | 0 B/s, done.
 ```
 
+Gelato refuses to store an object larger than [`lfs.max_object_bytes`](reference/configuration-reference.md#lfsmax_object_bytes), 1 GiB unless the server sets another limit. Git LFS then reports the refusal, and the push fails without changing the repository:
+
+```text
+LFS: batch response: status 403 from server (error: forbidden: object is larger than this server accepts)
+error: failed to push some refs to 'gelato:assets'
+```
+
 Git LFS may also suggest turning on `locksverify` for the remote. Leave it off: file locks belong to user accounts, which a certificate identity does not have, so `git lfs lock` answers `locks need a user account on this server`.
 
 ## Fetch large files
