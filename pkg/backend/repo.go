@@ -554,9 +554,11 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 //
 // It implements backend.Backend.
 func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName string) error {
+	// The repository keeps the name it is stored under until it moves, so
+	// only the new name has to be one a repository can be created under.
 	oldName = utils.SanitizeRepo(oldName)
-	if err := utils.ValidateRepo(oldName); err != nil {
-		return err
+	if oldName == "" {
+		return proto.ErrRepoNotFound
 	}
 
 	newName = utils.SanitizeRepo(newName)

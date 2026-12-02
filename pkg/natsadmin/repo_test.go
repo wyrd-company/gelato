@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -501,4 +502,59 @@ func serveSourceRepository(t *testing.T) (string, func() int64) {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL + "/source.git", requests.Load
+}
+
+// Over NATS, an admin's create, import and rename refuse a name that would
+// place a repository inside another repository's directory, or whose cleanup
+// does not settle, and store nothing.
+func TestRepoNamesThatNestOrDoNotSettleAreRefused(t *testing.T) {
+	h := newAdminHarness(t)
+	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
+	for _, name := range []string{"shared", "mine"} {
+		if resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{"repository": name}); !resp.OK {
+			t.Fatalf("repo.create %s returned error %q, want success", name, resp.Error)
+		}
+	}
+	sharedDir := filepath.Join(h.server.cfg.DataPath, "repos", "shared.git")
+	tree := func() string {
+		var paths []string
+		if err := filepath.WalkDir(sharedDir, func(p string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(sharedDir, p)
+			paths = append(paths, rel)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(paths, "\n")
+	}
+	before := tree()
+
+	for _, name := range []string{"shared.git/refs/heads/x", "shared.git/hooks", "x.git.git", "x.git.git.git"} {
+		for _, req := range []struct {
+			action  string
+			payload map[string]interface{}
+		}{
+			{messages.ActionRepoCreate, map[string]interface{}{"repository": name}},
+			{messages.ActionRepoCreate, map[string]interface{}{"repository": name, "remote": "https://example.invalid/x.git"}},
+			{messages.ActionRepoRename, map[string]interface{}{"repository": "mine", "newName": name}},
+		} {
+			if resp := h.request(t, admin, adminCert, req.action, req.payload); resp.OK {
+				t.Errorf("%s %v succeeded, want the name refused", req.action, req.payload)
+			}
+		}
+	}
+
+	if after := tree(); after != before {
+		t.Errorf("shared's directory changed:\n%s\nwant:\n%s", after, before)
+	}
+	var names []string
+	if err := h.dbx.SelectContext(h.ctx, &names, "SELECT name FROM repos ORDER BY name;"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(names, " "); got != "mine shared" {
+		t.Errorf("stored repositories = %q, want %q", got, "mine shared")
+	}
 }

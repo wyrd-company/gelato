@@ -9,7 +9,11 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// SanitizeRepo returns a sanitized version of the given repository name.
+// SanitizeRepo returns a sanitized version of the given repository name: the
+// form a request names a repository in, with ANSI escape codes removed, the
+// path cleaned, no leading slash and one trailing ".git" removed. A
+// repository is stored under a name it leaves unchanged (see ValidateRepo),
+// so a request whose sanitized name it would change again names none.
 func SanitizeRepo(repo string) string {
 	repo = Sanitize(repo)
 	// We need to use an absolute path for the path to be cleaned correctly.
@@ -47,7 +51,13 @@ func ValidateUsername(username string) error {
 	return nil
 }
 
-// ValidateRepo returns an error if the given repository name is invalid.
+// ValidateRepo returns an error if the given repository name cannot name a
+// new repository. SanitizeRepo must leave the name unchanged, so it is the
+// one form every request for the repository reduces to, and no segment may
+// end in ".git", in any letter case: every repository's directory ends in
+// ".git", so such a name would place the repository inside another one's
+// directory, or reach another repository's on a file system that ignores
+// letter case.
 func ValidateRepo(repo string) error {
 	if repo == "" {
 		return fmt.Errorf("repo cannot be empty")
@@ -56,6 +66,16 @@ func ValidateRepo(repo string) error {
 	for _, r := range repo {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_' && r != '.' && r != '/' {
 			return fmt.Errorf("repo can only contain letters, numbers, hyphens, underscores, periods, and slashes")
+		}
+	}
+
+	if SanitizeRepo(repo) != repo {
+		return fmt.Errorf("repo cannot have empty, '.' or '..' path segments, a slash at either end, or a .git suffix")
+	}
+
+	for _, segment := range strings.Split(repo, "/") {
+		if strings.HasSuffix(strings.ToLower(segment), ".git") {
+			return fmt.Errorf("repo path segments cannot end in .git")
 		}
 	}
 
