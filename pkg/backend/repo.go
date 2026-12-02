@@ -1045,6 +1045,16 @@ func (d *Backend) repoPath(name string) string {
 	return filepath.Join(filepath.Join(d.cfg.DataPath, "repos"), rn+".git")
 }
 
+// RepositoryPath returns the directory of a repository the backend looked up
+// or created. A Git service serves this directory: it is the one that
+// belongs to the repository access was decided for.
+func (d *Backend) RepositoryPath(r proto.Repository) string {
+	if rr, ok := r.(*repo); ok {
+		return rr.path
+	}
+	return d.repoPath(r.Name())
+}
+
 // repoPathExists reports whether anything occupies a repository's directory,
 // whether or not a repository row points at it. A path that cannot be
 // examined counts as occupied.

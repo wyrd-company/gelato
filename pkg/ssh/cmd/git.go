@@ -201,9 +201,8 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 	user := proto.UserFromContext(ctx)
 	// git bare repositories should end in ".git"
 	// https://git-scm.com/docs/gitrepository-layout
-	repoDir := name + ".git"
 	reposDir := filepath.Join(cfg.DataPath, "repos")
-	if err := git.EnsureWithin(reposDir, repoDir); err != nil {
+	if err := git.EnsureWithin(reposDir, name+".git"); err != nil {
 		return gitDenyRead(user)
 	}
 
@@ -212,45 +211,48 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 	repo, accessLevel := be.Readable(ctx, name, user)
 	ctx = proto.WithRepositoryContext(ctx, repo)
 
-	// Environment variables to pass down to git hooks.
-	envs := []string{
-		"SOFT_SERVE_REPO_NAME=" + name,
-		"SOFT_SERVE_REPO_PATH=" + filepath.Join(reposDir, repoDir),
-		"SOFT_SERVE_PUBLIC_KEY=" + ak,
-		"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
-	}
+	// serviceCommand runs the service in the directory of r, the repository
+	// the access check matched or the push created, never in one built from
+	// the request.
+	serviceCommand := func(r proto.Repository) git.ServiceCommand {
+		repoPath := be.RepositoryPath(r)
 
-	if user != nil {
-		envs = append(envs,
-			"SOFT_SERVE_USERNAME="+user.Username(),
-		)
-	}
+		// Environment variables to pass down to git hooks.
+		envs := []string{
+			"SOFT_SERVE_REPO_NAME=" + r.Name(),
+			"SOFT_SERVE_REPO_PATH=" + repoPath,
+			"SOFT_SERVE_PUBLIC_KEY=" + ak,
+			"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
+		}
 
-	envs = append(envs, cfg.Environ()...)
+		if user != nil {
+			envs = append(envs,
+				"SOFT_SERVE_USERNAME="+user.Username(),
+			)
+		}
 
-	// Add GIT_PROTOCOL from session.
-	if sess := sshutils.SessionFromContext(ctx); sess != nil {
-		for _, env := range sess.Environ() {
-			if strings.HasPrefix(env, "GIT_PROTOCOL=") {
-				envs = append(envs, env)
-				break
+		envs = append(envs, cfg.Environ()...)
+
+		// Add GIT_PROTOCOL from session.
+		if sess := sshutils.SessionFromContext(ctx); sess != nil {
+			for _, env := range sess.Environ() {
+				if strings.HasPrefix(env, "GIT_PROTOCOL=") {
+					envs = append(envs, env)
+					break
+				}
 			}
+		}
+
+		return git.ServiceCommand{
+			Stdin:  cmd.InOrStdin(),
+			Stdout: cmd.OutOrStdout(),
+			Stderr: cmd.ErrOrStderr(),
+			Env:    envs,
+			Dir:    repoPath,
 		}
 	}
 
-	repoPath := filepath.Join(reposDir, repoDir)
 	service := git.Service(cmd.Name())
-	stdin := cmd.InOrStdin()
-	stdout := cmd.OutOrStdout()
-	stderr := cmd.ErrOrStderr()
-	scmd := git.ServiceCommand{
-		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
-		Env:    envs,
-		Dir:    repoPath,
-	}
-
 	switch service {
 	case git.ReceivePackService:
 		receivePackCounter.WithLabelValues(name).Inc()
@@ -261,7 +263,8 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		// Anything else goes through the same check as the other services.
 		created := repo == nil && accessLevel >= access.ReadWriteAccess
 		if created {
-			if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{Private: false}); err != nil {
+			r, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{Private: false})
+			if err != nil {
 				log.Errorf("failed to create repo: %s", err)
 				if errors.Is(err, proto.ErrUnauthorized) {
 					return gitDenyRead(user)
@@ -269,9 +272,12 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			createRepoCounter.WithLabelValues(name).Inc()
+			repo = r
+			ctx = proto.WithRepositoryContext(ctx, repo)
 		} else if err := gitAccess(user, repo, accessLevel, access.ReadWriteAccess); err != nil {
 			return err
 		}
+		scmd := serviceCommand(repo)
 
 		if err := service.Handler(ctx, scmd); err != nil {
 			logger.Error("failed to handle git service", "service", service, "err", err, "repo", name)
@@ -295,6 +301,7 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		if err := gitAccess(user, repo, accessLevel, access.ReadOnlyAccess); err != nil {
 			return err
 		}
+		scmd := serviceCommand(repo)
 
 		switch service {
 		case git.UploadArchiveService:
@@ -334,8 +341,9 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
+		scmd := serviceCommand(repo)
 		scmd.Args = []string{
-			name,
+			repo.Name(),
 			args[1],
 		}
 

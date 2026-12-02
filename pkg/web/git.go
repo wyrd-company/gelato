@@ -77,8 +77,6 @@ var (
 
 func withParams(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		cfg := config.FromContext(ctx)
 		vars := mux.Vars(r)
 		repo := vars["repo"]
 
@@ -91,9 +89,10 @@ func withParams(next http.Handler) http.Handler {
 			vars["service"] = getServiceType(r).String()
 		}
 
+		// The directory served is set once access is decided (see
+		// withAccess): it is the directory of the repository decided for.
 		repo = utils.SanitizeRepo(repo)
 		vars["repo"] = repo
-		vars["dir"] = filepath.Join(cfg.DataPath, "repos", repo+".git")
 
 		// Add repo suffix (.git)
 		r.URL.Path = fmt.Sprintf("%s.git/%s", repo, vars["file"])
@@ -460,6 +459,18 @@ func withAccess(next http.Handler) http.HandlerFunc {
 			}
 			return
 		}
+
+		// Serve the repository access was decided for, or the one just
+		// created, from its own directory, never from one built from the
+		// request.
+		if repo == nil {
+			denyRead(w, r, lfsJSON)
+			return
+		}
+		vars := mux.Vars(r)
+		vars["repo"] = repo.Name()
+		vars["dir"] = be.RepositoryPath(repo)
+		r = mux.SetURLVars(r, vars)
 
 		next.ServeHTTP(w, r)
 	}

@@ -255,9 +255,8 @@ func (d *GitDaemon) handleClient(conn net.Conn) {
 
 		// git bare repositories should end in ".git"
 		// https://git-scm.com/docs/gitrepository-layout
-		repo := name + ".git"
 		reposDir := filepath.Join(d.cfg.DataPath, "repos")
-		if err := git.EnsureWithin(reposDir, repo); err != nil {
+		if err := git.EnsureWithin(reposDir, name+".git"); err != nil {
 			d.logger.Debugf("git: error ensuring repo path: %v", err)
 			d.fatal(c, git.ErrNotAuthed)
 			return
@@ -265,15 +264,20 @@ func (d *GitDaemon) handleClient(conn net.Conn) {
 
 		// The daemon's callers are anonymous. A repository they cannot read
 		// gets one answer, whether it is private, missing or cannot be read.
-		if r, _ := be.Readable(ctx, name, nil); r == nil {
+		r, _ := be.Readable(ctx, name, nil)
+		if r == nil {
 			d.fatal(c, git.ErrNotAuthed)
 			return
 		}
 
+		// Serve the directory of the repository access was decided for,
+		// never one built from the request.
+		repoPath := be.RepositoryPath(r)
+
 		// Environment variables to pass down to git hooks.
 		envs := []string{
-			"SOFT_SERVE_REPO_NAME=" + name,
-			"SOFT_SERVE_REPO_PATH=" + filepath.Join(reposDir, repo),
+			"SOFT_SERVE_REPO_NAME=" + r.Name(),
+			"SOFT_SERVE_REPO_PATH=" + repoPath,
 			"SOFT_SERVE_HOST=" + host,
 			"SOFT_SERVE_LOG_PATH=" + filepath.Join(d.cfg.DataPath, "log", "hooks.log"),
 		}
@@ -297,7 +301,7 @@ func (d *GitDaemon) handleClient(conn net.Conn) {
 			Stdout: c,
 			Stderr: c,
 			Env:    envs,
-			Dir:    filepath.Join(reposDir, repo),
+			Dir:    repoPath,
 		}
 
 		if err := service.Handler(ctx, cmd); err != nil {
