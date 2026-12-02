@@ -48,16 +48,7 @@ jobs:
           sudo apt-get install -y git-lfs
           git lfs install --system
 
-      - name: Install Intentional
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL https://github.com/wyrd-company/intentional/releases/download/0.5.1/intentional-linux-x86_64.tar.gz \
-            -o intentional-linux-x86_64.tar.gz
-          echo 'b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2  intentional-linux-x86_64.tar.gz' |
-            sha256sum --check
-          tar -xzf intentional-linux-x86_64.tar.gz intentional-linux-x86_64/intentional
-          echo "$RUNNER_TEMP/intentional-linux-x86_64" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-intentional
 
       # The hosted runner is the disposable machine, so the Go tests run on it
       # directly; elsewhere task check runs them in containers.

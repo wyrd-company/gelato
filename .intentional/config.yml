@@ -45,6 +45,7 @@ release-units:
         template: '{id}@{version}'
   gelato-docs:
     path: docs/user
+    release-record: none
     depends-on:
     - gelato
     projections:

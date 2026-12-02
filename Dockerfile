@@ -12,6 +12,12 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=$VERSION" -
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
+ARG VERSION=""
+ARG REVISION=""
+LABEL org.opencontainers.image.source="https://github.com/wyrd-company/gelato" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$REVISION"
+
 RUN apk add --no-cache bash git openssh
 
 WORKDIR /gelato

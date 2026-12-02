@@ -10,10 +10,9 @@ fi
 unit="${BASH_REMATCH[1]}"
 version="${BASH_REMATCH[2]}"
 
-if [[ "$(git rev-parse HEAD)" != "$sha" ]] ||
-   [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$sha" ]] ||
+if [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$sha" ]] ||
    ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
-  echo "$tag must point at the checked-out event commit on main ($sha)" >&2
+  echo "$tag must point at the selected commit on main ($sha)" >&2
   exit 1
 fi
 
