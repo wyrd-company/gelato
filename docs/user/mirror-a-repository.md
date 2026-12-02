@@ -58,13 +58,13 @@ Each pull makes the mirror match its remote: it adds and moves refs, and removes
 
 ## Allow time for large repositories
 
-An import must finish within [`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, counted from checking the remote, hostname lookups included, through the clone and any Git LFS fetch. An import that takes longer stops and answers with the limit:
+[`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, bounds an import's work over the network: it starts before Gelato checks the remote and the Git LFS endpoint, which looks their hostnames up, and covers the clone and any Git LFS fetch. When it passes, the import stops and answers with the limit:
 
 ```text
 Error: import timed out after 10m0s
 ```
 
-It leaves no repository or Git LFS objects behind, so you can run it again under the same name. While it runs, its name is taken: Gelato refuses to create, delete or rename a repository by that name until the import ends. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
+Gelato then removes what the import created, which can take a moment past the limit, and leaves no repository or Git LFS objects behind, so you can run it again under the same name. Once the remote and the endpoint have passed their checks, the import holds its name until it ends, that cleanup included: meanwhile Gelato refuses to create, delete or rename a repository by that name. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
 
 ```bash
   --env GELATO_REMOTE_FETCH_TIMEOUT=30m \
