@@ -63,7 +63,7 @@ func (d *Backend) CreateRepositoryForPush(ctx context.Context, name string, user
 		if pushed {
 			return
 		}
-		if err := d.discardRepository(context.WithoutCancel(ctx), r, 0); err != nil {
+		if err := d.discardRepository(context.WithoutCancel(ctx), r); err != nil {
 			d.logger.Error("failed to remove the repository a failed push created", "repo", r.Name(), "err", err)
 		}
 	}, nil
@@ -104,7 +104,7 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 	if somethingAt(rp) {
 		return nil, nil, proto.ErrRepoExist
 	}
-	change, err := d.recordChange(ctx, d.db, models.RepositoryChange{Kind: changeCreate, Name: name})
+	change, err := d.recordNewChange(ctx, models.RepositoryChange{Kind: changeCreate, Name: name})
 	if err != nil {
 		return nil, nil, db.WrapError(err)
 	}
@@ -321,7 +321,7 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	if somethingAt(imp.path) {
 		return nil, proto.ErrRepoExist
 	}
-	imp.change, err = d.recordChange(ctx, d.db, models.RepositoryChange{Kind: changeImport, Name: name})
+	imp.change, err = d.recordNewChange(ctx, models.RepositoryChange{Kind: changeImport, Name: name})
 	if err != nil {
 		d.logger.Error("failed to record the import", "name", name, "err", err)
 		return nil, stopped(proto.ErrImportFailed)
@@ -583,7 +583,7 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 			// The removal runs even when the backend's context has been
 			// cancelled, as it is when the server shuts down during the
 			// import: a stopped import leaves nothing behind.
-			if rerr := d.discardRepository(context.WithoutCancel(ctx), r, imp.change); rerr != nil {
+			if rerr := d.discardRepository(context.WithoutCancel(ctx), r); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it
@@ -804,8 +804,8 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 	// and a failed or cancelled transaction leaves the repository exactly as
 	// it was. The move is recorded in the same transaction, and the record
 	// removed once the directory has moved: a server that exits in between
-	// leaves the record for the next one to finish the move or undo the
-	// rename (see RecoverRepositoryChanges). Both names stay held until
+	// leaves the record for the next one to finish the move (see
+	// RecoverRepositoryChanges). Both names stay held until
 	// then, so nothing else writes to the repository under either name
 	// while its row and its directory disagree.
 	var change int64

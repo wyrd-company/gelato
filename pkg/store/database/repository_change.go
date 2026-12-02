@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"strings"
 
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
@@ -31,6 +32,23 @@ func (*repositoryChangeStore) SetRepositoryChangeRepoID(ctx context.Context, h d
 func (*repositoryChangeStore) DeleteRepositoryChange(ctx context.Context, h db.Handler, id int64) error {
 	query := h.Rebind("DELETE FROM repository_changes WHERE id = ?;")
 	_, err := h.ExecContext(ctx, query, id)
+	return db.WrapError(err)
+}
+
+// DeleteRepositoryChangesAbout implements store.RepositoryChangeStore.
+func (*repositoryChangeStore) DeleteRepositoryChangesAbout(ctx context.Context, h db.Handler, except int64, repoID int64, names ...string) error {
+	query := "DELETE FROM repository_changes WHERE id <> ? AND (repo_id = ?"
+	args := []any{except, repoID}
+	if len(names) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ")
+		query += " OR name IN (" + marks + ") OR new_name IN (" + marks + ")"
+		for range 2 {
+			for _, name := range names {
+				args = append(args, name)
+			}
+		}
+	}
+	_, err := h.ExecContext(ctx, h.Rebind(query+");"), args...)
 	return db.WrapError(err)
 }
 

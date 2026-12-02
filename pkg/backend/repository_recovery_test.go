@@ -7,12 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
@@ -387,67 +389,221 @@ func TestHoldRepositoryKeepsRenamesAndDeletesWaiting(t *testing.T) {
 	}
 }
 
-// Recovery undoes a rename whose directory cannot be moved because
-// something other than the repository is at the new name: the repository
-// keeps its old name and its files, and what is at the new name is left.
-func TestRecoveryUndoesARenameWhoseNewNameIsTaken(t *testing.T) {
+// ambiguousStates are states of a repository's row and directories that no
+// step of an interrupted change leaves. Each sets one up on s, with the
+// change's record, and returns the paths whose content must stay as it is
+// and the words the recovery error must contain.
+var ambiguousStates = []struct {
+	name  string
+	setUp func(t *testing.T, s *testServer) (kept []string, says []string)
+}{
+	{"rename with a Git repository at both paths", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("before"), "original")
+		s.recordInterruptedRename(t, r, "before", "after")
+		plantRepository(t, s.be.repoPath("after"))
+		return []string{s.be.repoPath("before"), s.be.repoPath("after")}, []string{`"before"`, s.be.repoPath("before"), s.be.repoPath("after")}
+	}},
+	{"rename with something else at the new path", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("before"), "original")
+		s.recordInterruptedRename(t, r, "before", "after")
+		if err := os.MkdirAll(s.be.repoPath("after"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeMarker(t, s.be.repoPath("after"), "something else")
+		return []string{s.be.repoPath("before"), s.be.repoPath("after")}, []string{`"before"`, s.be.repoPath("after")}
+	}},
+	{"rename with the directory at neither path", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
+		s.recordInterruptedRename(t, r, "before", "after")
+		if err := os.RemoveAll(s.be.repoPath("before")); err != nil {
+			t.Fatal(err)
+		}
+		return nil, []string{`"before"`, s.be.repoPath("before"), s.be.repoPath("after")}
+	}},
+	{"rename whose row is not under the new name", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("before"), "original")
+		s.addChange(t, models.RepositoryChange{
+			Kind: changeRename, Name: "before",
+			NewName: sql.NullString{String: "after", Valid: true}, RepoID: sql.NullInt64{Int64: r.ID(), Valid: true},
+		})
+		return []string{s.be.repoPath("before")}, []string{`"before"`, `"after"`}
+	}},
+	{"delete whose repository still has its row", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "kept", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("kept"), "kept")
+		s.addChange(t, models.RepositoryChange{Kind: changeDelete, Name: "kept", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}})
+		return []string{s.be.repoPath("kept")}, []string{`"kept"`, "still has a row"}
+	}},
+	{"delete of a name a repository is stored under", func(t *testing.T, s *testServer) ([]string, []string) {
+		s.createTestRepo(t, "kept", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("kept"), "kept")
+		s.addChange(t, models.RepositoryChange{Kind: changeDelete, Name: "kept"})
+		return []string{s.be.repoPath("kept")}, []string{`"kept"`, "stored under"}
+	}},
+	{"delete whose directory is another repository's", func(t *testing.T, s *testServer) ([]string, []string) {
+		s.createTestRepo(t, "Team/kept", proto.RepositoryOptions{})
+		if !pathExists(t, s.be.repoPath("team/kept")) {
+			t.Skip("needs a data path that ignores letter case")
+		}
+		writeMarker(t, s.be.repoPath("Team/kept"), "kept")
+		s.addChange(t, models.RepositoryChange{Kind: changeDelete, Name: "team/kept"})
+		return []string{s.be.repoPath("Team/kept")}, []string{`"team/kept"`, `directory of repository "Team/kept"`}
+	}},
+	{"create of a name a repository is stored under", func(t *testing.T, s *testServer) ([]string, []string) {
+		s.createTestRepo(t, "taken", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("taken"), "kept")
+		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "taken"})
+		return []string{s.be.repoPath("taken")}, []string{`"taken"`, "stored under"}
+	}},
+	{"create whose directory holds more than a new repository", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("half")
+		plantRepository(t, dir)
+		if err := os.MkdirAll(filepath.Join(dir, "objects", "ab"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "objects", "ab", "cdef"), []byte("object"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
+		return []string{dir}, []string{`"half"`, dir}
+	}},
+	{"import whose repository is stored under another name", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "moved", proto.RepositoryOptions{})
+		writeMarker(t, s.be.repoPath("moved"), "kept")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}})
+		return []string{s.be.repoPath("moved")}, []string{`"imported"`, `"moved"`}
+	}},
+	{"import whose recorded repository has no row", func(t *testing.T, s *testServer) ([]string, []string) {
+		plantRepository(t, s.be.repoPath("imported"))
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: 9999, Valid: true}})
+		return []string{s.be.repoPath("imported")}, []string{`"imported"`, "9999"}
+	}},
+	{"import whose repository's directory is gone", func(t *testing.T, s *testServer) ([]string, []string) {
+		r := s.createTestRepo(t, "imported", proto.RepositoryOptions{})
+		if err := os.RemoveAll(s.be.repoPath("imported")); err != nil {
+			t.Fatal(err)
+		}
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}})
+		return nil, []string{`"imported"`, s.be.repoPath("imported")}
+	}},
+}
+
+// In a state no step of an interrupted change leaves, recovery stops with an
+// error that names the repository and what it found, keeps the change's
+// record, and changes nothing, so the server does not start until an admin
+// has looked.
+func TestRecoveryStopsOnAnAmbiguousState(t *testing.T) {
+	for _, tt := range ambiguousStates {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			kept, says := tt.setUp(t, s)
+			before, err := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trees := make(map[string][]string)
+			for _, dir := range kept {
+				trees[dir] = treeOf(t, dir)
+			}
+			rows, err := s.be.store.GetAllRepos(s.ctx, s.be.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = s.be.RecoverRepositoryChanges(s.ctx)
+			if err == nil {
+				t.Fatal("RecoverRepositoryChanges = nil, want it to stop")
+			}
+			for _, want := range says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("RecoverRepositoryChanges = %q, want it to say %q", err, want)
+				}
+			}
+			after, err := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("records after the refusal = %+v, %v; want them kept: %+v", after, err, before)
+			}
+			for dir, tree := range trees {
+				if got := treeOf(t, dir); !reflect.DeepEqual(got, tree) {
+					t.Errorf("%s after the refusal = %v, want %v", dir, got, tree)
+				}
+			}
+			if got, err := s.be.store.GetAllRepos(s.ctx, s.be.db); err != nil || len(got) != len(rows) {
+				t.Errorf("rows after the refusal = %v, %v; want %v", got, err, rows)
+			} else {
+				for i := range rows {
+					if got[i].ID != rows[i].ID || got[i].Name != rows[i].Name {
+						t.Errorf("row %d after the refusal = %d %q, want %d %q", i, got[i].ID, got[i].Name, rows[i].ID, rows[i].Name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Once an admin removes what should not be at the new path, the next start
+// finishes the rename it refused: the reviewer's case, a Git repository
+// planted at the new path while the repository is still at the old one.
+func TestRecoveryFinishesARenameOnceTheNewPathIsCleared(t *testing.T) {
 	s := newTestServer(t)
 	r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
-	writeMarker(t, s.be.RepositoryPath(r), "original")
+	writeMarker(t, s.be.repoPath("before"), "original")
 	s.recordInterruptedRename(t, r, "before", "after")
-	if err := os.MkdirAll(s.be.repoPath("after"), 0o755); err != nil {
+	plantRepository(t, s.be.repoPath("after"))
+	writeMarker(t, s.be.repoPath("after"), "foreign")
+
+	if err := s.be.RecoverRepositoryChanges(s.ctx); err == nil {
+		t.Fatal("RecoverRepositoryChanges with a Git repository at both paths = nil, want it to stop")
+	}
+	checkMarker(t, s.be.repoPath("before"), "original")
+	checkMarker(t, s.be.repoPath("after"), "foreign")
+
+	if err := os.RemoveAll(s.be.repoPath("after")); err != nil {
 		t.Fatal(err)
 	}
-	writeMarker(t, s.be.repoPath("after"), "something else")
-
 	next := s.restart(t)
-	next.checkWhole(t, "before", r.ID(), "original")
+	next.checkWhole(t, "after", r.ID(), "original")
 	next.checkNoChanges(t)
-	checkMarker(t, next.be.repoPath("after"), "something else")
-	if _, err := next.be.Repository(next.ctx, "after"); !errors.Is(err, proto.ErrRepoNotFound) {
-		t.Errorf("after: %v, want %v", err, proto.ErrRepoNotFound)
-	}
+	next.checkFree(t, "before", 0)
 }
 
-// Recovery that can neither finish nor undo a change fails, naming the
-// repository, so that the server does not start; the record is kept for
-// the next start.
-func TestRecoveryStopsWhenItCanNeitherFinishNorUndo(t *testing.T) {
-	s := newTestServer(t)
-	r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
-	s.recordInterruptedRename(t, r, "before", "after")
-	if err := os.RemoveAll(s.be.RepositoryPath(r)); err != nil {
-		t.Fatal(err)
-	}
-
-	err := s.be.RecoverRepositoryChanges(s.ctx)
-	if err == nil || !strings.Contains(err.Error(), `"before"`) {
-		t.Errorf("RecoverRepositoryChanges = %v, want an error naming the repository", err)
-	}
-	changes, err := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
-	if err != nil || len(changes) != 1 {
-		t.Errorf("records after the failed recovery = %v, %v; want the rename's", changes, err)
-	}
-}
-
-// A record a finished rename left behind, because removing it failed,
-// changes nothing, also once the repository has been renamed again and its
-// old name has been given to another repository.
-func TestRecoveryIgnoresTheRecordOfAFinishedRename(t *testing.T) {
+// The record of a rename that finished, left because removing it failed, is
+// dropped at the next start when the directory is at the new path and
+// nothing is at the old one.
+func TestRecoveryDropsTheRecordOfAFinishedRename(t *testing.T) {
 	s := newTestServer(t)
 	r := s.createTestRepo(t, "first", proto.RepositoryOptions{})
 	writeMarker(t, s.be.RepositoryPath(r), "original")
 	if err := s.be.RenameRepository(s.ctx, "first", "second"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.be.store.AddRepositoryChange(s.ctx, s.be.db, models.RepositoryChange{
-		Kind:    changeRename,
-		Name:    "first",
-		NewName: sql.NullString{String: "second", Valid: true},
-		RepoID:  sql.NullInt64{Int64: r.ID(), Valid: true},
-	}); err != nil {
+	s.addChange(t, models.RepositoryChange{
+		Kind: changeRename, Name: "first",
+		NewName: sql.NullString{String: "second", Valid: true}, RepoID: sql.NullInt64{Int64: r.ID(), Valid: true},
+	})
+
+	next := s.restart(t)
+	next.checkNoChanges(t)
+	next.checkWhole(t, "second", r.ID(), "original")
+}
+
+// The record a finished rename left, because removing it failed, goes with
+// the next change to the repository or to either of its names, so the next
+// start does not stop on a repository that has changed since.
+func TestALaterChangeRemovesTheRecordAFinishedRenameLeft(t *testing.T) {
+	s := newTestServer(t)
+	r := s.createTestRepo(t, "first", proto.RepositoryOptions{})
+	writeMarker(t, s.be.RepositoryPath(r), "original")
+	if err := s.be.RenameRepository(s.ctx, "first", "second"); err != nil {
 		t.Fatal(err)
 	}
+	s.addChange(t, models.RepositoryChange{
+		Kind: changeRename, Name: "first",
+		NewName: sql.NullString{String: "second", Valid: true}, RepoID: sql.NullInt64{Int64: r.ID(), Valid: true},
+	})
 	other := s.createTestRepo(t, "first", proto.RepositoryOptions{})
 	writeMarker(t, s.be.RepositoryPath(other), "other")
 	if err := s.be.RenameRepository(s.ctx, "second", "third"); err != nil {
@@ -458,6 +614,44 @@ func TestRecoveryIgnoresTheRecordOfAFinishedRename(t *testing.T) {
 	next.checkNoChanges(t)
 	next.checkWhole(t, "third", r.ID(), "original")
 	next.checkWhole(t, "first", other.ID(), "other")
+}
+
+// A create stopped after it initialised its repository leaves no more than a
+// new repository, which the next start removes.
+func TestRecoveryRemovesANewRepositoryACreateLeft(t *testing.T) {
+	s := newTestServer(t)
+	dir := s.be.repoPath("half")
+	if _, err := git.Init(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "description"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
+
+	next := s.restart(t)
+	next.checkNoChanges(t)
+	next.checkFree(t, "half", 0)
+}
+
+// addChange records change as an interrupted change would have.
+func (s *testServer) addChange(t *testing.T, change models.RepositoryChange) {
+	t.Helper()
+	if _, err := s.be.store.AddRepositoryChange(s.ctx, s.be.db, change); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// plantRepository makes dir look like a Git repository: a directory with a
+// HEAD file.
+func plantRepository(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // recordInterruptedRename renames r's row from oldName to newName and
