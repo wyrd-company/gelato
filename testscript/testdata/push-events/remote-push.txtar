@@ -1,0 +1,21 @@
+[windows] skip 'Git server hooks are shell scripts'
+
+env GELATO_REMOTE_PUSH_ENABLED=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft user create user1 -k "$USER1_AUTHORIZED_KEY"
+soft repo create events
+soft repo collab add events user1 read-write
+
+ugit init work
+ugit -C work commit --allow-empty -m 'the commit author is not the pusher'
+ugit -C $DATA_PATH/repos/events.git fetch $WORK/work HEAD:refs/heads/main HEAD:refs/heads/old
+ugit -C $DATA_PATH/repos/events.git remote add origin $TEST_REMOTE_URL
+
+# Both repositories already have old. Delete it to exercise the detached
+# worker without depending on when receive-pack changes the local ref.
+ugit -C work push ssh://localhost:$SSH_PORT/events :old
+expect-event repository.remote.pushed events refs/heads/old user1
+ugit -C $TEST_REMOTE_PATH for-each-ref --format='%(refname)'
+stdout '^refs/heads/main$'
+! stdout 'refs/heads/old'

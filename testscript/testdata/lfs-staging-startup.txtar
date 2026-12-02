@@ -1,0 +1,24 @@
+# vi: set ft=conf
+
+# Staging files that uploads in progress left behind when the server last
+# stopped are removed when it starts, with their directories, in every
+# repository's LFS storage. Stored objects stay.
+mkdir $DATA_PATH/lfs/7/incomplete $DATA_PATH/lfs/8/incomplete $DATA_PATH/lfs/7/objects/aa/bb
+cp content.txt $DATA_PATH/lfs/7/incomplete/staged-1
+cp content.txt $DATA_PATH/lfs/7/incomplete/staged-2
+cp content.txt $DATA_PATH/lfs/8/incomplete/staged-3
+cp content.txt $DATA_PATH/lfs/7/objects/aa/bb/aabb
+
+# start soft serve
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+! exists $DATA_PATH/lfs/7/incomplete
+! exists $DATA_PATH/lfs/8/incomplete
+exists $DATA_PATH/lfs/7/objects/aa/bb/aabb
+
+# stop the server
+[windows] stopserver
+
+-- content.txt --
+partial upload

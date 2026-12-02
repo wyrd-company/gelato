@@ -1,0 +1,31 @@
+# Adds the recorder to the demo stack in docker-compose.yml, for
+# docs/demo/record.sh. Paths are relative to the repository root, the
+# directory of the first compose file.
+services:
+  # The recorder reaches every service inside Docker, so the stack publishes
+  # no ports and cannot clash with a demo stack started by hand.
+  nats:
+    ports: !reset []
+  openbao:
+    ports: !reset []
+  gelato:
+    ports: !reset []
+
+  recorder:
+    build: docs/demo
+    image: gelato-demo-recorder
+    profiles: [demo]
+    # Gelato's network namespace: localhost:23231 is Gelato, as in the README.
+    network_mode: service:gelato
+    depends_on:
+      gelato:
+        condition: service_started
+    environment:
+      # The dev-mode root token from docker-compose.yml.
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: root
+      GELATO_DEMO_OWNER: ${GELATO_DEMO_OWNER:?the user and group that own the recording}
+      GELATO_DEMO_TAPE: ${GELATO_DEMO_TAPE:-demo}
+    volumes:
+      - ./docs/demo:/demo:ro
+      - ./docs/user/assets:/recording/docs/user/assets

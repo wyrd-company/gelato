@@ -2,12 +2,11 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	gitm "github.com/aymanbagabas/git-module"
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/git"
-	"github.com/wyrd-company/gelato/pkg/backend"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
@@ -32,12 +31,10 @@ func branchListCommand() *cobra.Command {
 		Use:               "list REPOSITORY",
 		Short:             "List repository branches",
 		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: checkIfReadable,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		PersistentPreRunE: requireRepo(access.ReadOnlyAccess),
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			be := backend.FromContext(ctx)
-			rn := strings.TrimSuffix(args[0], ".git")
-			rr, err := be.Repository(ctx, rn)
+			rr, _, err := repoFromContext(ctx)
 			if err != nil {
 				return err
 			}
@@ -64,18 +61,16 @@ func branchDefaultCommand() *cobra.Command {
 		Use:               "default REPOSITORY [BRANCH]",
 		Short:             "Set or get the default branch",
 		Args:              cobra.RangeArgs(1, 2),
-		PersistentPreRunE: checkIfReadable,
+		PersistentPreRunE: requireRepo(access.ReadOnlyAccess),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			be := backend.FromContext(ctx)
-			rn := strings.TrimSuffix(args[0], ".git")
+			rr, _, err := repoFromContext(ctx)
+			if err != nil {
+				return err
+			}
+
 			switch len(args) {
 			case 1:
-				rr, err := be.Repository(ctx, rn)
-				if err != nil {
-					return err
-				}
-
 				r, err := rr.Open()
 				if err != nil {
 					return err
@@ -88,14 +83,14 @@ func branchDefaultCommand() *cobra.Command {
 
 				cmd.Println(head.Name().Short())
 			case 2:
-				if err := checkIfCollab(cmd, args); err != nil {
+				if err := requireChange(ctx); err != nil {
 					return err
 				}
-
-				rr, err := be.Repository(ctx, rn)
+				release, err := holdRepo(ctx, rr)
 				if err != nil {
 					return err
 				}
+				defer release()
 
 				r, err := rr.Open()
 				if err != nil {
@@ -147,15 +142,18 @@ func branchDeleteCommand() *cobra.Command {
 		Aliases:           []string{"remove", "rm", "del"},
 		Short:             "Delete a branch",
 		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfReadableAndCollab,
+		PersistentPreRunE: requireRepoChange,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			be := backend.FromContext(ctx)
-			rn := strings.TrimSuffix(args[0], ".git")
-			rr, err := be.Repository(ctx, rn)
+			rr, _, err := repoFromContext(ctx)
 			if err != nil {
 				return err
 			}
+			release, err := holdRepo(ctx, rr)
+			if err != nil {
+				return err
+			}
+			defer release()
 
 			r, err := rr.Open()
 			if err != nil {

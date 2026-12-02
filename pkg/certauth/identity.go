@@ -3,9 +3,11 @@ package certauth
 import (
 	"fmt"
 	"hash/fnv"
+	"path"
 	"strings"
 
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/utils"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -78,6 +80,8 @@ func AccessLevelForUser(user interface{}, repo string) (access.AccessLevel, bool
 	return identity.AccessLevel(repo), true
 }
 
+// AccessLevel returns the certificate's access for the resolved repository
+// name, the name the repository is stored under.
 func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 	if i == nil {
 		return access.NoAccess
@@ -86,16 +90,22 @@ func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 		return access.AdminAccess
 	}
 
-	level := access.NoAccess
+	globalLevel := access.NoAccess
+	repoLevel := access.NoAccess
+	hasRepoNone := false
 	for _, principal := range i.principals {
-		if parsed, ok := globalAccessPrincipal(principal); ok && parsed > level {
-			level = parsed
+		if level, ok := globalAccessPrincipal(principal); ok {
+			globalLevel = max(globalLevel, level)
 		}
-		if parsed, ok := repoAccessPrincipal(principal, repo); ok && parsed > level {
-			level = parsed
+		if level, ok := repoAccessPrincipal(principal, repo); ok {
+			repoLevel = max(repoLevel, level)
+			hasRepoNone = hasRepoNone || level == access.NoAccess
 		}
 	}
-	return level
+	if hasRepoNone {
+		return repoLevel
+	}
+	return max(globalLevel, repoLevel)
 }
 
 func usernameFromCertificate(cert *ssh.Certificate) string {
@@ -156,22 +166,43 @@ func globalAccessPrincipal(principal string) (access.AccessLevel, bool) {
 	return parsePrincipalAccess(value)
 }
 
+// repoAccessPrincipal returns the level a repo:<name>:<level> principal
+// gives for the repository stored as repo, and whether it applies to it. The
+// prefix and the level are matched ignoring case. A grant applies only to the
+// repository whose stored name is exactly <name>, letter case included, since
+// repository names that differ only in case name different repositories. A
+// "none" principal, which can only take access away, is matched as before:
+// the principal and the name are lowercased, and <name> also matches when its
+// lowercased form cleans up to the lowercased name, so another spelling, such
+// as one with a trailing .git, extra slashes or spaces, applies too.
 func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(principal))
-	repo = strings.ToLower(strings.TrimSuffix(repo, ".git"))
-	value, ok := strings.CutPrefix(normalized, principalRepoPrefix)
+	trimmed := strings.TrimSpace(principal)
+	value, ok := strings.CutPrefix(strings.ToLower(trimmed), principalRepoPrefix)
+	if !ok {
+		return access.NoAccess, false
+	}
+	loweredName, level, ok := strings.Cut(value, ":")
+	if !ok {
+		return access.NoAccess, false
+	}
+	parsed, ok := parsePrincipalAccess(level)
 	if !ok {
 		return access.NoAccess, false
 	}
 
-	repoName, level, ok := strings.Cut(value, ":")
-	if !ok {
-		return access.NoAccess, false
+	if parsed == access.NoAccess {
+		loweredRepo := strings.ToLower(repo)
+		if loweredName == loweredRepo {
+			return parsed, true
+		}
+		cleaned := path.Clean("/" + utils.SanitizeRepo(strings.TrimSpace(loweredName)))
+		return parsed, cleaned[1:] == loweredRepo
 	}
-	if repoName != repo {
-		return access.NoAccess, false
-	}
-	return parsePrincipalAccess(level)
+
+	// The prefix is ASCII, so it has the same length in the principal as
+	// written.
+	name, _, _ := strings.Cut(trimmed[len(principalRepoPrefix):], ":")
+	return parsed, name == repo
 }
 
 func parsePrincipalAccess(value string) (access.AccessLevel, bool) {

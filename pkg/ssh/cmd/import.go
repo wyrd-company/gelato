@@ -1,12 +1,9 @@
 package cmd
 
 import (
-	"errors"
-
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/task"
 )
 
 // importCommand is the command for creating a new repository.
@@ -20,17 +17,19 @@ func importCommand() *cobra.Command {
 	var lfsEndpoint string
 
 	cmd := &cobra.Command{
-		Use:               "import REPOSITORY REMOTE",
-		Short:             "Import a new repository from remote",
-		Args:              cobra.ExactArgs(2),
-		PersistentPreRunE: checkIfCollab,
+		Use:   "import REPOSITORY REMOTE",
+		Short: "Import a new repository from remote",
+		Long:  "Import a new repository from remote. The import fetches Git LFS objects only with --lfs or --lfs-endpoint; without either, neither the import nor a mirror's later syncs fetch any.",
+		Args:  cobra.ExactArgs(2),
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return requireCreate(cmd.Context(), repoArg(args))
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			be := backend.FromContext(ctx)
-			user := proto.UserFromContext(ctx)
 			name := args[0]
 			remote := args[1]
-			if _, err := be.ImportRepository(ctx, name, user, remote, proto.RepositoryOptions{
+			if _, err := be.ImportRepository(ctx, name, commandUser(ctx), remote, proto.RepositoryOptions{
 				Private:     private,
 				Description: description,
 				ProjectName: projectName,
@@ -39,10 +38,6 @@ func importCommand() *cobra.Command {
 				LFS:         lfs,
 				LFSEndpoint: lfsEndpoint,
 			}); err != nil {
-				if errors.Is(err, task.ErrAlreadyStarted) {
-					return errors.New("import already in progress")
-				}
-
 				return err
 			}
 
@@ -50,8 +45,8 @@ func importCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "pull Git LFS objects")
-	cmd.Flags().StringVarP(&lfsEndpoint, "lfs-endpoint", "", "", "set the Git LFS endpoint")
+	cmd.Flags().BoolVarP(&lfs, "lfs", "", false, "fetch Git LFS objects from the remote's http or https LFS endpoint (a git:// remote uses https; an ssh remote is refused unless --lfs-endpoint is given, which takes precedence), when LFS is enabled on the server")
+	cmd.Flags().StringVarP(&lfsEndpoint, "lfs-endpoint", "", "", "fetch Git LFS objects from this http or https repository URL instead of the remote, when LFS is enabled on the server")
 	cmd.Flags().BoolVarP(&mirror, "mirror", "m", false, "mirror the repository")
 	cmd.Flags().BoolVarP(&private, "private", "p", false, "make the repository private")
 	cmd.Flags().StringVarP(&description, "description", "d", "", "set the repository description")

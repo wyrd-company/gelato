@@ -1,0 +1,56 @@
+# vi: set ft=conf
+
+# Only a push creates a repository over HTTP, and only for a signed-in caller
+# whose credentials work.
+
+# FIXME: don't skip windows
+[windows] skip 'curl makes github actions hang'
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+usoft token create 'push'
+stdout 'ss_*'
+cp stdout utokenfile
+envfile UTOKEN=utokenfile
+
+soft settings anon-access read-write
+
+# bad credentials never create a repository
+curl http://bob:wrong@localhost:$HTTP_PORT/ghost1.git/info/refs?service=git-receive-pack
+stdout '403.*'
+
+# a push service named on a route that is not a push never creates one
+curl http://$UTOKEN@localhost:$HTTP_PORT/ghost2.git/HEAD?service=git-receive-pack
+stdout '404.*'
+curl http://$UTOKEN@localhost:$HTTP_PORT/ghost2.git/objects/info/packs?service=git-receive-pack
+stdout '404.*'
+curl -XPOST -H 'Accept: application/vnd.git-lfs+json' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation":"upload","objects":[]}' http://$UTOKEN@localhost:$HTTP_PORT/ghost2.git/info/lfs/objects/batch?service=git-receive-pack
+stdout '.*repository not found.*'
+
+# a request with the wrong method never creates one
+curl http://$UTOKEN@localhost:$HTTP_PORT/ghost3/objects/info/git-receive-pack
+stdout '.*Method Not Allowed.*'
+curl http://$UTOKEN@localhost:$HTTP_PORT/ghost3.git/git-receive-pack
+stdout '.*Method Not Allowed.*'
+
+# anonymous callers cannot create one, even with read-write anonymous access
+curl http://localhost:$HTTP_PORT/ghost4.git/info/refs?service=git-receive-pack
+stdout '401.*'
+
+# the push advertisement still creates one for a signed-in user
+curl http://$UTOKEN@localhost:$HTTP_PORT/ghost5.git/info/refs?service=git-receive-pack
+stdout '# service=git-receive-pack'
+soft repo list
+stdout 'ghost5'
+! stdout 'ghost1'
+! stdout 'ghost2'
+! stdout 'ghost3'
+! stdout 'ghost4'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

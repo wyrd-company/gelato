@@ -6,9 +6,7 @@ import (
 
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/config"
-	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/store"
 )
 
 // BranchTagEvent is a branch or tag event.
@@ -55,10 +53,7 @@ func NewBranchTagEvent(ctx context.Context, user proto.User, repo proto.Reposito
 				CreatedAt:   repo.CreatedAt(),
 				UpdatedAt:   repo.UpdatedAt(),
 			},
-			Sender: User{
-				ID:       user.ID(),
-				Username: user.Username(),
-			},
+			Sender: sender(user),
 		},
 	}
 
@@ -67,16 +62,11 @@ func NewBranchTagEvent(ctx context.Context, user proto.User, repo proto.Reposito
 	payload.Repository.SSHURL = repoURL(cfg.SSH.PublicURL, repo.Name())
 	payload.Repository.GitURL = repoURL(cfg.Git.PublicURL, repo.Name())
 
-	// Find repo owner.
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
-	owner, err := datastore.GetUserByID(ctx, dbx, repo.UserID())
+	owner, err := repositoryOwner(ctx, repo)
 	if err != nil {
-		return BranchTagEvent{}, db.WrapError(err)
+		return BranchTagEvent{}, err
 	}
-
-	payload.Repository.Owner.ID = owner.ID
-	payload.Repository.Owner.Username = owner.Username
+	payload.Repository.Owner = owner
 	payload.Repository.DefaultBranch, _ = getDefaultBranch(repo)
 
 	return payload, nil

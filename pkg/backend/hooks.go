@@ -2,11 +2,11 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -71,6 +71,7 @@ func (d *Backend) Update(ctx context.Context, _ io.Writer, _ io.Writer, repo str
 		d.logger.Error("error finding user")
 		return
 	}
+	ctx = proto.WithUserContext(ctx, user)
 
 	// Get repo
 	r, err := d.Repository(ctx, repo)
@@ -117,7 +118,7 @@ func (d *Backend) Update(ctx context.Context, _ io.Writer, _ io.Writer, repo str
 	}
 
 	if d.cfg.RemotePush.Enabled {
-		if err := d.startRemotePushWorker(r.Name(), arg); err != nil {
+		if err := d.startRemotePushWorker(r.Name(), arg, user.Username()); err != nil {
 			d.logger.Error("error starting remote push worker", "repo", repo, "ref", arg.RefName, "err", err)
 		}
 	}
@@ -170,7 +171,7 @@ func populateLastModified(ctx context.Context, d *Backend, name string) error {
 	return rr.writeLastModified(c)
 }
 
-func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg) error {
+func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg, actor string) error {
 	executable := os.Getenv("SOFT_SERVE_BIN_PATH")
 	if executable == "" {
 		var err error
@@ -180,8 +181,10 @@ func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg) error {
 		}
 	}
 
+	//nolint:noctx // The worker continues after the receive hook returns.
 	cmd := exec.Command(executable, "hook", "remote-push", repo, arg.RefName, arg.OldSha, arg.NewSha)
 	cmd.Env = append(os.Environ(), d.cfg.Environ()...)
+	cmd.Env = append(cmd.Env, "SOFT_SERVE_USERNAME="+actor)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -198,6 +201,10 @@ func (d *Backend) PushUpdatedRef(ctx context.Context, repo string, arg hooks.Hoo
 }
 
 func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg hooks.HookArg) error {
+	if reason := d.ImportsDisabledReason(); reason != "" {
+		return fmt.Errorf("remote push: %w: %s", proto.ErrImportsDisabled, reason)
+	}
+
 	r, err := repo.Open()
 	if err != nil {
 		return err
@@ -213,26 +220,60 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	remote := remotes[0]
 
+	// remote_push.timeout bounds the whole push: the check of the remote,
+	// which looks its hostname up, the wait for a mirror sync and the push
+	// itself. At the limit the push's whole git process group is stopped,
+	// ssh included, so a remote that accepts the connection and then stalls
+	// cannot keep the push running.
+	pushCtx := ctx
+	if d.cfg.RemotePush.Timeout > 0 {
+		var cancel context.CancelFunc
+		pushCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
+		defer cancel()
+	}
+	// stopped returns, for err from the given step of the push, the error
+	// that says the push stopped at the limit once it has passed, and err
+	// otherwise.
+	stopped := func(err error, step string) error {
+		if errors.Is(pushCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s) while %s: %w", d.cfg.RemotePush.Timeout, step, pushCtx.Err())
+		}
+		return err
+	}
+
+	// The push goes to the remote's stored URLs, which may predate the check
+	// at import, so check them, and push only with the environment the check
+	// depends on.
+	checked, err := ValidateRepositoryRemotes(pushCtx, r.Path, d.RepositoryRemotePolicy(ctx, repo), true, remote)
+	if err != nil {
+		return stopped(fmt.Errorf("remote push: %w", err), "checking the remote")
+	}
+
 	refspec := arg.RefName + ":" + arg.RefName
 	if git.IsZeroHash(arg.NewSha) {
 		refspec = ":" + arg.RefName
 	} else if repo.IsMirror() {
 		refspec = "+" + refspec
 	}
-	args := []string{"push", remote, refspec}
+	// "--" makes git read the remote as the destination even when its name
+	// starts with a dash.
+	args := []string{"push", "--", remote, refspec}
 
-	knownHosts := filepath.Join(d.cfg.DataPath, "ssh", "known_hosts")
-	if err := os.MkdirAll(filepath.Dir(knownHosts), 0o700); err != nil {
-		return err
+	env, err := RemoteGitEnv(pushCtx, d.cfg, r.Path, checked...)
+	if err != nil {
+		return stopped(err, "checking git's settings for the remote")
 	}
 
-	cmd := git.NewCommand(args...).WithContext(ctx).WithTimeout(d.cfg.RemotePush.Timeout)
-	cmd.AddEnvs(fmt.Sprintf(`GIT_SSH_COMMAND=ssh -o UserKnownHostsFile="%s" -o StrictHostKeyChecking=accept-new -i "%s"`,
-		knownHosts,
-		d.cfg.SSH.ClientKeyPath,
-	))
-	if _, err := cmd.RunInDir(r.Path); err != nil {
-		return err
+	// A push updates the remote's tracking refs, so it waits for a mirror
+	// sync of the repository, which may prune them, to finish.
+	release, err := waitForRepository(pushCtx, r.Path)
+	if err != nil {
+		return stopped(fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err), "waiting for a mirror sync of the repository")
+	}
+	defer release()
+
+	if _, err := runRemoteGit(pushCtx, r.Path, env, args...); err != nil {
+		return stopped(fmt.Errorf("remote push: %w", err), "pushing")
 	}
 
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{

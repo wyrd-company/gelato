@@ -1,0 +1,44 @@
+# vi: set ft=conf
+
+# An admin imports a repository over ssh. The server authenticates with its
+# own client key and records the remote's host key in its known_hosts file.
+# Here the remote is this server, with the client key registered to a user.
+
+[windows] skip 'uses OpenSSH through git'
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a repository to import, with one commit
+soft repo create source
+git clone ssh://localhost:$SSH_PORT/source source
+mkfile ./source/SOURCE.md 'source'
+git -C source add SOURCE.md
+git -C source commit -m 'source'
+git -C source push origin HEAD
+
+# the server's client key may read it
+envfile CLIENT_KEY=$DATA_PATH/ssh/gelato_client_ed25519.pub
+soft user create importer --key "$CLIENT_KEY"
+
+# no host key is recorded before the first import
+! exists $DATA_PATH/ssh/known_hosts
+
+soft repo import copy ssh://importer@localhost:$SSH_PORT/source
+soft repo tree copy
+stdout 'SOURCE.md'
+exists $DATA_PATH/ssh/known_hosts
+
+# a user may not name an ssh host
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+! usoft repo import copy2 ssh://importer@localhost:$SSH_PORT/source
+stderr 'unauthorized'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

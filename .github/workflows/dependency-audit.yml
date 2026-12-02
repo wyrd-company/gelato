@@ -1,0 +1,54 @@
+name: dependency audit
+
+on:
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - packages/gelato-messages/package.json
+      - packages/gelato-messages/package-lock.json
+      - .github/workflows/dependency-audit.yml
+      - scripts/check-govulncheck.py
+      - scripts/govulncheck-exceptions.json
+      - packages/gelato-messages/.npmrc
+      - Dockerfile
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - packages/gelato-messages/package.json
+      - packages/gelato-messages/package-lock.json
+      - .github/workflows/dependency-audit.yml
+      - scripts/check-govulncheck.py
+      - scripts/govulncheck-exceptions.json
+      - packages/gelato-messages/.npmrc
+      - Dockerfile
+  schedule:
+    - cron: '0 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+      - name: Install scanner and select the release image toolchain
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          image=$(awk 'NR == 1 && $1 == "FROM" {print $2}' Dockerfile)
+          test -n "$image"
+          version=$(docker run --rm --entrypoint go "$image" version | awk '{print $3}')
+          echo "GOTOOLCHAIN=$version" >> "$GITHUB_ENV"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: python3 scripts/check-govulncheck.py
+      - run: npm audit
+        working-directory: packages/gelato-messages

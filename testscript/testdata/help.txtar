@@ -1,5 +1,5 @@
 # vi: set ft=conf
-[windows] dos2unix help.txt
+[windows] dos2unix help.txt create-help.txt
 
 # start soft serve
 exec soft serve --sync-hooks &
@@ -8,6 +8,8 @@ ensureserverrunning SSH_PORT
 
 soft --help
 cmpenv stdout help.txt
+soft repo create --help
+cmp stdout create-help.txt
 
 # stop the server
 [windows] stopserver
@@ -31,6 +33,18 @@ Available Commands:
   user                 Manage users
 
 Flags:
-  -h, --help   help for this command
+  -h, --help[=true|false]   help for this command
 
 Use "ssh -p $SSH_PORT localhost [command] --help" for more information about a command.
+-- create-help.txt --
+Create a new repository
+
+Usage:
+   repo create REPOSITORY [flags]
+
+Flags:
+  -d, --description string     set the repository description
+  -h, --help[=true|false]      help for create
+  -H, --hidden[=true|false]    hide the repository from the UI
+  -n, --name string            set the project name
+  -p, --private[=true|false]   make the repository private

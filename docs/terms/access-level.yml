@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Access level
+description: The permission a user has for all repositories or for a specific repository, expressed as no access, read-only, read-write, or admin.

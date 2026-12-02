@@ -1,0 +1,133 @@
+{
+  "$schema": "https://intentional.foo/schemas/release-model/1",
+  "paths": {
+    "config": ".intentional/config.yml",
+    "intents": ".intentional/intents",
+    "model": ".intentional/release-model.json"
+  },
+  "release_groups": {
+    "fixed": [],
+    "linked": []
+  },
+  "release_units": {
+    "gelato": {
+      "changelog": "CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "go"
+      ],
+      "path": ".",
+      "projections": [
+        {
+          "adapter": "go",
+          "file": "go.mod",
+          "generic": false,
+          "mode": "none",
+          "native_identity": "github.com/wyrd-company/gelato",
+          "workspace_file": "go.mod"
+        },
+        {
+          "adapter": "yaml",
+          "file": "/docs/user/docs.yml",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/products/gelato/version",
+          "workspace_file": "docs/user/docs.yml"
+        }
+      ],
+      "release_record": "required",
+      "sources": [
+        {
+          "detector": "go-module",
+          "path": "go.mod"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    },
+    "gelato-docs": {
+      "changelog": "docs/user/CHANGELOG.md",
+      "depends_on": [
+        "gelato"
+      ],
+      "disposition": "managed",
+      "ecosystems": [],
+      "path": "docs/user",
+      "projections": [
+        {
+          "adapter": "yaml",
+          "file": "/docs/user/docs.yml",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/products/gelato/docs-version",
+          "workspace_file": "docs/user/docs.yml"
+        }
+      ],
+      "release_record": "none",
+      "sources": [],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    },
+    "gelato-messages": {
+      "changelog": "packages/gelato-messages/CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "npm"
+      ],
+      "path": "packages/gelato-messages",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "@wyrd-company/gelato-messages",
+          "workspace_file": "packages/gelato-messages/package.json"
+        },
+        {
+          "adapter": "json",
+          "file": "package-lock.json",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/version",
+          "workspace_file": "packages/gelato-messages/package-lock.json"
+        },
+        {
+          "adapter": "json",
+          "file": "package-lock.json",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/packages//version",
+          "workspace_file": "packages/gelato-messages/package-lock.json"
+        }
+      ],
+      "release_record": "required",
+      "sources": [
+        {
+          "detector": "npm-package",
+          "path": "packages/gelato-messages/package.json"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    }
+  },
+  "workspace_tags": {}
+}

@@ -1,8 +1,6 @@
 # vi: set ft=conf
 
-[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt
-
-skip 'breaks with git-lfs 3.5.1'
+[windows] dos2unix err1.txt err2.txt err3.txt errauth.txt errrepo.txt download-bad-oid.pkt upload-bad-oid.pkt write.pkt check.pkt locks.pkt unlock.pkt
 
 # enable ssh lfs transfer
 env SOFT_SERVE_LFS_SSH_ENABLED=true
@@ -39,10 +37,76 @@ cmp stderr errauth.txt
 cmp stderr err1.txt
 ! usoft git-lfs-transfer repo1p
 cmp stderr err2.txt
+# a private repository the user cannot read answers like a missing one
 ! usoft git-lfs-transfer repo1p download
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
 ! usoft git-lfs-transfer repo1p upload
-cmp stderr errauth.txt
+cmp stderr errrepo.txt
+! usoft git-lfs-transfer foobar download
+cmp stderr errrepo.txt
+! usoft git-lfs-transfer foobar upload
+cmp stderr errrepo.txt
+
+# Object IDs that are not SHA-256 hex digests are refused before storage is
+# used: batch and get-object answer 400, verify-object answers 409.
+soft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+soft git-lfs-transfer repo1 upload <upload-bad-oid.pkt
+stdout -count=1 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+stdout -count=1 'status 409\n0001[0-9a-f]{4}invalid OID format\n0000'
+usoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+
+# Each command in a transfer session needs the caller's access to the
+# repository, whatever operation the session was opened for: storing an
+# object or taking a lock needs write access. These callers can only read
+# repo1: a user, a key that belongs to no user, and a keyless login.
+usoft git-lfs-transfer repo1 download <write.pkt
+stdout -count=2 'status 403\n0001[0-9a-f]{4}error: forbidden: write access required\n0000'
+soft2 git-lfs-transfer repo1 download <write.pkt
+stdout -count=2 'status 403\n0001[0-9a-f]{4}error: forbidden: write access required\n0000'
+ksoft git-lfs-transfer repo1 download <write.pkt
+stdout -count=2 'status 403\n0001[0-9a-f]{4}error: forbidden: write access required\n0000'
+
+# nothing was stored and nobody holds a lock
+soft git-lfs-transfer repo1 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 noop\n'
+stdout 'status 404\n'
+! stdout 'lock [0-9]+\n'
+
+# A user with write access stores objects and takes, lists and removes their
+# own lock. Lock 1 is the first lock this server records.
+soft repo create repo3
+soft repo collab add repo3 foo read-write
+usoft git-lfs-transfer repo3 upload <write.pkt
+# put-object answers 200, right after the version answer
+stdout 'status 200\n00010000[0-9a-f]{4}status 200\n0000'
+stdout 'status 201\n[0-9a-f]{4}id=1\n[0-9a-f]{4}path=assets/locked.bin\n'
+soft git-lfs-transfer repo3 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 download\n'
+stdout 'status 200\n[0-9a-f]{4}size=11\n0001[0-9a-f]{4}lfs object\n0000'
+stdout 'lock 1\n'
+# the lock is the user's own, and another user's to everyone else
+usoft git-lfs-transfer repo3 upload <locks.pkt
+stdout 'owner 1 ours\n'
+soft git-lfs-transfer repo3 upload <locks.pkt
+stdout 'owner 1 theirs\n'
+# a keyless login, which can only read, cannot remove it
+ksoft git-lfs-transfer repo3 download <unlock.pkt
+stdout 'status 404\n0001[0-9a-f]{4}lock 1 not found\n0000'
+usoft git-lfs-transfer repo3 upload <unlock.pkt
+stdout 'status 200\n[0-9a-f]{4}id=1\n'
+usoft git-lfs-transfer repo3 upload <locks.pkt
+! stdout 'lock 1\n'
+
+# With anonymous write access, a keyless login stores objects, but a lock
+# belongs to a user account and an anonymous caller has none.
+soft settings anon-access read-write
+ksoft git-lfs-transfer repo1 upload <write.pkt
+# put-object answers 200, right after the version answer
+stdout 'status 200\n00010000[0-9a-f]{4}status 200\n0000'
+stdout 'status 403\n0001[0-9a-f]{4}error: forbidden: locks need a user account on this server\n0000'
+soft settings anon-access read-only
 
 # push & create repo with some files, commits, tags...
 mkdir ./repo1
@@ -62,8 +126,18 @@ git -C repo1 push origin HEAD --tags
 # clone repo with ssh lfs-transfer
 git clone ssh://localhost:$SSH_PORT/repo1 repo1c
 exists repo1c/README.md
-exists repo1c/foo.png
-exists repo1c/bar.png
+cmp repo1c/foo.png repo1/foo.png
+cmp repo1c/bar.png repo1/bar.png
+
+# git-lfs takes, lists and removes a lock over SSH for a user with write
+# access; a user with read access cannot take one
+git -C repo1 lfs lock foo.png
+git -C repo1 lfs locks
+stdout 'foo.png'
+! ugit -C repo1c lfs lock bar.png
+git -C repo1 lfs unlock foo.png
+git -C repo1 lfs locks
+! stdout 'foo.png'
 
 # stop the server
 [windows] stopserver
@@ -76,3 +150,42 @@ Error: accepts 2 arg(s), received 1
 Error: invalid request
 -- errauth.txt --
 Error: you are not authorized to do this
+-- errrepo.txt --
+Error: invalid repo
+-- download-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000050get-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+00000009quit
+-- upload-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000053verify-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+000bsize=2
+00000009quit
+-- write.pkt --
+000eversion 1
+00000050put-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+000csize=11
+0001000flfs object
+00000009lock
+001bpath=assets/locked.bin
+001erefname=refs/heads/master
+00000009quit
+-- check.pkt --
+000eversion 1
+0000000abatch
+0001004824c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11
+00000050get-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+0000000elist-lock
+00000009quit
+-- locks.pkt --
+000eversion 1
+0000000elist-lock
+00000009quit
+-- unlock.pkt --
+000eversion 1
+0000000dunlock 1
+00000009quit

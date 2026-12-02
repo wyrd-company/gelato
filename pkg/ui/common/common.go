@@ -5,8 +5,7 @@ import (
 	"fmt"
 
 	"charm.land/log/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/charmbracelet/ssh"
+	"charm.land/ssh"
 	zone "github.com/lrstanley/bubblezone/v2"
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/backend"
@@ -102,20 +101,6 @@ func (c *Common) CloneCmd(publicURL, name string) string {
 		return ""
 	}
 	return fmt.Sprintf("git clone %s", RepoURL(publicURL, name))
-}
-
-// IsFileMarkdown returns true if the file is markdown.
-// It uses chroma lexers to analyze and determine the language.
-func IsFileMarkdown(content, ext string) bool {
-	var lang string
-	lexer := lexers.Match(ext)
-	if lexer == nil {
-		lexer = lexers.Analyse(content)
-	}
-	if lexer != nil && lexer.Config() != nil {
-		lang = lexer.Config().Name
-	}
-	return lang == "markdown"
 }
 
 // ScrollPercent returns a string representing the scroll percentage of the

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"time"
 
@@ -54,6 +55,14 @@ func (s *HTTPServer) ListenAndServe() error {
 		return s.Server.ListenAndServeTLS("", "")
 	}
 	return s.Server.ListenAndServe()
+}
+
+// Serve serves HTTP on an open listener.
+func (s *HTTPServer) Serve(listener net.Listener) error {
+	if s.Server.TLSConfig != nil {
+		return s.Server.ServeTLS(listener, "", "")
+	}
+	return s.Server.Serve(listener)
 }
 
 // Shutdown gracefully shuts down the HTTP server.

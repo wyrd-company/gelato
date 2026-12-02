@@ -1,0 +1,34 @@
+# vi: set ft=conf
+
+[windows] dos2unix repo-admin.txt server-admin.txt
+
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+rasoft info
+cmp stdout repo-admin.txt
+! stderr .
+
+csoft info
+cmp stdout server-admin.txt
+! stderr .
+
+[windows] stopserver
+[windows] ! stderr .
+
+-- repo-admin.txt --
+Username: certrepoadmin
+Admin: false
+Principals:
+  "user:certrepoadmin"
+  "repo:false:admin"
+  "repo:read-write:admin"
+-- server-admin.txt --
+Username: certadmin
+Admin: true
+Principals:
+  "user:certadmin"
+  "role:admin"

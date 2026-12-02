@@ -1,0 +1,99 @@
+# vi: set ft=conf
+
+# Certificate authentication: repositories created by pushing to a new name.
+# See wyrd-company/gelato#28.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# an admin certificate creates repo1 by pushing to it
+mkdir repo1
+cgit -C repo1 init -b main
+mkfile ./repo1/README.md '# Hello'
+cgit -C repo1 add README.md
+cgit -C repo1 commit -m 'first'
+cgit -C repo1 remote add origin ssh://localhost:$SSH_PORT/repo1
+cgit -C repo1 push origin HEAD
+csoft repo info repo1
+cmp stdout repo1-info.txt
+
+# a repository created by pushing is public and not hidden
+csoft repo private repo1
+stdout 'false'
+csoft repo hidden repo1
+stdout 'false'
+
+# the admin certificate clones it, pushes again and lists it
+cgit clone ssh://localhost:$SSH_PORT/repo1 repo1-clone
+exists repo1-clone/README.md
+mkfile ./repo1-clone/SECOND.md 'second'
+cgit -C repo1-clone add SECOND.md
+cgit -C repo1-clone commit -m 'second'
+cgit -C repo1-clone push origin HEAD
+csoft repo tree repo1
+stdout 'SECOND.md'
+csoft repo list
+stdout 'repo1'
+
+# a certificate with write access to writer-repo creates it by pushing
+mkdir writer-repo
+wgit -C writer-repo init -b main
+mkfile ./writer-repo/README.md '# Writer'
+wgit -C writer-repo add README.md
+wgit -C writer-repo commit -m 'first'
+wgit -C writer-repo remote add origin ssh://localhost:$SSH_PORT/writer-repo
+wgit -C writer-repo push origin HEAD
+wsoft repo tree writer-repo
+stdout 'README.md'
+
+# it cannot create a repository its principals do not name
+mkdir other-repo
+wgit -C other-repo init -b main
+mkfile ./other-repo/README.md '# Other'
+wgit -C other-repo add README.md
+wgit -C other-repo commit -m 'first'
+wgit -C other-repo remote add origin ssh://localhost:$SSH_PORT/other-repo
+! wgit -C other-repo push origin HEAD
+! csoft repo info other-repo
+stderr 'repository not found'
+
+# a certificate with read access only cannot create one by pushing
+! rgit -C other-repo push ssh://localhost:$SSH_PORT/repo1-copy HEAD
+! csoft repo info repo1-copy
+stderr 'repository not found'
+
+# a certificate with global read-write access creates any repository by pushing
+gwgit -C other-repo push origin HEAD
+csoft repo tree other-repo
+stdout 'README.md'
+gwsoft repo delete other-repo
+
+# the repositories created by pushing are renamed and deleted
+wsoft repo rename writer-repo writer-repo-renamed
+wsoft repo delete writer-repo-renamed
+csoft repo rename repo1 repo1-renamed
+csoft repo delete repo1-renamed
+csoft repo list
+! stdout .
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .
+
+-- repo1-info.txt --
+Project Name:
+Repository: repo1
+Description:
+Private: false
+Hidden: false
+Mirror: false
+Default Branch: main
+Branches:
+  - main

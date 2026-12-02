@@ -1,0 +1,17 @@
+[windows] skip 'Git server hooks are shell scripts'
+
+exec soft serve &
+ensureserverrunning HTTP_PORT
+soft user create user1 -k "$USER1_AUTHORIZED_KEY"
+usoft token create 'push'
+cp stdout tokenfile
+envfile TOKEN=tokenfile
+
+git init work
+git -C work commit --allow-empty -m 'the commit author is not the pusher'
+git -C work push http://$TOKEN@localhost:$HTTP_PORT/events.git HEAD:main
+expect-event branch.created events refs/heads/main user1
+
+git -C work tag v1
+git -C work push http://$TOKEN@localhost:$HTTP_PORT/events.git refs/tags/v1
+expect-event repository.tagged events refs/tags/v1 user1

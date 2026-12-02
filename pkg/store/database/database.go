@@ -22,6 +22,7 @@ type datastore struct {
 	*lfsStore
 	*accessTokenStore
 	*webhookStore
+	*repositoryChangeStore
 }
 
 // New returns a new store.Store database.
@@ -41,6 +42,8 @@ func New(ctx context.Context, db *db.DB) store.Store {
 		collabStore:      &collabStore{},
 		lfsStore:         &lfsStore{},
 		accessTokenStore: &accessTokenStore{},
+
+		repositoryChangeStore: &repositoryChangeStore{},
 	}
 
 	return s

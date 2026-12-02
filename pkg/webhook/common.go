@@ -1,6 +1,13 @@
 package webhook
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
+)
 
 // EventPayload is a webhook event payload.
 type EventPayload interface {
@@ -92,4 +99,33 @@ type Commit struct {
 	Committer Author `json:"committer" url:"committer"`
 	// Timestamp is the commit timestamp.
 	Timestamp time.Time `json:"timestamp" url:"timestamp"`
+}
+
+// sender returns the sender of an event that user caused: the user's ID and
+// username. A user authenticated with an OpenBao SSH certificate has a
+// negative ID. A caller with no stored user, such as the holder of a
+// configured admin key that belongs to no user, has an empty sender (ID 0 and
+// no username).
+func sender(user proto.User) User {
+	if user == nil {
+		return User{}
+	}
+
+	return User{ID: user.ID(), Username: user.Username()}
+}
+
+// repositoryOwner returns the owner of repo for an event payload. A
+// repository created by a user authenticated with an OpenBao SSH certificate
+// has no owning user, and its payload owner is left empty (ID 0).
+func repositoryOwner(ctx context.Context, repo proto.Repository) (User, error) {
+	if repo.UserID() <= 0 {
+		return User{}, nil
+	}
+
+	owner, err := store.FromContext(ctx).GetUserByID(ctx, db.FromContext(ctx), repo.UserID())
+	if err != nil {
+		return User{}, db.WrapError(err)
+	}
+
+	return User{ID: owner.ID, Username: owner.Username}, nil
 }

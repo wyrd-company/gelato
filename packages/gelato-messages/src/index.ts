@@ -89,10 +89,7 @@ export interface RepoTagRequest extends AdminRequestBase {
 }
 
 export type AdminRequest =
-  | RepoCreateRequest
-  | RepoRenameRequest
-  | RepoBranchRequest
-  | RepoTagRequest;
+  RepoCreateRequest | RepoRenameRequest | RepoBranchRequest | RepoTagRequest;
 
 export interface SignedEnvelopeInput {
   request: AdminRequest;
@@ -121,6 +118,7 @@ export interface RepositoryEvent {
   tag?: string;
   oldSha?: string;
   newSha?: string;
+  /** Authenticated account or SSH certificate username. Omitted for scheduled mirror pulls. */
   actor?: string;
   timestamp: string;
 }
@@ -149,7 +147,9 @@ export function encodeAdminResponse(response: AdminResponse): Uint8Array {
   return encode(response);
 }
 
-export function decodeAdminResponse<T = unknown>(data: Uint8Array): AdminResponse<T> {
+export function decodeAdminResponse<T = unknown>(
+  data: Uint8Array,
+): AdminResponse<T> {
   return decode(data) as AdminResponse<T>;
 }
 
@@ -169,7 +169,11 @@ export function adminWildcardSubject(prefix: string): string {
   return joinSubject(prefix, "admin", "repo", "*");
 }
 
-export function eventSubjects(prefix: string, eventType: RepositoryEventType, repository: string): string[] {
+export function eventSubjects(
+  prefix: string,
+  eventType: RepositoryEventType,
+  repository: string,
+): string[] {
   const repoPart = repoSubjectTokens(repository).join(".") || "_";
   return [
     joinSubject(prefix, "events", "repo", repoPart, eventType),
@@ -199,8 +203,11 @@ function encodeSubjectToken(token: string): string {
     const isDigit = byte >= 0x30 && byte <= 0x39;
     const isUpper = byte >= 0x41 && byte <= 0x5a;
     const isLower = byte >= 0x61 && byte <= 0x7a;
-    const isSafe = isDigit || isUpper || isLower || byte === 0x2d || byte === 0x5f;
-    out += isSafe ? String.fromCharCode(byte) : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    const isSafe =
+      isDigit || isUpper || isLower || byte === 0x2d || byte === 0x5f;
+    out += isSafe
+      ? String.fromCharCode(byte)
+      : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
   }
   return out || "_";
 }

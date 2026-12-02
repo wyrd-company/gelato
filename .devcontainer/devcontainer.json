@@ -1,0 +1,11 @@
+{
+  "name": "Gelato",
+  "image": "mcr.microsoft.com/devcontainers/base:3.0.14-noble@sha256:88171bb581e19bbb45db77a16a3a5475e2f9ddce025b044c2e5a69a6a1e24fa1",
+  "features": {
+    "ghcr.io/devcontainers/features/go:1.4.1": { "version": "1.27.4", "installGoTools": false },
+    "ghcr.io/devcontainers/features/node:2.1.2": { "version": "26.13.1" },
+    "ghcr.io/devcontainers/features/docker-in-docker:4.1.3": { "moby": false },
+    "ghcr.io/devcontainers-extra/features/go-task:1.0.6": { "version": "3.54.0" }
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh"
+}

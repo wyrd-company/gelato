@@ -22,8 +22,6 @@ func (*collabStore) AddCollabByUsernameAndRepo(ctx context.Context, tx db.Handle
 		return err
 	}
 
-	repo = utils.SanitizeRepo(repo)
-
 	query := tx.Rebind(`INSERT INTO collabs (access_level, user_id, repo_id, updated_at)
 			VALUES (
 				?,
@@ -48,8 +46,6 @@ func (*collabStore) GetCollabByUsernameAndRepo(ctx context.Context, tx db.Handle
 		return models.Collab{}, err
 	}
 
-	repo = utils.SanitizeRepo(repo)
-
 	err := tx.GetContext(ctx, &m, tx.Rebind(`
 		SELECT
 			collabs.*
@@ -64,11 +60,18 @@ func (*collabStore) GetCollabByUsernameAndRepo(ctx context.Context, tx db.Handle
 	return m, err
 }
 
+// GetCollabByUserIDAndRepoID implements store.CollaboratorStore.
+func (*collabStore) GetCollabByUserIDAndRepoID(ctx context.Context, tx db.Handler, userID int64, repoID int64) (models.Collab, error) {
+	var m models.Collab
+	query := tx.Rebind("SELECT * FROM collabs WHERE user_id = ? AND repo_id = ?;")
+	err := tx.GetContext(ctx, &m, query, userID, repoID)
+	return m, db.WrapError(err)
+}
+
 // ListCollabsByRepo implements store.CollaboratorStore.
 func (*collabStore) ListCollabsByRepo(ctx context.Context, tx db.Handler, repo string) ([]models.Collab, error) {
 	var m []models.Collab
 
-	repo = utils.SanitizeRepo(repo)
 	query := tx.Rebind(`
 		SELECT
 			collabs.*
@@ -87,7 +90,6 @@ func (*collabStore) ListCollabsByRepo(ctx context.Context, tx db.Handler, repo s
 func (*collabStore) ListCollabsByRepoAsUsers(ctx context.Context, tx db.Handler, repo string) ([]models.User, error) {
 	var m []models.User
 
-	repo = utils.SanitizeRepo(repo)
 	query := tx.Rebind(`
 		SELECT
 			users.*
@@ -110,7 +112,6 @@ func (*collabStore) RemoveCollabByUsernameAndRepo(ctx context.Context, tx db.Han
 		return err
 	}
 
-	repo = utils.SanitizeRepo(repo)
 	query := tx.Rebind(`
 		DELETE FROM
 			collabs

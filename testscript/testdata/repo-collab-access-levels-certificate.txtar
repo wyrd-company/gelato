@@ -1,0 +1,78 @@
+# vi: set ft=conf
+
+# Certificate authentication: collaborator changes are limited to the
+# access level the certificate's principals give on the repository. Each
+# check has its own fixtures, so each result stands on its own.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# Collaborators are database users, which are created before certificate
+# authentication is turned on.
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft user create boss
+soft user create chief
+soft user create director
+soft user create newcomer
+soft user create recruit
+soft user create auditor
+soft user create peer
+soft user create helper
+soft repo create repo1 --private
+soft repo collab add repo1 boss admin-access
+soft repo collab add repo1 chief admin-access
+soft repo collab add repo1 director admin-access
+soft repo create false --private
+soft repo collab add false boss admin-access
+stopserver
+ensureservernotrunning SSH_PORT
+
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+# A repository write principal gives levels up to read-write, and cannot
+# give admin access or remove an admin collaborator.
+! wsoft repo collab add repo1 newcomer admin-access
+stderr 'cannot change access above your own access level'
+! wsoft repo collab remove repo1 boss
+stderr 'cannot change access above your own access level'
+wsoft repo collab add repo1 peer read-only
+wsoft repo collab remove repo1 peer
+wsoft repo collab add repo1 peer read-write
+
+# A global write principal is held to the same level.
+! gwsoft repo collab add repo1 recruit admin-access
+stderr 'cannot change access above your own access level'
+! gwsoft repo collab remove repo1 chief
+stderr 'cannot change access above your own access level'
+gwsoft repo collab add repo1 helper read-only
+
+# A read principal cannot manage collaborators at all.
+! rsoft repo collab add repo1 recruit read-only
+stderr 'unauthorized'
+
+csoft repo collab list repo1
+stdout '^boss$'
+stdout '^chief$'
+stdout '^peer$'
+stdout '^helper$'
+! stdout newcomer
+! stdout recruit
+
+# A repository admin principal gives admin access and removes an admin
+# collaborator.
+rasoft repo collab add false newcomer admin-access
+rasoft repo collab remove false boss
+csoft repo collab list false
+stdout '^newcomer$'
+! stdout boss
+
+# The admin role changes any entry.
+csoft repo collab add repo1 auditor admin-access
+csoft repo collab remove repo1 director
+csoft repo collab list repo1
+stdout '^auditor$'
+! stdout director

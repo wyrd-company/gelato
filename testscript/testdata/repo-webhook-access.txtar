@@ -1,0 +1,238 @@
+# vi: set ft=conf
+
+# Webhook and webhook delivery commands require admin access to the
+# repository they name: its owner, its admin collaborators and server
+# admins. Each refusal has its own fixtures, so a command that is wrongly
+# allowed fails its own case and leaves the later cases intact.
+
+new-webhook WH
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+# user3 owns the private repository hooked. mallory administers it, user1
+# writes to it and user2 reads it. user4 owns user4-repo and administers
+# side-repo, and has no access to hooked.
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+soft user create user2 --key "$USER2_AUTHORIZED_KEY"
+soft user create user3 --key "$USER3_AUTHORIZED_KEY"
+soft user create user4 --key "$USER4_AUTHORIZED_KEY"
+soft user create mallory --key "$ADMIN2_AUTHORIZED_KEY"
+u3soft repo create hooked --private
+u3soft repo collab add hooked mallory admin-access
+u3soft repo collab add hooked user1 read-write
+u3soft repo collab add hooked user2 read-only
+u4soft repo create user4-repo
+u3soft repo create side-repo
+u3soft repo collab add side-repo user4 admin-access
+
+# Webhook 1 receives pushes. Webhooks 2 to 9 never fire and are there to
+# be changed and deleted. An update changes the events, because one that
+# leaves them unchanged fails on its own.
+u3soft repo webhook create hooked $WH -e push
+u3soft repo webhook create hooked https://93.184.216.34/hook-2 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-3 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-4 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-5 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-6 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-7 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-8 -e branch_tag_delete
+u3soft repo webhook create hooked https://93.184.216.34/hook-9 -e branch_tag_delete
+u3soft repo webhook list hooked
+stdout 'hook-9'
+
+# A push records a delivery for webhook 1.
+git clone ssh://localhost:$SSH_PORT/hooked hooked
+mkfile ./hooked/README.md 'hooked'
+git -C hooked add -A
+git -C hooked commit -m 'first'
+git -C hooked push origin HEAD
+u3soft repo webhook deliveries list hooked 1
+stdout '✅.*push'
+envmatch DELIVERY '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+
+# A read-write collaborator is refused.
+! usoft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! usoft repo webhook create hooked https://93.184.216.34/by-usoft-1 -e collaborator
+stderr '^Error: unauthorized$'
+! usoft repo webhook update hooked 2 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! usoft repo webhook delete hooked 2
+stderr '^Error: unauthorized$'
+! usoft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! usoft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! usoft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A read-only collaborator is refused.
+! u2soft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! u2soft repo webhook create hooked https://93.184.216.34/by-u2soft-1 -e collaborator
+stderr '^Error: unauthorized$'
+! u2soft repo webhook update hooked 3 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! u2soft repo webhook delete hooked 3
+stderr '^Error: unauthorized$'
+! u2soft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! u2soft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! u2soft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# A user with no access to the repository is refused, with the answer for a
+# repository that does not exist.
+! u4soft repo webhook list hooked
+stderr '^Error: repository not found$'
+! u4soft repo webhook create hooked https://93.184.216.34/by-u4soft-1 -e collaborator
+stderr '^Error: repository not found$'
+! u4soft repo webhook update hooked 4 --active false -e branch_tag_create
+stderr '^Error: repository not found$'
+! u4soft repo webhook delete hooked 4
+stderr '^Error: repository not found$'
+! u4soft repo webhook deliveries list hooked 1
+stderr '^Error: repository not found$'
+! u4soft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: repository not found$'
+! u4soft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: repository not found$'
+
+# Anonymous callers, with a key that has no account and without a key, are
+# refused.
+! xsoft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! xsoft repo webhook create hooked https://93.184.216.34/by-xsoft-1 -e collaborator
+stderr '^Error: unauthorized$'
+! xsoft repo webhook update hooked 5 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! xsoft repo webhook delete hooked 5
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! ksoft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! ksoft repo webhook create hooked https://93.184.216.34/by-ksoft-1 -e collaborator
+stderr '^Error: unauthorized$'
+! ksoft repo webhook update hooked 6 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! ksoft repo webhook delete hooked 6
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+
+# Administering another repository does not reach this repository's
+# webhooks, whether by owning it or as its admin collaborator.
+! u4soft repo webhook deliveries list user4-repo 1
+! stdout $DELIVERY
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook deliveries get user4-repo 1 $DELIVERY
+! stdout .
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook deliveries redeliver user4-repo 1 $DELIVERY
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook update user4-repo 7 --active false -e branch_tag_create
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook delete user4-repo 7
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook deliveries list side-repo 1
+! stdout $DELIVERY
+stderr '^Error: sql: no rows in result set$'
+! u4soft repo webhook deliveries get side-repo 1 $DELIVERY
+! stdout .
+stderr '^Error: sql: no rows in result set$'
+
+# Anonymous callers stay refused when anonymous access is admin-access on a
+# public repository.
+soft settings anon-access admin-access
+soft repo private hooked false
+! xsoft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! xsoft repo webhook create hooked https://93.184.216.34/by-xsoft-2 -e collaborator
+stderr '^Error: unauthorized$'
+! xsoft repo webhook update hooked 8 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! xsoft repo webhook delete hooked 8
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! xsoft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! ksoft repo webhook list hooked
+stderr '^Error: unauthorized$'
+! ksoft repo webhook create hooked https://93.184.216.34/by-ksoft-2 -e collaborator
+stderr '^Error: unauthorized$'
+! ksoft repo webhook update hooked 9 --active false -e branch_tag_create
+stderr '^Error: unauthorized$'
+! ksoft repo webhook delete hooked 9
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries list hooked 1
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries get hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+! ksoft repo webhook deliveries redeliver hooked 1 $DELIVERY
+stderr '^Error: unauthorized$'
+soft settings anon-access read-only
+soft repo private hooked true
+
+# Nothing changed: no webhook was added, updated or deleted, and webhook 1
+# has its one delivery.
+soft repo webhook list hooked
+stdout '/webhook│push *│true'
+stdout -count=8 'hook-[2-9] *│branch_tag_delete *│true'
+! stdout 'collaborator'
+! stdout 'false'
+soft repo webhook deliveries list hooked 1
+stdout -count=1 '✅'
+
+# The owner manages the webhooks.
+u3soft repo webhook create hooked https://93.184.216.34/by-owner -e collaborator
+u3soft repo webhook update hooked 2 --active false -e branch_tag_create
+u3soft repo webhook delete hooked 3
+u3soft repo webhook list hooked
+stdout 'by-owner *│collaborator'
+stdout 'hook-2 *│branch_tag_create *│false'
+! stdout 'hook-3 *│'
+u3soft repo webhook deliveries get hooked 1 $DELIVERY
+stdout 'Event: push'
+u3soft repo webhook deliveries redeliver hooked 1 $DELIVERY
+u3soft repo webhook deliveries list hooked 1
+stdout -count=2 '✅'
+
+# So do an admin collaborator and a server admin.
+soft2 repo webhook list hooked
+stdout '/webhook│push'
+soft2 repo webhook update hooked 4 --active false -e branch_tag_create
+soft2 repo webhook delete hooked 5
+soft2 repo webhook deliveries list hooked 1
+stdout $DELIVERY
+soft2 repo webhook deliveries get hooked 1 $DELIVERY
+stdout 'Event: push'
+soft2 repo webhook deliveries redeliver hooked 1 $DELIVERY
+soft repo webhook delete hooked 6
+soft repo webhook deliveries get hooked 1 $DELIVERY
+stdout 'Event: push'
+soft repo webhook list hooked
+stdout 'hook-4 *│branch_tag_create *│false'
+! stdout 'hook-5 *│'
+! stdout 'hook-6 *│'
+
+# user4 administers side-repo.
+u4soft repo webhook create side-repo https://93.184.216.34/side -e collaborator
+u4soft repo webhook list side-repo
+stdout '/side *│collaborator'
+
+[windows] stopserver
+[windows] ! stderr .

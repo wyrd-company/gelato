@@ -1,0 +1,26 @@
+# vi: set ft=conf
+
+# Certificate authentication: server settings require the server-admin
+# role; repository admin principals do not grant it.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+! rasoft settings allow-keyless false
+stderr '^Error: unauthorized$'
+! rasoft settings anon-access read-write
+stderr '^Error: unauthorized$'
+! rasoft user list
+stderr 'unknown command "user"'
+
+csoft settings allow-keyless false
+csoft settings allow-keyless
+stdout '^false$'
+csoft settings anon-access read-write
+csoft settings anon-access
+stdout '^read-write$'

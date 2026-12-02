@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Admin response
+description: Gelato's reply to an admin command, reporting success or failure and any result.

@@ -1,0 +1,3 @@
+$schema: https://refinery.systems/ontology/term
+title: Mirror
+description: A Gelato repository imported with the intent to keep its refs in sync with the source remote.

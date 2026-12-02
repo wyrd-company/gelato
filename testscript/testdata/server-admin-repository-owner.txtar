@@ -1,0 +1,51 @@
+# vi: set ft=conf
+
+# User commands and server settings require server-admin access, which
+# repository owners do not have. Each command has its own fixtures, and the
+# cases that would change the caller's own access run last, so each refusal
+# is checked on its own.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create developer --key "$USER1_AUTHORIZED_KEY"
+soft user create shared-info
+soft user create shared-add-key
+soft user create shared-remove-key --key "$ADMIN2_AUTHORIZED_KEY"
+soft user create shared-rename
+soft user create shared-delete
+
+usoft repo create shared-info --private
+usoft repo create shared-add-key --private
+usoft repo create shared-remove-key --private
+usoft repo create shared-rename --private
+usoft repo create shared-delete --private
+usoft repo create shared-create --private
+usoft repo create false --private
+usoft repo create read-write --private
+usoft repo create developer --private
+
+! usoft user info shared-info
+stderr '^Error: unauthorized$'
+! usoft user add-pubkey shared-add-key "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user remove-pubkey shared-remove-key "$ADMIN2_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user set-username shared-rename shared-renamed
+stderr '^Error: unauthorized$'
+! usoft user delete shared-delete
+stderr '^Error: unauthorized$'
+! usoft user create shared-create
+stderr '^Error: unauthorized$'
+! usoft settings allow-keyless false
+stderr '^Error: unauthorized$'
+! usoft settings anon-access read-write
+stderr '^Error: unauthorized$'
+! usoft user set-admin developer true
+stderr '^Error: unauthorized$'
+
+# The owner still administers the repository.
+usoft repo webhook list shared-info
+
+[windows] stopserver
+[windows] ! stderr .

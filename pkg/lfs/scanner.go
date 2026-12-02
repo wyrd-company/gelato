@@ -14,7 +14,14 @@ import (
 	"github.com/wyrd-company/gelato/git"
 )
 
-// SearchPointerBlobs scans the whole repository for LFS pointer files
+// SearchPointerBlobs scans the whole repository for LFS pointer files and
+// sends each it finds on pointerChan. It closes both channels when it ends.
+//
+// A search that does not end normally reports why on errChan, which must
+// have room for one error: a failed git rev-list, or ctx's error when ctx
+// ended before the search was done. A search stopped by its context ends
+// early, so what it sent is not every pointer; the caller must not take it
+// as complete.
 func SearchPointerBlobs(ctx context.Context, repo *git.Repository, pointerChan chan<- PointerBlob, errChan chan<- error) {
 	basePath := repo.Path
 
@@ -44,6 +51,15 @@ func SearchPointerBlobs(ctx context.Context, repo *git.Repository, pointerChan c
 	go blobsFromRevListObjects(revListReader, shasToCheckWriter, &wg)
 	go revListAllObjects(ctx, revListWriter, &wg, basePath, errChan)
 	wg.Wait()
+
+	// The git commands and the readers stop quietly when ctx ends, so the
+	// search says so itself, unless an error is already reported.
+	if err := ctx.Err(); err != nil {
+		select {
+		case errChan <- fmt.Errorf("searching for LFS pointers: %w", err):
+		default:
+		}
+	}
 
 	close(pointerChan)
 	close(errChan)
@@ -98,7 +114,13 @@ loop:
 			continue
 		}
 
-		pointerChan <- PointerBlob{Hash: sha, Pointer: pointer}
+		// The caller may stop reading and cancel the search, so the send
+		// gives way to the context.
+		select {
+		case pointerChan <- PointerBlob{Hash: sha, Pointer: pointer}:
+		case <-ctx.Done():
+			break loop
+		}
 	}
 }
 

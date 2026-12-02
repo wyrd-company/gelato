@@ -1,0 +1,142 @@
+# vi: set ft=conf
+
+# Over SSH, a caller who cannot read a repository gets the same answer from
+# the Git services for a private repository, one that cannot be read, and one
+# that does not exist.
+
+[windows] dos2unix notauthorizederr.txt invalidrepoerr.txt
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a private repository with content, and one that cannot be read because its
+# directory is gone
+soft repo create secret -p
+git clone ssh://localhost:$SSH_PORT/secret secret
+mkfile ./secret/README.md '# secret'
+git -C secret add -A
+git -C secret commit -m 'first'
+git -C secret push origin HEAD
+soft repo create broken -p
+rm $DATA_PATH/repos/broken.git
+
+# a key that belongs to no account is anonymous
+! usoft git-upload-pack secret
+cmp stderr notauthorizederr.txt
+! usoft git-upload-pack broken
+cmp stderr notauthorizederr.txt
+! usoft git-upload-pack ghost
+cmp stderr notauthorizederr.txt
+! usoft git-upload-archive secret
+cmp stderr notauthorizederr.txt
+! usoft git-upload-archive broken
+cmp stderr notauthorizederr.txt
+! usoft git-upload-archive ghost
+cmp stderr notauthorizederr.txt
+! usoft git-receive-pack secret
+cmp stderr notauthorizederr.txt
+! usoft git-receive-pack broken
+cmp stderr notauthorizederr.txt
+! usoft git-receive-pack ghost
+cmp stderr notauthorizederr.txt
+! usoft git-lfs-authenticate secret download
+cmp stderr notauthorizederr.txt
+! usoft git-lfs-authenticate broken download
+cmp stderr notauthorizederr.txt
+! usoft git-lfs-authenticate ghost download
+cmp stderr notauthorizederr.txt
+! usoft git-lfs-authenticate secret upload
+cmp stderr notauthorizederr.txt
+! usoft git-lfs-authenticate ghost upload
+cmp stderr notauthorizederr.txt
+! usoft git-upload-pack ../secret
+cmp stderr notauthorizederr.txt
+! ugit clone ssh://localhost:$SSH_PORT/secret secret_anon
+stderr 'you are not authorized to do this'
+! ugit clone ssh://localhost:$SSH_PORT/ghost ghost_anon
+stderr 'you are not authorized to do this'
+
+# also when anonymous users may write: they cannot create a repository
+soft settings anon-access read-write
+! usoft git-receive-pack secret
+cmp stderr notauthorizederr.txt
+! usoft git-receive-pack ghost
+cmp stderr notauthorizederr.txt
+soft settings anon-access read-only
+
+# a signed-in user without access
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+! usoft git-upload-pack secret
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-pack broken
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-pack ghost
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-archive secret
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-archive broken
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-archive ghost
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate secret download
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate broken download
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate ghost download
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate secret upload
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate ghost upload
+cmp stderr invalidrepoerr.txt
+! usoft git-upload-pack ../secret
+cmp stderr invalidrepoerr.txt
+! ugit clone ssh://localhost:$SSH_PORT/secret secret_user
+stderr 'invalid repo'
+
+# a push to a private repository the user cannot read is refused the same
+# way, while a push to a new name still creates it
+! usoft git-receive-pack secret
+cmp stderr invalidrepoerr.txt
+! usoft git-receive-pack broken
+cmp stderr invalidrepoerr.txt
+ugit -C secret push ssh://localhost:$SSH_PORT/newname HEAD
+usoft repo list
+stdout 'newname'
+! stdout 'ghost'
+
+# a collaborator with no access is answered like any other user
+soft repo collab add secret user1 no-access
+! usoft git-upload-pack secret
+cmp stderr invalidrepoerr.txt
+! usoft git-lfs-authenticate secret download
+cmp stderr invalidrepoerr.txt
+! usoft git-receive-pack secret
+cmp stderr invalidrepoerr.txt
+soft repo collab remove secret user1
+
+# the owner gets the same answer for a repository that cannot be read
+! soft git-upload-pack broken
+cmp stderr invalidrepoerr.txt
+! soft git-receive-pack broken
+cmp stderr invalidrepoerr.txt
+
+# a reader is still told they cannot write
+soft repo collab add secret user1 read-only
+usoft git-lfs-authenticate secret download
+stdout '.*Bearer.*'
+! usoft git-lfs-authenticate secret upload
+cmp stderr notauthorizederr.txt
+! usoft git-receive-pack secret
+cmp stderr notauthorizederr.txt
+
+# stop the server; the last command must succeed so stderr is clean
+soft repo list
+[windows] stopserver
+[windows] ! stderr .
+
+-- notauthorizederr.txt --
+Error: you are not authorized to do this
+-- invalidrepoerr.txt --
+Error: invalid repo

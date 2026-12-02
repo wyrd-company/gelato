@@ -112,14 +112,14 @@ func (*lfsStore) GetLFSLockForUserPath(ctx context.Context, tx db.Handler, repoI
 }
 
 // GetLFSLockByID implements store.LFSStore.
-func (*lfsStore) GetLFSLockByID(ctx context.Context, tx db.Handler, id int64) (models.LFSLock, error) {
+func (*lfsStore) GetLFSLockByID(ctx context.Context, tx db.Handler, repoID int64, id int64) (models.LFSLock, error) {
 	var lock models.LFSLock
 	query := tx.Rebind(`
 		SELECT *
 		FROM lfs_locks
-		WHERE lfs_locks.id = ?;
+		WHERE id = ? AND repo_id = ?;
 	`)
-	err := tx.GetContext(ctx, &lock, query, id)
+	err := tx.GetContext(ctx, &lock, query, id, repoID)
 	return lock, db.WrapError(err)
 }
 
@@ -158,6 +158,14 @@ func (*lfsStore) DeleteLFSLock(ctx context.Context, tx db.Handler, repoID int64,
 // CreateLFSObject implements store.LFSStore.
 func (*lfsStore) CreateLFSObject(ctx context.Context, tx db.Handler, repoID int64, oid string, size int64) error {
 	query := tx.Rebind(`INSERT INTO lfs_objects (repo_id, oid, size, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP);`)
+	_, err := tx.ExecContext(ctx, query, repoID, oid, size)
+	return db.WrapError(err)
+}
+
+// PutLFSObject implements store.LFSStore.
+func (*lfsStore) PutLFSObject(ctx context.Context, tx db.Handler, repoID int64, oid string, size int64) error {
+	query := tx.Rebind(`INSERT INTO lfs_objects (repo_id, oid, size, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT (oid, repo_id) DO UPDATE SET size = excluded.size, updated_at = CURRENT_TIMESTAMP;`)
 	_, err := tx.ExecContext(ctx, query, repoID, oid, size)
 	return db.WrapError(err)
 }

@@ -1,0 +1,105 @@
+# vi: set ft=conf
+
+# Certificate authentication: repositories created by importing a remote.
+# See wyrd-company/gelato#28.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for the SSH and HTTP servers to start
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+
+# a certificate without an access principal cannot import
+! nsoft repo import repo1 https://github.com/charmbracelet/wizard-tutorial.git
+stderr 'unauthorized'
+
+# a failed import returns an error and leaves nothing behind; nothing
+# listens on port 1 of the loopback address
+! csoft repo import broken ssh://git@127.0.0.1:1/x.git
+stderr 'import failed'
+! csoft repo info broken
+stderr 'repository not found'
+
+# an admin certificate imports a repository
+csoft repo import --private repo1 https://github.com/charmbracelet/wizard-tutorial.git
+csoft repo private repo1
+stdout 'true'
+csoft repo tree repo1
+stdout 'README.md'
+
+# it clones and pushes to the imported repository
+cgit clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/CERT.md 'certificate'
+cgit -C repo1 add CERT.md
+cgit -C repo1 commit -m 'certificate'
+cgit -C repo1 push origin HEAD
+csoft repo tree repo1
+stdout 'CERT.md'
+
+# a certificate with read access to repo1 clones it but cannot push
+rgit clone ssh://localhost:$SSH_PORT/repo1 repo1-reader
+exists repo1-reader/CERT.md
+mkfile ./repo1-reader/READER.md 'reader'
+rgit -C repo1-reader add READER.md
+rgit -C repo1-reader commit -m 'reader'
+! rgit -C repo1-reader push origin HEAD
+
+# remotes on loopback addresses are refused for every certificate, admin
+# included, before anything connects to them
+! csoft repo import local-import http://localhost:$HTTP_PORT/repo1.git
+stderr 'remote must be a network URL'
+! gwsoft repo import local-import http://127.0.0.1:$HTTP_PORT/repo1.git
+stderr 'remote must be a network URL'
+! wsoft repo import writer-repo 'http://[::ffff:127.0.0.1]:'$HTTP_PORT'/repo1.git'
+stderr 'remote must be a network URL'
+! gwsoft repo import local-import 'git://127.0.0.1:'$HTTP_PORT'%2F@1.1.1.1/repo1.git'
+stderr 'remote must be a network URL'
+
+# with no allowed ssh hosts configured, only an admin certificate may name
+# an ssh host
+! gwsoft repo import ssh-import ssh://git@127.0.0.1:1/x.git
+stderr 'unauthorized'
+! wsoft repo import writer-repo git@127.0.0.1:x.git
+stderr 'unauthorized'
+! csoft repo info ssh-import
+stderr 'repository not found'
+
+# a certificate with global read-write access imports under any name
+gwsoft repo import global-import https://github.com/charmbracelet/wizard-tutorial.git
+gwsoft repo tree global-import
+stdout 'README.md'
+
+# a certificate with write access to writer-repo cannot import under another name
+! wsoft repo import other-import https://github.com/charmbracelet/wizard-tutorial.git
+stderr 'unauthorized'
+! csoft repo info other-import
+stderr 'repository not found'
+
+# but imports under the name its principal grants
+wsoft repo import writer-repo https://github.com/charmbracelet/wizard-tutorial.git
+wsoft repo tree writer-repo
+stdout 'README.md'
+
+# the importers delete what they imported
+gwsoft repo delete global-import
+wsoft repo delete writer-repo
+
+# it lists, renames and deletes the imported repository
+csoft repo list
+stdout 'repo1'
+csoft repo rename repo1 repo1-renamed
+csoft repo delete repo1-renamed
+csoft repo list
+! stdout .
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

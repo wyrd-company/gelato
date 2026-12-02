@@ -2,9 +2,7 @@ package jobs
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
+	"errors"
 	"runtime"
 	"strings"
 
@@ -12,11 +10,8 @@ import (
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
-	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/events"
-	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/messages"
-	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/sync"
 )
 
@@ -40,9 +35,13 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 	cfg := config.FromContext(ctx)
 	logger := log.FromContext(ctx).WithPrefix("jobs.mirror")
 	b := backend.FromContext(ctx)
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
 	return func() {
+		// Mirror syncs depend on the same git settings as imports.
+		if reason := b.ImportsDisabledReason(); reason != "" {
+			logger.Warn("skipping mirror sync", "reason", reason)
+			return
+		}
+
 		repos, err := b.Repositories(ctx)
 		if err != nil {
 			logger.Error("error getting repositories", "err", err)
@@ -67,31 +66,58 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 				wq.Add(name, func() {
 					repo := repo
 
-					cmds := []string{
-						"fetch --prune",         // fetch prune before updating remote
-						"remote update --prune", // update remote and prune remote refs
-					}
+					// The sync stops at the time limit, so a remote that
+					// accepts the connection and then stalls does not hold
+					// a worker. The limit covers everything that reaches
+					// the network: the checks of the remotes and the LFS
+					// endpoint, which look hostnames up, the fetches and
+					// the LFS objects.
+					limit := cfg.RemoteFetch.Limit()
+					syncCtx, cancel := context.WithTimeout(ctx, limit)
+					defer cancel()
 
-					var updateErr error
-					knownHosts := filepath.Join(cfg.DataPath, "ssh", "known_hosts")
-					if err := os.MkdirAll(filepath.Dir(knownHosts), 0o700); err != nil {
-						logger.Error("error preparing known_hosts directory", "repo", name, "err", err)
+					// The repository's name is held while the sync writes
+					// to it, so it is not renamed or deleted in between.
+					// One renamed or deleted since the list was read is
+					// skipped.
+					release, err := b.HoldRepository(syncCtx, repo)
+					if err != nil {
+						logger.Warn("skipping mirror sync: the repository changed", "repo", name, "err", err)
 						return
 					}
-					for _, c := range cmds {
-						args := strings.Split(c, " ")
-						cmd := git.NewCommand(args...).WithContext(ctx)
-						cmd.AddEnvs(
-							fmt.Sprintf(`GIT_SSH_COMMAND=ssh -o UserKnownHostsFile="%s" -o StrictHostKeyChecking=accept-new -i "%s"`,
-								knownHosts,
-								cfg.SSH.ClientKeyPath,
-							),
-						)
+					defer release()
 
-						if _, err := cmd.RunInDir(r.Path); err != nil {
-							logger.Error("error running git remote update", "repo", name, "err", err)
-							updateErr = err
+					// Check every remote before syncing, since a stored
+					// remote may predate the check at import, and fetch
+					// from those remotes by name only. A remote that
+					// cannot be checked is not fetched from.
+					policy := b.RepositoryRemotePolicy(ctx, repo)
+					mirrorSync, err := backend.PrepareMirrorSync(syncCtx, r.Path, policy)
+					if err != nil {
+						if errors.Is(syncCtx.Err(), context.DeadlineExceeded) {
+							logger.Error("mirror sync stopped at the time limit while checking its remotes", "repo", name, "limit", limit, "err", err)
+							return
 						}
+						logger.Warn("skipping mirror sync: remote not allowed", "repo", name, "err", err)
+						return
+					}
+
+					syncEnv, err := backend.RemoteGitEnv(syncCtx, cfg, r.Path, mirrorSync.Remotes...)
+					if err != nil {
+						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
+						return
+					}
+					updateErr := mirrorSync.Run(syncCtx, syncEnv)
+					if errors.Is(updateErr, backend.ErrMirrorSyncRunning) {
+						logger.Warn("skipping mirror sync: another sync of the repository is running", "repo", name)
+						return
+					}
+					if errors.Is(updateErr, context.DeadlineExceeded) {
+						logger.Error("mirror sync stopped at the time limit", "repo", name, "limit", limit, "err", updateErr)
+						return
+					}
+					if updateErr != nil {
+						logger.Error("error syncing mirror", "repo", name, "err", updateErr)
 					}
 					if updateErr == nil {
 						remote := "origin"
@@ -110,36 +136,12 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						}
 					}
 
-					if cfg.LFS.Enabled {
-						rcfg, err := r.Config()
-						if err != nil {
-							logger.Error("error getting git config", "repo", name, "err", err)
+					if err := b.FetchMirrorLFSObjects(syncCtx, repo, policy); err != nil {
+						if errors.Is(syncCtx.Err(), context.DeadlineExceeded) {
+							logger.Error("mirror sync stopped at the time limit while fetching lfs objects", "repo", name, "limit", limit, "err", err)
 							return
 						}
-
-						lfsEndpoint := rcfg.Section("lfs").Option("url")
-						if lfsEndpoint == "" {
-							// If there is no LFS url defined, means the repo
-							// doesn't use LFS and we can skip it.
-							return
-						}
-
-						ep, err := lfs.NewEndpoint(lfsEndpoint)
-						if err != nil {
-							logger.Error("error creating LFS endpoint", "repo", name, "err", err)
-							return
-						}
-
-						client := lfs.NewClient(ep)
-						if client == nil {
-							logger.Errorf("failed to create lfs client: unsupported endpoint %s", lfsEndpoint)
-							return
-						}
-
-						if err := backend.StoreRepoMissingLFSObjects(ctx, repo, dbx, datastore, client); err != nil {
-							logger.Error("failed to store missing lfs objects", "err", err, "path", r.Path)
-							return
-						}
+						logger.Error("error fetching lfs objects", "repo", name, "err", err)
 					}
 				})
 			}

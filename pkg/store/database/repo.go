@@ -6,7 +6,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/store"
-	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 type repoStore struct{}
@@ -15,7 +14,6 @@ var _ store.RepositoryStore = (*repoStore)(nil)
 
 // CreateRepo implements store.RepositoryStore.
 func (*repoStore) CreateRepo(ctx context.Context, tx db.Handler, name string, userID int64, projectName string, description string, isPrivate bool, isHidden bool, isMirror bool) error {
-	name = utils.SanitizeRepo(name)
 	values := []interface{}{
 		name, projectName, description, isPrivate, isMirror, isHidden,
 	}
@@ -34,9 +32,15 @@ func (*repoStore) CreateRepo(ctx context.Context, tx db.Handler, name string, us
 
 // DeleteRepoByName implements store.RepositoryStore.
 func (*repoStore) DeleteRepoByName(ctx context.Context, tx db.Handler, name string) error {
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("DELETE FROM repos WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, name)
+	return db.WrapError(err)
+}
+
+// DeleteRepoByID implements store.RepositoryStore.
+func (*repoStore) DeleteRepoByID(ctx context.Context, tx db.Handler, id int64) error {
+	query := tx.Rebind("DELETE FROM repos WHERE id = ?;")
+	_, err := tx.ExecContext(ctx, query, id)
 	return db.WrapError(err)
 }
 
@@ -56,10 +60,17 @@ func (*repoStore) GetUserRepos(ctx context.Context, tx db.Handler, userID int64)
 	return repos, db.WrapError(err)
 }
 
+// GetRepoByID implements store.RepositoryStore.
+func (*repoStore) GetRepoByID(ctx context.Context, tx db.Handler, id int64) (models.Repo, error) {
+	var repo models.Repo
+	query := tx.Rebind("SELECT * FROM repos WHERE id = ?;")
+	err := tx.GetContext(ctx, &repo, query, id)
+	return repo, db.WrapError(err)
+}
+
 // GetRepoByName implements store.RepositoryStore.
 func (*repoStore) GetRepoByName(ctx context.Context, tx db.Handler, name string) (models.Repo, error) {
 	var repo models.Repo
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT * FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &repo, query, name)
 	return repo, db.WrapError(err)
@@ -68,7 +79,6 @@ func (*repoStore) GetRepoByName(ctx context.Context, tx db.Handler, name string)
 // GetRepoDescriptionByName implements store.RepositoryStore.
 func (*repoStore) GetRepoDescriptionByName(ctx context.Context, tx db.Handler, name string) (string, error) {
 	var description string
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT description FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &description, query, name)
 	return description, db.WrapError(err)
@@ -77,7 +87,6 @@ func (*repoStore) GetRepoDescriptionByName(ctx context.Context, tx db.Handler, n
 // GetRepoIsHiddenByName implements store.RepositoryStore.
 func (*repoStore) GetRepoIsHiddenByName(ctx context.Context, tx db.Handler, name string) (bool, error) {
 	var isHidden bool
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT hidden FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &isHidden, query, name)
 	return isHidden, db.WrapError(err)
@@ -86,7 +95,6 @@ func (*repoStore) GetRepoIsHiddenByName(ctx context.Context, tx db.Handler, name
 // GetRepoIsMirrorByName implements store.RepositoryStore.
 func (*repoStore) GetRepoIsMirrorByName(ctx context.Context, tx db.Handler, name string) (bool, error) {
 	var isMirror bool
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT mirror FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &isMirror, query, name)
 	return isMirror, db.WrapError(err)
@@ -94,7 +102,6 @@ func (*repoStore) GetRepoIsMirrorByName(ctx context.Context, tx db.Handler, name
 
 // SetRepoIsMirrorByName implements store.RepositoryStore.
 func (*repoStore) SetRepoIsMirrorByName(ctx context.Context, tx db.Handler, name string, isMirror bool) error {
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("UPDATE repos SET mirror = ? WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, isMirror, name)
 	return db.WrapError(err)
@@ -103,7 +110,6 @@ func (*repoStore) SetRepoIsMirrorByName(ctx context.Context, tx db.Handler, name
 // GetRepoIsPrivateByName implements store.RepositoryStore.
 func (*repoStore) GetRepoIsPrivateByName(ctx context.Context, tx db.Handler, name string) (bool, error) {
 	var isPrivate bool
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT private FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &isPrivate, query, name)
 	return isPrivate, db.WrapError(err)
@@ -112,7 +118,6 @@ func (*repoStore) GetRepoIsPrivateByName(ctx context.Context, tx db.Handler, nam
 // GetRepoProjectNameByName implements store.RepositoryStore.
 func (*repoStore) GetRepoProjectNameByName(ctx context.Context, tx db.Handler, name string) (string, error) {
 	var pname string
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("SELECT project_name FROM repos WHERE name = ?;")
 	err := tx.GetContext(ctx, &pname, query, name)
 	return pname, db.WrapError(err)
@@ -120,7 +125,6 @@ func (*repoStore) GetRepoProjectNameByName(ctx context.Context, tx db.Handler, n
 
 // SetRepoDescriptionByName implements store.RepositoryStore.
 func (*repoStore) SetRepoDescriptionByName(ctx context.Context, tx db.Handler, name string, description string) error {
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("UPDATE repos SET description = ? WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, description, name)
 	return db.WrapError(err)
@@ -128,24 +132,30 @@ func (*repoStore) SetRepoDescriptionByName(ctx context.Context, tx db.Handler, n
 
 // SetRepoIsHiddenByName implements store.RepositoryStore.
 func (*repoStore) SetRepoIsHiddenByName(ctx context.Context, tx db.Handler, name string, isHidden bool) error {
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("UPDATE repos SET hidden = ? WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, isHidden, name)
 	return db.WrapError(err)
 }
 
 // SetRepoIsPrivateByName implements store.RepositoryStore.
-func (*repoStore) SetRepoIsPrivateByName(ctx context.Context, tx db.Handler, name string, isPrivate bool) error {
-	name = utils.SanitizeRepo(name)
-	query := tx.Rebind("UPDATE repos SET private = ? WHERE name = ?;")
-	_, err := tx.ExecContext(ctx, query, isPrivate, name)
-	return db.WrapError(err)
+//
+// The update matches only a row whose flag differs, so of several concurrent
+// updates to the same value exactly one reports a change.
+func (*repoStore) SetRepoIsPrivateByName(ctx context.Context, tx db.Handler, name string, isPrivate bool) (bool, error) {
+	query := tx.Rebind("UPDATE repos SET private = ? WHERE name = ? AND private <> ?;")
+	res, err := tx.ExecContext(ctx, query, isPrivate, name, isPrivate)
+	if err != nil {
+		return false, db.WrapError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, db.WrapError(err)
+	}
+	return n > 0, nil
 }
 
 // SetRepoNameByName implements store.RepositoryStore.
 func (*repoStore) SetRepoNameByName(ctx context.Context, tx db.Handler, name string, newName string) error {
-	name = utils.SanitizeRepo(name)
-	newName = utils.SanitizeRepo(newName)
 	query := tx.Rebind("UPDATE repos SET name = ? WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, newName, name)
 	return db.WrapError(err)
@@ -153,7 +163,6 @@ func (*repoStore) SetRepoNameByName(ctx context.Context, tx db.Handler, name str
 
 // SetRepoProjectNameByName implements store.RepositoryStore.
 func (*repoStore) SetRepoProjectNameByName(ctx context.Context, tx db.Handler, name string, projectName string) error {
-	name = utils.SanitizeRepo(name)
 	query := tx.Rebind("UPDATE repos SET project_name = ? WHERE name = ?;")
 	_, err := tx.ExecContext(ctx, query, projectName, name)
 	return db.WrapError(err)

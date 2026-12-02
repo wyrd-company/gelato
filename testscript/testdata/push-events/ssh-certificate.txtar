@@ -1,0 +1,22 @@
+[windows] skip 'Git server hooks are shell scripts'
+
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+ensureserverrunning SSH_PORT
+csoft repo create repo1 --private
+
+wgit init work
+wgit -C work commit --allow-empty -m 'the commit author is not the pusher'
+
+# An LFS bearer token issued to the certificate holder is not a Git HTTP
+# account credential. The push is refused before any hook can publish.
+wsoft git-lfs-authenticate repo1 upload
+envmatch BEARER '"Authorization":"(Bearer [^"]+)"'
+! git -C work -c 'http.extraHeader=Authorization: '$BEARER push http://localhost:$HTTP_PORT/repo1.git HEAD:http
+stderr 'Authentication failed|terminal prompts disabled|[Ee]rror: 401'
+! expect-event branch.created repo1 refs/heads/http
+
+wgit -C work push ssh://localhost:$SSH_PORT/repo1 HEAD:main
+expect-event branch.created repo1 refs/heads/main certwriter

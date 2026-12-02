@@ -21,9 +21,20 @@ type httpClient struct {
 
 var _ Client = (*httpClient)(nil)
 
-// newHTTPClient returns a new Git LFS client.
+// newHTTPClient returns a new Git LFS client that makes its requests with a
+// client that refuses private and internal addresses.
 func newHTTPClient(endpoint Endpoint) *httpClient {
-	client := ssrf.NewSecureClient()
+	return newHTTPClientWith(endpoint, ssrf.NewSecureClient())
+}
+
+// NewHTTPClient returns a Git LFS client for an http or https endpoint that
+// makes its requests with client. NewClient is the one to use for remote
+// servers: its HTTP client refuses private and internal addresses.
+func NewHTTPClient(endpoint Endpoint, client *http.Client) Client {
+	return newHTTPClientWith(endpoint, client)
+}
+
+func newHTTPClientWith(endpoint Endpoint, client *http.Client) *httpClient {
 	return &httpClient{
 		client:   client,
 		endpoint: endpoint,

@@ -14,6 +14,7 @@ type contextKey string
 const (
 	publisherContextKey contextKey = "gelato-events-publisher"
 	sourceContextKey    contextKey = "gelato-repository-source"
+	actorContextKey     contextKey = "gelato-events-actor"
 )
 
 func ContextKey() interface{} {
@@ -62,12 +63,21 @@ func RepositorySourceFromContext(ctx context.Context) (RepositorySource, bool) {
 	return source, ok
 }
 
+// WithActor associates an authenticated username with events published by a
+// worker that runs outside the authenticated request.
+func WithActor(ctx context.Context, username string) context.Context {
+	return context.WithValue(ctx, actorContextKey, username)
+}
+
 func PublishRepositoryEvent(ctx context.Context, event messages.RepositoryEvent) error {
 	if event.ID == "" {
 		event.ID = uuid.NewString()
 	}
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()
+	}
+	if event.Actor == "" {
+		event.Actor, _ = ctx.Value(actorContextKey).(string)
 	}
 	if event.Actor == "" {
 		if user := proto.UserFromContext(ctx); user != nil {

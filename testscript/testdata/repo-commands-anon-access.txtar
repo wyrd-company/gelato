@@ -1,0 +1,462 @@
+# vi: set ft=conf
+
+# On a public repository, anonymous callers (keyless, or with a key that
+# belongs to no account) have Git access over SSH, HTTP and the Git daemon,
+# and the repository commands that only read, as anon-access sets them.
+# Whatever anon-access is, they cannot change the repository or its
+# settings, or create a repository, by command.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+ensureserverrunning HTTP_PORT
+ensureserverrunning GIT_PORT
+soft settings allow-keyless true
+
+# a public repository with a commit on main, branches feature and old, a tag,
+# a collaborator and settings
+soft user create peer --key "$USER2_AUTHORIZED_KEY"
+soft user create visitor --key "$USER3_AUTHORIZED_KEY"
+soft repo create public -d described -n Public
+git clone ssh://localhost:$SSH_PORT/public public
+mkfile ./public/README.md '# Public'
+git -C public add -A
+git -C public commit -m 'first'
+git -C public push origin HEAD:refs/heads/main HEAD:refs/heads/feature HEAD:refs/heads/old
+git -C public tag v1
+git -C public push origin v1
+soft repo branch default public main
+soft repo collab add public peer read-only
+soft repo info public
+cmp stdout info.txt
+
+# anon-access read-only
+soft settings anon-access read-only
+soft repo list
+cp stdout readonly-repos.txt
+soft repo info public
+cp stdout readonly-info.txt
+soft repo collab list public
+cp stdout readonly-collabs.txt
+
+# commands that read work
+ksoft repo info public
+stdout '^Repository: public$'
+usoft repo info public
+stdout '^Repository: public$'
+ksoft repo description public
+stdout '^described$'
+usoft repo description public
+stdout '^described$'
+ksoft repo project-name public
+stdout '^Public$'
+usoft repo project-name public
+stdout '^Public$'
+ksoft repo private public
+stdout '^false$'
+usoft repo private public
+stdout '^false$'
+ksoft repo hidden public
+stdout '^false$'
+usoft repo hidden public
+stdout '^false$'
+ksoft repo branch list public
+stdout '^feature$'
+usoft repo branch list public
+stdout '^feature$'
+ksoft repo tag list public
+stdout '^v1$'
+usoft repo tag list public
+stdout '^v1$'
+ksoft repo tree public
+stdout 'README.md'
+usoft repo tree public
+stdout 'README.md'
+ksoft repo blob public README.md
+stdout '# Public'
+usoft repo blob public README.md
+stdout '# Public'
+
+# commands that change a repository are refused
+! ksoft repo description public changed
+stderr '^Error: unauthorized$'
+! usoft repo description public changed
+stderr '^Error: unauthorized$'
+! ksoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! usoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! ksoft repo private public true
+stderr '^Error: unauthorized$'
+! usoft repo private public true
+stderr '^Error: unauthorized$'
+! ksoft repo private public false
+stderr '^Error: unauthorized$'
+! usoft repo private public false
+stderr '^Error: unauthorized$'
+! ksoft repo hidden public true
+stderr '^Error: unauthorized$'
+! usoft repo hidden public true
+stderr '^Error: unauthorized$'
+! ksoft repo mirror public true
+stderr '^Error: unauthorized$'
+! usoft repo mirror public true
+stderr '^Error: unauthorized$'
+! ksoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! usoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! ksoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! usoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! ksoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! usoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! ksoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! usoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! ksoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! usoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! ksoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! usoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! ksoft repo delete public
+stderr '^Error: unauthorized$'
+! usoft repo delete public
+stderr '^Error: unauthorized$'
+! ksoft repo create keyless-created
+stderr '^Error: unauthorized$'
+! usoft repo create key-created
+stderr '^Error: unauthorized$'
+! ksoft repo import keyless-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+! usoft repo import key-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+
+# and the server is as it was
+soft repo list
+cmp stdout readonly-repos.txt
+soft repo info public
+cmp stdout readonly-info.txt
+soft repo collab list public
+cmp stdout readonly-collabs.txt
+
+# Git access follows anon-access: clone over SSH, HTTP and the Git daemon
+ugit clone ssh://localhost:$SSH_PORT/public readonly-ssh
+exists readonly-ssh/README.md
+git clone http://localhost:$HTTP_PORT/public readonly-http
+exists readonly-http/README.md
+git clone git://localhost:$GIT_PORT/public readonly-daemon
+exists readonly-daemon/README.md
+mkfile ./readonly-ssh/readonly.md 'read-only'
+ugit -C readonly-ssh add -A
+ugit -C readonly-ssh commit -m 'read-only'
+mkfile ./readonly-http/readonly.md 'read-only'
+git -C readonly-http add -A
+git -C readonly-http commit -m 'read-only'
+# and push only from read-write
+! ugit -C readonly-ssh push origin HEAD:refs/heads/readonly-ssh
+stderr 'you are not authorized'
+! git -C readonly-http push origin HEAD:refs/heads/readonly-http
+! soft repo tree public readonly-ssh /
+! soft repo tree public readonly-http /
+
+# anon-access read-write
+soft settings anon-access read-write
+soft repo list
+cp stdout readwrite-repos.txt
+soft repo info public
+cp stdout readwrite-info.txt
+soft repo collab list public
+cp stdout readwrite-collabs.txt
+
+# commands that read work
+ksoft repo info public
+stdout '^Repository: public$'
+usoft repo info public
+stdout '^Repository: public$'
+ksoft repo description public
+stdout '^described$'
+usoft repo description public
+stdout '^described$'
+ksoft repo project-name public
+stdout '^Public$'
+usoft repo project-name public
+stdout '^Public$'
+ksoft repo private public
+stdout '^false$'
+usoft repo private public
+stdout '^false$'
+ksoft repo hidden public
+stdout '^false$'
+usoft repo hidden public
+stdout '^false$'
+ksoft repo branch list public
+stdout '^feature$'
+usoft repo branch list public
+stdout '^feature$'
+ksoft repo tag list public
+stdout '^v1$'
+usoft repo tag list public
+stdout '^v1$'
+ksoft repo tree public
+stdout 'README.md'
+usoft repo tree public
+stdout 'README.md'
+ksoft repo blob public README.md
+stdout '# Public'
+usoft repo blob public README.md
+stdout '# Public'
+
+# commands that change a repository are refused
+! ksoft repo description public changed
+stderr '^Error: unauthorized$'
+! usoft repo description public changed
+stderr '^Error: unauthorized$'
+! ksoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! usoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! ksoft repo private public true
+stderr '^Error: unauthorized$'
+! usoft repo private public true
+stderr '^Error: unauthorized$'
+! ksoft repo private public false
+stderr '^Error: unauthorized$'
+! usoft repo private public false
+stderr '^Error: unauthorized$'
+! ksoft repo hidden public true
+stderr '^Error: unauthorized$'
+! usoft repo hidden public true
+stderr '^Error: unauthorized$'
+! ksoft repo mirror public true
+stderr '^Error: unauthorized$'
+! usoft repo mirror public true
+stderr '^Error: unauthorized$'
+! ksoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! usoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! ksoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! usoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! ksoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! usoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! ksoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! usoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! ksoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! usoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! ksoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! usoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! ksoft repo delete public
+stderr '^Error: unauthorized$'
+! usoft repo delete public
+stderr '^Error: unauthorized$'
+! ksoft repo create keyless-created
+stderr '^Error: unauthorized$'
+! usoft repo create key-created
+stderr '^Error: unauthorized$'
+! ksoft repo import keyless-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+! usoft repo import key-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+
+# and the server is as it was
+soft repo list
+cmp stdout readwrite-repos.txt
+soft repo info public
+cmp stdout readwrite-info.txt
+soft repo collab list public
+cmp stdout readwrite-collabs.txt
+
+# Git access follows anon-access: clone over SSH, HTTP and the Git daemon
+ugit clone ssh://localhost:$SSH_PORT/public readwrite-ssh
+exists readwrite-ssh/README.md
+git clone http://localhost:$HTTP_PORT/public readwrite-http
+exists readwrite-http/README.md
+git clone git://localhost:$GIT_PORT/public readwrite-daemon
+exists readwrite-daemon/README.md
+mkfile ./readwrite-ssh/readwrite.md 'read-write'
+ugit -C readwrite-ssh add -A
+ugit -C readwrite-ssh commit -m 'read-write'
+mkfile ./readwrite-http/readwrite.md 'read-write'
+git -C readwrite-http add -A
+git -C readwrite-http commit -m 'read-write'
+# and push
+ugit -C readwrite-ssh push origin HEAD:refs/heads/readwrite-ssh
+git -C readwrite-http push origin HEAD:refs/heads/readwrite-http
+soft repo tree public readwrite-ssh /
+stdout 'readwrite.md'
+soft repo tree public readwrite-http /
+stdout 'readwrite.md'
+
+# anon-access admin-access
+soft settings anon-access admin-access
+soft repo list
+cp stdout adminaccess-repos.txt
+soft repo info public
+cp stdout adminaccess-info.txt
+soft repo collab list public
+cp stdout adminaccess-collabs.txt
+
+# commands that read work
+ksoft repo info public
+stdout '^Repository: public$'
+usoft repo info public
+stdout '^Repository: public$'
+ksoft repo description public
+stdout '^described$'
+usoft repo description public
+stdout '^described$'
+ksoft repo project-name public
+stdout '^Public$'
+usoft repo project-name public
+stdout '^Public$'
+ksoft repo private public
+stdout '^false$'
+usoft repo private public
+stdout '^false$'
+ksoft repo hidden public
+stdout '^false$'
+usoft repo hidden public
+stdout '^false$'
+ksoft repo branch list public
+stdout '^feature$'
+usoft repo branch list public
+stdout '^feature$'
+ksoft repo tag list public
+stdout '^v1$'
+usoft repo tag list public
+stdout '^v1$'
+ksoft repo tree public
+stdout 'README.md'
+usoft repo tree public
+stdout 'README.md'
+ksoft repo blob public README.md
+stdout '# Public'
+usoft repo blob public README.md
+stdout '# Public'
+
+# commands that change a repository are refused
+! ksoft repo description public changed
+stderr '^Error: unauthorized$'
+! usoft repo description public changed
+stderr '^Error: unauthorized$'
+! ksoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! usoft repo project-name public changed
+stderr '^Error: unauthorized$'
+! ksoft repo private public true
+stderr '^Error: unauthorized$'
+! usoft repo private public true
+stderr '^Error: unauthorized$'
+! ksoft repo private public false
+stderr '^Error: unauthorized$'
+! usoft repo private public false
+stderr '^Error: unauthorized$'
+! ksoft repo hidden public true
+stderr '^Error: unauthorized$'
+! usoft repo hidden public true
+stderr '^Error: unauthorized$'
+! ksoft repo mirror public true
+stderr '^Error: unauthorized$'
+! usoft repo mirror public true
+stderr '^Error: unauthorized$'
+! ksoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! usoft repo branch default public feature
+stderr '^Error: unauthorized$'
+! ksoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! usoft repo branch delete public old
+stderr '^Error: unauthorized$'
+! ksoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! usoft repo tag delete public v1
+stderr '^Error: unauthorized$'
+! ksoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! usoft repo collab add public visitor read-only
+stderr '^Error: unauthorized$'
+! ksoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! usoft repo collab remove public peer
+stderr '^Error: unauthorized$'
+! ksoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! usoft repo rename public renamed
+stderr '^Error: unauthorized$'
+! ksoft repo delete public
+stderr '^Error: unauthorized$'
+! usoft repo delete public
+stderr '^Error: unauthorized$'
+! ksoft repo create keyless-created
+stderr '^Error: unauthorized$'
+! usoft repo create key-created
+stderr '^Error: unauthorized$'
+! ksoft repo import keyless-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+! usoft repo import key-imported http://localhost:$HTTP_PORT/public.git
+stderr '^Error: unauthorized$'
+
+# and the server is as it was
+soft repo list
+cmp stdout adminaccess-repos.txt
+soft repo info public
+cmp stdout adminaccess-info.txt
+soft repo collab list public
+cmp stdout adminaccess-collabs.txt
+
+# Git access follows anon-access: clone over SSH, HTTP and the Git daemon
+ugit clone ssh://localhost:$SSH_PORT/public adminaccess-ssh
+exists adminaccess-ssh/README.md
+git clone http://localhost:$HTTP_PORT/public adminaccess-http
+exists adminaccess-http/README.md
+git clone git://localhost:$GIT_PORT/public adminaccess-daemon
+exists adminaccess-daemon/README.md
+mkfile ./adminaccess-ssh/adminaccess.md 'admin-access'
+ugit -C adminaccess-ssh add -A
+ugit -C adminaccess-ssh commit -m 'admin-access'
+mkfile ./adminaccess-http/adminaccess.md 'admin-access'
+git -C adminaccess-http add -A
+git -C adminaccess-http commit -m 'admin-access'
+# and push
+ugit -C adminaccess-ssh push origin HEAD:refs/heads/adminaccess-ssh
+git -C adminaccess-http push origin HEAD:refs/heads/adminaccess-http
+soft repo tree public adminaccess-ssh /
+stdout 'adminaccess.md'
+soft repo tree public adminaccess-http /
+stdout 'adminaccess.md'
+
+[windows] stopserver
+[windows] ! stderr .
+
+-- info.txt --
+Project Name: Public
+Repository: public
+Description: described
+Private: false
+Hidden: false
+Mirror: false
+Owner: admin
+Default Branch: main
+Branches:
+  - feature
+  - main
+  - old
+Tags:
+  - v1

@@ -46,8 +46,7 @@ func (d *DB) QueryRowx(query string, args ...interface{}) *sqlx.Row {
 //
 // Deprecated: Use [DB.ExecContext] instead.
 func (d *DB) Exec(query string, args ...interface{}) (sql.Result, error) {
-	trace(d.logger, query, args...)
-	return d.DB.Exec(query, args...) //nolint:noctx
+	return d.ExecContext(context.Background(), query, args...)
 }
 
 // SelectContext is a wrapper around sqlx.SelectContext that logs the query and arguments.
@@ -74,8 +73,14 @@ func (d *DB) QueryRowxContext(ctx context.Context, query string, args ...interfa
 	return d.DB.QueryRowxContext(ctx, query, args...)
 }
 
-// ExecContext is a wrapper around sqlx.ExecContext that logs the query and arguments.
+// ExecContext logs and executes a standalone statement. On SQLite it waits
+// for the same writer slot used by write transactions.
 func (d *DB) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	release, err := d.acquireWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	trace(d.logger, query, args...)
 	return d.DB.ExecContext(ctx, query, args...)
 }

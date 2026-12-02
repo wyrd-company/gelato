@@ -1,0 +1,63 @@
+# vi: set ft=conf
+
+[windows] dos2unix both-keys.txt owner-key.txt no-keys.txt
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+# The initial admin key is ID 1, followed by Alice's keys (IDs 2 and 3).
+soft user create alice --key "$USER1_AUTHORIZED_KEY"
+soft user add-pubkey alice "$ATTACKER_AUTHORIZED_KEY"
+soft user create mallory --key "$ADMIN2_AUTHORIZED_KEY"
+
+# An ordinary user, a repository owner, an anonymous client and the
+# account owner are all denied.
+! soft2 user remove-pubkey alice --id 2
+stderr 'unauthorized'
+soft2 repo create alice --private
+soft2 repo description alice 'owned by mallory'
+! soft2 user remove-pubkey alice --id 2
+stderr 'unauthorized'
+soft settings allow-keyless true
+! ksoft user remove-pubkey alice --id 2
+stderr 'unauthorized'
+! usoft user remove-pubkey alice --id 2
+stderr 'unauthorized'
+
+# Even an admin needs the correct account and a positive ID.
+! soft user remove-pubkey mallory --id 2
+stderr 'no rows in result set'
+! soft user remove-pubkey alice --id 0
+stderr '--id must be positive'
+! soft user remove-pubkey alice extra --id 2
+stderr 'accepts 1 arg\(s\), received 2'
+usoft pubkey list
+cmpenv stdout both-keys.txt
+
+# A configured admin can remove a key without a corresponding database key.
+soft user remove-pubkey admin "$ADMIN1_AUTHORIZED_KEY"
+! soft info
+stderr 'user not found'
+soft user remove-pubkey alice --id 3
+usoft pubkey list
+cmpenv stdout owner-key.txt
+
+# The other administrator has only a database key and the users-table flag.
+soft2 repo delete alice
+soft user set-admin mallory true
+soft2 user remove-pubkey alice --id 2
+soft user info alice
+cmp stdout no-keys.txt
+
+[windows] stopserver
+[windows] ! stderr .
+
+-- both-keys.txt --
+$USER1_AUTHORIZED_KEY
+$ATTACKER_AUTHORIZED_KEY
+-- owner-key.txt --
+$USER1_AUTHORIZED_KEY
+-- no-keys.txt --
+Username: alice
+Admin: false
+Public keys:

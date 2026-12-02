@@ -1,0 +1,60 @@
+# vi: set ft=conf
+
+# User commands and server settings require server-admin access, which
+# repository admin collaborators do not have. Each command has its own
+# fixtures, and the cases that would change the caller's own access run
+# last, so each refusal is checked on its own.
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create maintainer --key "$ADMIN2_AUTHORIZED_KEY"
+soft user create shared-info
+soft user create shared-add-key
+soft user create shared-remove-key --key "$USER1_AUTHORIZED_KEY"
+soft user create shared-rename
+soft user create shared-delete
+
+soft repo create shared-info --private
+soft repo collab add shared-info maintainer admin-access
+soft repo create shared-add-key --private
+soft repo collab add shared-add-key maintainer admin-access
+soft repo create shared-remove-key --private
+soft repo collab add shared-remove-key maintainer admin-access
+soft repo create shared-rename --private
+soft repo collab add shared-rename maintainer admin-access
+soft repo create shared-delete --private
+soft repo collab add shared-delete maintainer admin-access
+soft repo create shared-create --private
+soft repo collab add shared-create maintainer admin-access
+soft repo create false --private
+soft repo collab add false maintainer admin-access
+soft repo create read-write --private
+soft repo collab add read-write maintainer admin-access
+soft repo create maintainer --private
+soft repo collab add maintainer maintainer admin-access
+
+! soft2 user info shared-info
+stderr '^Error: unauthorized$'
+! soft2 user add-pubkey shared-add-key "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! soft2 user remove-pubkey shared-remove-key "$USER1_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! soft2 user set-username shared-rename shared-renamed
+stderr '^Error: unauthorized$'
+! soft2 user delete shared-delete
+stderr '^Error: unauthorized$'
+! soft2 user create shared-create
+stderr '^Error: unauthorized$'
+! soft2 settings allow-keyless false
+stderr '^Error: unauthorized$'
+! soft2 settings anon-access read-write
+stderr '^Error: unauthorized$'
+! soft2 user set-admin maintainer true
+stderr '^Error: unauthorized$'
+
+# The collaborator still administers the repository.
+soft2 repo webhook list shared-info
+
+[windows] stopserver
+[windows] ! stderr .

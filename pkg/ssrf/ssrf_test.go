@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,6 +148,30 @@ func TestIsPrivateOrInternal(t *testing.T) {
 		// Reserved
 		{"0.0.0.0", true},
 		{"240.0.0.1", true},
+
+		// IPv6 ranges that carry an IPv4 address. The whole range is
+		// refused, so the address it carries does not matter: a public one
+		// is refused too.
+		{"2002:7f00:0001::", true},                        // 6to4, carries 127.0.0.1
+		{"2002:a9fe:a9fe::", true},                        // 6to4, carries 169.254.169.254
+		{"2002:0a00:0001::", true},                        // 6to4, carries 10.0.0.1
+		{"2002:0808:0808::", true},                        // 6to4, carries 8.8.8.8
+		{"64:ff9b::7f00:1", true},                         // NAT64 well-known, carries 127.0.0.1
+		{"64:ff9b::a9fe:a9fe", true},                      // NAT64 well-known, carries 169.254.169.254
+		{"64:ff9b:1::7f00:1", true},                       // NAT64 local-use, carries 127.0.0.1
+		{"2001:0000:4136:e378:8000:63bf:8001:5601", true}, // Teredo
+		{"::7f00:1", true},                                // IPv4-compatible, carries 127.0.0.1
+		{"::ffff:0:7f00:1", true},                         // IPv4-translated, carries 127.0.0.1
+		{"::ffff:0:a9fe:a9fe", true},                      // IPv4-translated, carries 169.254.169.254
+		{"::ffff:0:808:808", true},                        // IPv4-translated, carries 8.8.8.8
+		{"::ffff:127.0.0.1", true},                        // IPv4-mapped, is 127.0.0.1
+		{"fec0::1", true},                                 // deprecated site-local
+		{"192.88.99.1", true},                             // 6to4 relay anycast
+
+		// Ordinary public IPv6 stays reachable.
+		{"2606:4700:4700::1111", false},
+		{"2a00:1450:4001::1", false},
+		{"2400:cb00::1", false},
 	}
 
 	for _, tt := range tests {
@@ -157,6 +182,30 @@ func TestIsPrivateOrInternal(t *testing.T) {
 			}
 			if got := isPrivateOrInternal(ip); got != tt.want {
 				t.Errorf("isPrivateOrInternal(%s) = %v, want %v", tt.ip, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestIsPrivateOrInternalCoversStdlibRanges checks that the prefix table
+// covers every range the standard library's IsLoopback, IsPrivate,
+// IsLinkLocalUnicast, IsMulticast and IsUnspecified report.
+func TestIsPrivateOrInternalCoversStdlibRanges(t *testing.T) {
+	for _, ip := range []string{
+		// Loopback.
+		"127.0.0.1", "127.255.255.254", "::1",
+		// Private.
+		"10.255.255.255", "172.31.255.255", "192.168.255.255", "fd00::1", "fdff::1",
+		// Link-local unicast.
+		"169.254.1.1", "fe80::1", "febf::1",
+		// Multicast, including link-local and interface-local.
+		"224.0.0.1", "239.255.255.255", "ff00::1", "ff01::1", "ff02::1", "ffff::1",
+		// Unspecified.
+		"0.0.0.0", "::",
+	} {
+		t.Run(ip, func(t *testing.T) {
+			if !isPrivateOrInternal(net.ParseIP(ip)) {
+				t.Errorf("isPrivateOrInternal(%s) = false, want true", ip)
 			}
 		})
 	}
@@ -183,6 +232,9 @@ func TestValidateURL(t *testing.T) {
 		// IP-based blocking (one per category -- range coverage is in TestIsPrivateOrInternal)
 		{"loopback IP", "http://127.0.0.1/webhook", true, ErrPrivateIP},
 		{"metadata IP", "http://169.254.169.254/latest/meta-data/", true, ErrPrivateIP},
+		{"NAT64 metadata IP", "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/", true, ErrPrivateIP},
+		{"6to4 loopback IP", "http://[2002:7f00:1::]/webhook", true, ErrPrivateIP},
+		{"IPv4-compatible loopback IP", "http://[::7f00:1]/webhook", true, ErrPrivateIP},
 
 		// Invalid URLs
 		{"empty", "", true, ErrInvalidURL},
@@ -223,5 +275,54 @@ func TestIsLocalhost(t *testing.T) {
 				t.Errorf("isLocalhost(%s) = %v, want %v", tt.hostname, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestValidateURLErrorsOmitResolverDetail checks that a validation error
+// shown to a webhook's repository admin carries only the typed error and a
+// fixed reason, not the resolver's or the URL parser's own message.
+func TestValidateURLErrorsOmitResolverDetail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires DNS")
+	}
+
+	err := ValidateURL("https://does-not-exist.invalid/hook")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("ValidateURL() error = %v, want ErrInvalidURL", err)
+	}
+	if got, want := err.Error(), "invalid URL: cannot resolve hostname"; got != want {
+		t.Errorf("ValidateURL() error = %q, want %q", got, want)
+	}
+
+	err = ValidateURL("http://a{b@example.com/hook")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("ValidateURL() error = %v, want ErrInvalidURL", err)
+	}
+	if got, want := err.Error(), "invalid URL: cannot parse URL"; got != want {
+		t.Errorf("ValidateURL() error = %q, want %q", got, want)
+	}
+}
+
+// TestNewSecureClientErrorsOmitResolverDetail checks that a request to a host
+// that does not resolve fails with an error naming the host, not the
+// resolver's own message. Webhook deliveries record this error, and
+// repository admins read it.
+func TestNewSecureClientErrorsOmitResolverDetail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires DNS")
+	}
+
+	resp, err := NewSecureClient().Get("http://does-not-exist.invalid/hook") //nolint:noctx
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("request to a host that does not resolve succeeded")
+	}
+	if !strings.Contains(err.Error(), "DNS resolution failed for host does-not-exist.invalid") {
+		t.Errorf("error = %q, want it to name the host", err)
+	}
+	for _, detail := range []string{"lookup", " on ", ":53", "no such host"} {
+		if strings.Contains(err.Error(), detail) {
+			t.Errorf("error %q contains the resolver's message (%q)", err, detail)
+		}
 	}
 }

@@ -1,0 +1,26 @@
+# vi: set ft=conf
+
+# An SSH command that fails by panicking exits with an error status and a
+# short error. The client sees no detail of the failure; the server logs the
+# panic and its stack, and keeps serving.
+
+env SOFT_SERVE_LOG_PATH=$WORK/server.log
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+! soft test-panic
+! stdout .
+cmp stderr internal-error.txt
+grep 'test panic: internal detail' server.log
+grep 'goroutine ' server.log
+
+# the server keeps serving
+soft repo create after-panic
+soft repo list
+stdout '^after-panic$'
+
+[windows] stopserver
+[windows] ! stderr .
+
+-- internal-error.txt --
+Error: internal server error

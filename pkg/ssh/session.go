@@ -4,9 +4,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/ssh"
 	"charm.land/wish/v2"
 	bm "charm.land/wish/v2/bubbletea"
-	"github.com/charmbracelet/ssh"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/wyrd-company/gelato/pkg/access"
@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/ui/common"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 var tuiSessionCounter = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -44,10 +45,22 @@ func SessionHandler(s ssh.Session) *tea.Program {
 	cmd := s.Command()
 	initialRepo := ""
 	if len(cmd) == 1 {
-		initialRepo = cmd[0]
+		// The repository is named as in a clone URL, so `repo`, `repo.git`
+		// and `/repo` name the same repository. Access is decided, and the
+		// repository opened, for the cleaned-up name.
+		initialRepo = utils.SanitizeRepo(cmd[0])
 	}
 
-	auth := be.AccessLevelByPublicKey(ctx, initialRepo, s.PublicKey())
+	// The caller needs read access to the server's repositories in general,
+	// or to the repository the session opens. A repository they cannot read
+	// counts as one that does not exist, so the answer does not tell the two
+	// apart, and the UI opens the repository only when they can read it.
+	auth := be.BaseAccessLevelByPublicKey(ctx, s.PublicKey())
+	if initialRepo != "" {
+		if r, level := be.ReadableByPublicKey(ctx, initialRepo, s.PublicKey()); r != nil && level > auth {
+			auth = level
+		}
+	}
 	if auth < access.ReadOnlyAccess {
 		wish.Fatalln(s, proto.ErrUnauthorized)
 		return nil

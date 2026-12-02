@@ -1,0 +1,135 @@
+# vi: set ft=conf
+
+# Git LFS over SSH for certificate identities.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication and LFS over SSH
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+env SOFT_SERVE_LFS_SSH_ENABLED=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# an admin certificate creates the repositories
+csoft repo create repo1
+csoft repo create repo1p -p
+
+# transfer sessions follow the certificate's access
+wsoft git-lfs-transfer repo1 download
+stdout '000eversion=1\n000clocking\n0000'
+wsoft git-lfs-transfer repo1 upload
+stdout '000eversion=1\n000clocking\n0000'
+rsoft git-lfs-transfer repo1 download
+stdout '000eversion=1\n000clocking\n0000'
+! rsoft git-lfs-transfer repo1 upload
+cmp stderr errauth.txt
+# a repository the certificate cannot read answers like a missing one
+! rsoft git-lfs-transfer repo1p download
+cmp stderr errrepo.txt
+! rsoft git-lfs-transfer ghost download
+cmp stderr errrepo.txt
+! nsoft git-lfs-transfer repo1 download
+cmp stderr errrepo.txt
+
+# Object IDs that are not SHA-256 hex digests are refused before storage is
+# used: batch and get-object answer 400, verify-object answers 409.
+wsoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+wsoft git-lfs-transfer repo1 upload <upload-bad-oid.pkt
+stdout -count=1 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+stdout -count=1 'status 409\n0001[0-9a-f]{4}invalid OID format\n0000'
+rsoft git-lfs-transfer repo1 download <download-bad-oid.pkt
+stdout -count=2 'status 400\n0001[0-9a-f]{4}error: parse error: OID has an invalid format\n0000'
+
+# Each command in a transfer session needs the caller's access to the
+# repository, whatever operation the session was opened for: a certificate
+# reader cannot store an object or take a lock.
+rsoft git-lfs-transfer repo1 download <write.pkt
+stdout -count=2 'status 403\n0001[0-9a-f]{4}error: forbidden: write access required\n0000'
+wsoft git-lfs-transfer repo1 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 noop\n'
+stdout 'status 404\n'
+! stdout 'lock [0-9]+\n'
+
+# A certificate writer stores objects. A lock belongs to a user account, which
+# a certificate identity does not have, so certificate locks are refused.
+wsoft git-lfs-transfer repo1 upload <write.pkt
+# put-object answers 200, right after the version answer
+stdout 'status 200\n00010000[0-9a-f]{4}status 200\n0000'
+stdout 'status 403\n0001[0-9a-f]{4}error: forbidden: locks need a user account on this server\n0000'
+csoft git-lfs-transfer repo1 upload <lock.pkt
+stdout 'status 403\n0001[0-9a-f]{4}error: forbidden: locks need a user account on this server\n0000'
+rsoft git-lfs-transfer repo1 download <check.pkt
+stdout '24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11 download\n'
+stdout 'status 200\n[0-9a-f]{4}size=11\n0001[0-9a-f]{4}lfs object\n0000'
+! stdout 'lock [0-9]+\n'
+
+# a certificate writer pushes LFS objects over SSH
+mkdir ./repo1
+wgit -c init.defaultBranch=master -C repo1 init
+mkfile ./repo1/README.md '# Project\nfoo'
+mkfile ./repo1/foo.png 'foo'
+mkfile ./repo1/bar.png 'bar'
+wgit -C repo1 remote add origin ssh://localhost:$SSH_PORT/repo1
+wgit -C repo1 lfs install --local
+wgit -C repo1 lfs track '*.png'
+wgit -C repo1 add -A
+wgit -C repo1 commit -m 'first'
+wgit -C repo1 push origin HEAD
+
+# a certificate reader clones them over SSH
+rgit clone ssh://localhost:$SSH_PORT/repo1 repo1c
+exists repo1c/README.md
+cmp repo1c/foo.png repo1/foo.png
+cmp repo1c/bar.png repo1/bar.png
+
+# git-lfs reports the refused lock
+! wgit -C repo1 lfs lock foo.png
+stderr 'locks need a user account on this server'
+
+# stop the server
+[windows] stopserver
+
+-- errauth.txt --
+Error: you are not authorized to do this
+-- errrepo.txt --
+Error: invalid repo
+-- download-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000050get-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+00000009quit
+-- upload-bad-oid.pkt --
+000eversion 1
+0000000abatch
+00010047AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2
+00000053verify-object AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+000bsize=2
+00000009quit
+-- write.pkt --
+000eversion 1
+00000050put-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+000csize=11
+0001000flfs object
+00000009lock
+001bpath=assets/locked.bin
+001erefname=refs/heads/master
+00000009quit
+-- check.pkt --
+000eversion 1
+0000000abatch
+0001004824c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4 11
+00000050get-object 24c46030a34e1efea6481d53378d4a90dab5d330108aad510ed79e3b435e1fa4
+0000000elist-lock
+00000009quit
+-- lock.pkt --
+000eversion 1
+00000009lock
+001bpath=assets/locked.bin
+001erefname=refs/heads/master
+0000000elist-lock
+00000009quit

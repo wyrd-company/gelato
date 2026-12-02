@@ -2,60 +2,151 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 )
 
 var binPath = "gelato"
 
+const (
+	// StrictHostKeyCheckingAcceptNew records an unknown host key on first
+	// contact and refuses a changed one afterwards.
+	StrictHostKeyCheckingAcceptNew = "accept-new"
+	// StrictHostKeyCheckingYes refuses any host not already in known_hosts.
+	StrictHostKeyCheckingYes = "yes"
+)
+
+const (
+	// EnvPrefix starts the name of each Gelato environment variable.
+	EnvPrefix = "GELATO_"
+
+	// CompatEnvPrefix starts the name of each environment variable Gelato
+	// reads for compatibility with Soft Serve. A GELATO_ variable wins over
+	// the SOFT_SERVE_ variable with the same suffix.
+	CompatEnvPrefix = "SOFT_SERVE_"
+)
+
+// EnvVar is an environment variable that Gelato reads outside the
+// configuration file, named without its GELATO_ or SOFT_SERVE_ prefix.
+type EnvVar string
+
+const (
+	// EnvConfigLocation is the path of the configuration file to read. When no
+	// file exists at that path, Gelato reads `config.yaml` in the data path.
+	EnvConfigLocation EnvVar = "CONFIG_LOCATION"
+
+	// EnvDebug turns on debug logging when set to true.
+	EnvDebug EnvVar = "DEBUG"
+
+	// EnvVerbose adds verbose debug output when set to true. It applies only
+	// while debug logging is on.
+	EnvVerbose EnvVar = "VERBOSE"
+
+	// EnvNoColor turns off colour in the terminal interface that the SSH
+	// server serves, when set to true.
+	EnvNoColor EnvVar = "NO_COLOR"
+)
+
+// Getenv returns the value of the GELATO_ variable for v, or else of its
+// SOFT_SERVE_ variable. It returns "" when neither is set or both are empty.
+func Getenv(v EnvVar) string {
+	return firstEnv(EnvPrefix+string(v), CompatEnvPrefix+string(v))
+}
+
 // SSHConfig is the configuration for the SSH server.
 type SSHConfig struct {
-	// Enabled toggles the SSH server on/off
+	// Enabled turns the SSH server on or off.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// ListenAddr is the address on which the SSH server will listen.
+	// ListenAddr is the address on which the SSH server listens, as
+	// `host:port`.
 	ListenAddr string `env:"LISTEN_ADDR" yaml:"listen_addr"`
 
-	// PublicURL is the public URL of the SSH server.
+	// PublicURL is the public URL of the SSH server, which Gelato shows in
+	// clone commands and help.
 	PublicURL string `env:"PUBLIC_URL" yaml:"public_url"`
 
-	// KeyPath is the path to the SSH server's private key.
+	// KeyPath is the path to the SSH server's private host key. Gelato
+	// creates the key when the file does not exist. A relative path is
+	// resolved against the data path.
 	KeyPath string `env:"KEY_PATH" yaml:"key_path"`
 
-	// ClientKeyPath is the path to the server's client private key.
+	// ClientKeyPath is the path to the private key Gelato uses to
+	// authenticate to SSH remotes. Gelato creates the key when the file does
+	// not exist. A relative path is resolved against the data path.
 	ClientKeyPath string `env:"CLIENT_KEY_PATH" yaml:"client_key_path"`
 
-	// MaxTimeout is the maximum number of seconds a connection can take.
+	// ClientStrictHostKeyChecking is the `StrictHostKeyChecking` value the
+	// server's ssh client uses when it imports from, syncs or pushes to an
+	// ssh remote: `accept-new` (record a host key on first contact, refuse a
+	// changed one) or `yes` (only hosts already in `known_hosts`).
+	ClientStrictHostKeyChecking string `env:"CLIENT_STRICT_HOST_KEY_CHECKING" yaml:"client_strict_host_key_checking"`
+
+	// ClientAllowedHosts lists the ssh hosts repositories may be imported
+	// from, mirrored from or pushed to. The server's client key is presented
+	// to each of them. Entries are hostnames, IP addresses or CIDR ranges,
+	// each with an optional port. A hostname entry allows remotes that name
+	// that host; an address or CIDR entry allows only remotes written as an
+	// IP address inside it. When the list is set, it applies to everyone,
+	// server admins included.
+	//
+	// When the list is empty, only a server admin may import from an ssh
+	// remote. Mirror syncs and remote pushes then use a repository's stored
+	// ssh remotes with its owner's current access: they run when the owner
+	// is a server admin, and when the repository has no owning user, as a
+	// repository created by a user signed in with a certificate has. Other
+	// repositories' syncs and pushes to ssh remotes are skipped.
+	ClientAllowedHosts []string `env:"CLIENT_ALLOWED_HOSTS" yaml:"client_allowed_hosts"`
+
+	// MaxTimeout is the maximum number of seconds a connection may last. 0
+	// means no limit.
 	MaxTimeout int `env:"MAX_TIMEOUT" yaml:"max_timeout"`
 
-	// IdleTimeout is the number of seconds a connection can be idle before it is closed.
+	// IdleTimeout is the number of seconds a connection may be idle before
+	// Gelato closes it. 0 means no limit.
 	IdleTimeout int `env:"IDLE_TIMEOUT" yaml:"idle_timeout"`
+
+	// allowedHosts is ClientAllowedHosts as parsed by Validate.
+	allowedHosts ssrf.AllowedHosts
+}
+
+// AllowedHosts returns the parsed ClientAllowedHosts. It is empty until
+// Validate has run.
+func (c *SSHConfig) AllowedHosts() ssrf.AllowedHosts {
+	return c.allowedHosts
 }
 
 // GitConfig is the Git daemon configuration for the server.
 type GitConfig struct {
-	// Enabled toggles the Git daemon on/off
+	// Enabled turns the Git daemon on or off.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// ListenAddr is the address on which the Git daemon will listen.
+	// ListenAddr is the address on which the Git daemon listens, as
+	// `host:port`.
 	ListenAddr string `env:"LISTEN_ADDR" yaml:"listen_addr"`
 
-	// PublicURL is the public URL of the Git daemon server.
+	// PublicURL is the public URL of the Git daemon, which Gelato shows in
+	// clone commands.
 	PublicURL string `env:"PUBLIC_URL" yaml:"public_url"`
 
-	// MaxTimeout is the maximum number of seconds a connection can take.
+	// MaxTimeout is the maximum number of seconds a connection may last. 0
+	// means no limit.
 	MaxTimeout int `env:"MAX_TIMEOUT" yaml:"max_timeout"`
 
-	// IdleTimeout is the number of seconds a connection can be idle before it is closed.
+	// IdleTimeout is the number of seconds a connection may be idle before
+	// Gelato closes it.
 	IdleTimeout int `env:"IDLE_TIMEOUT" yaml:"idle_timeout"`
 
 	// MaxConnections is the maximum number of concurrent connections.
@@ -64,28 +155,38 @@ type GitConfig struct {
 
 // CORSConfig is the CORS configuration for the server.
 type CORSConfig struct {
+	// AllowedHeaders are the request headers a cross-origin request may use.
 	AllowedHeaders []string `env:"ALLOWED_HEADERS" yaml:"allowed_headers"`
 
+	// AllowedOrigins are the origins that may make cross-origin requests.
+	// Gelato always allows `http.public_url` as well.
 	AllowedOrigins []string `env:"ALLOWED_ORIGINS" yaml:"allowed_origins"`
 
+	// AllowedMethods are the methods a cross-origin request may use.
 	AllowedMethods []string `env:"ALLOWED_METHODS" yaml:"allowed_methods"`
 }
 
 // HTTPConfig is the HTTP configuration for the server.
 type HTTPConfig struct {
-	// Enabled toggles the HTTP server on/off
+	// Enabled turns the HTTP server on or off.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// ListenAddr is the address on which the HTTP server will listen.
+	// ListenAddr is the address on which the HTTP server listens, as
+	// `host:port`.
 	ListenAddr string `env:"LISTEN_ADDR" yaml:"listen_addr"`
 
-	// TLSKeyPath is the path to the TLS private key.
+	// TLSKeyPath is the path to the TLS private key. The HTTP server serves
+	// TLS when this and `http.tls_cert_path` are set. A relative path is
+	// resolved against the data path.
 	TLSKeyPath string `env:"TLS_KEY_PATH" yaml:"tls_key_path"`
 
-	// TLSCertPath is the path to the TLS certificate.
+	// TLSCertPath is the path to the TLS certificate. A relative path is
+	// resolved against the data path.
 	TLSCertPath string `env:"TLS_CERT_PATH" yaml:"tls_cert_path"`
 
-	// PublicURL is the public URL of the HTTP server.
+	// PublicURL is the public URL of the HTTP server, which Gelato shows in
+	// clone commands and uses for Git LFS, Go imports and access tokens. Use
+	// `https://` when the server is behind TLS.
 	PublicURL string `env:"PUBLIC_URL" yaml:"public_url"`
 
 	// CORS is the cross-origin configuration for the HTTP server.
@@ -94,101 +195,174 @@ type HTTPConfig struct {
 
 // StatsConfig is the configuration for the stats server.
 type StatsConfig struct {
-	// Enabled toggles the Stats server on/off
+	// Enabled turns the stats server, which serves Prometheus metrics at
+	// `/metrics`, on or off.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// ListenAddr is the address on which the stats server will listen.
+	// ListenAddr is the address on which the stats server listens, as
+	// `host:port`.
 	ListenAddr string `env:"LISTEN_ADDR" yaml:"listen_addr"`
 }
 
 // LogConfig is the logger configuration.
 type LogConfig struct {
-	// Format is the format of the logs.
-	// Valid values are "json", "logfmt", and "text".
+	// Format is the format of the logs: `json`, `logfmt` or `text`.
 	Format string `env:"FORMAT" yaml:"format"`
 
-	// Time format for the log `ts` field.
-	// Format must be described in Golang's time format.
+	// TimeFormat is the format of each log entry's time, as a Go time layout
+	// such as `2006-01-02 15:04:05`.
 	TimeFormat string `env:"TIME_FORMAT" yaml:"time_format"`
 
-	// Path to a file to write logs to.
-	// If not set, logs will be written to stderr.
+	// Path is the file Gelato appends its logs to, creating any missing
+	// parent directories. When it is empty, Gelato writes its logs to
+	// standard error.
 	Path string `env:"PATH" yaml:"path"`
 }
 
 // DBConfig is the database connection configuration.
 type DBConfig struct {
-	// Driver is the driver for the database.
+	// Driver is the database driver: `sqlite` or `postgres`.
 	Driver string `env:"DRIVER" yaml:"driver"`
 
-	// DataSource is the database data source name.
+	// DataSource is the database data source name: a file path with options
+	// for SQLite, or a connection string for PostgreSQL. A relative SQLite
+	// path is resolved against the data path. Keep foreign keys turned on for
+	// SQLite. SQLite write transactions acquire the write lock at the start
+	// and use the configured busy timeout. Gelato treats an unset or deferred
+	// SQLite transaction lock mode as immediate.
 	DataSource string `env:"DATA_SOURCE" yaml:"data_source"`
 }
 
 // LFSConfig is the configuration for Git LFS.
 type LFSConfig struct {
-	// Enabled is whether or not Git LFS is enabled.
+	// Enabled turns Git LFS on or off.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// SSHEnabled is whether or not Git LFS over SSH is enabled.
-	// This is only used if LFS is enabled.
+	// SSHEnabled turns the Git LFS SSH transfer protocol on or off. It
+	// applies only while `lfs.enabled` is true.
 	SSHEnabled bool `env:"SSH_ENABLED" yaml:"ssh_enabled"`
+
+	// MaxObjectBytes is the largest Git LFS object, in bytes, an upload over
+	// HTTP or SSH may store. A larger upload is refused, but an object already
+	// stored is still acknowledged. Imports and mirror syncs are not limited
+	// by it. `0` means the default, 1073741824 (1 GiB). With the `postgres`
+	// driver it can be at most 2147483647.
+	MaxObjectBytes int64 `env:"MAX_OBJECT_BYTES" yaml:"max_object_bytes"`
 }
+
+// ObjectLimit returns the largest LFS object, in bytes, an upload may store:
+// MaxObjectBytes, or DefaultLFSMaxObjectBytes when it is not above zero.
+func (c LFSConfig) ObjectLimit() int64 {
+	if c.MaxObjectBytes > 0 {
+		return c.MaxObjectBytes
+	}
+	return DefaultLFSMaxObjectBytes
+}
+
+const (
+	// DefaultLFSMaxObjectBytes is the default lfs.max_object_bytes: 1 GiB.
+	DefaultLFSMaxObjectBytes int64 = 1 << 30
+	// MaxPostgresLFSObjectBytes is the largest object size the postgres
+	// database records.
+	MaxPostgresLFSObjectBytes int64 = math.MaxInt32
+)
 
 // JobsConfig is the configuration for cron jobs.
 type JobsConfig struct {
+	// MirrorPull is the schedule of mirror pulls, as a cron expression such
+	// as `*/10 * * * *` or a descriptor such as `@every 10m`.
 	MirrorPull string `env:"MIRROR_PULL" yaml:"mirror_pull"`
 }
 
 // OpenBaoConfig configures OpenBao SSH CA trust.
 type OpenBaoConfig struct {
-	// Enabled requires OpenBao-signed SSH certificates for SSH and NATS admin authentication.
+	// Enabled requires OpenBao-signed SSH certificates for SSH and NATS admin
+	// authentication. While it is true, Gelato refuses plain SSH public keys
+	// and keyboard-interactive login, and the SSH commands that manage users,
+	// keys and tokens are not available.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// PublicKeyURL is the full URL for the OpenBao SSH CA public key endpoint.
+	// PublicKeyURL is the full URL of the OpenBao SSH CA public key endpoint.
+	// It is required while `openbao.enabled` is true, and must use `https`
+	// unless `openbao.allow_insecure_http` is true.
 	PublicKeyURL string `env:"PUBLIC_KEY_URL" yaml:"public_key_url"`
 
-	// AllowInsecureHTTP permits polling a plaintext OpenBao CA endpoint.
-	// This is only intended for local demos or trusted private networks.
+	// AllowInsecureHTTP permits an `http` URL in `openbao.public_key_url`.
+	// Use it only for a local demo or a trusted private network.
 	AllowInsecureHTTP bool `env:"ALLOW_INSECURE_HTTP" yaml:"allow_insecure_http"`
 
-	// PollInterval is how frequently the public CA key endpoint is refreshed.
+	// PollInterval is how often Gelato fetches the CA public key again.
 	PollInterval time.Duration `env:"POLL_INTERVAL" yaml:"poll_interval"`
 
-	// RequestTimeout is the timeout used while polling OpenBao.
+	// RequestTimeout is the timeout of each request to OpenBao.
 	RequestTimeout time.Duration `env:"REQUEST_TIMEOUT" yaml:"request_timeout"`
 }
 
 // NATSConfig configures the NATS admin interface and event publishing.
 type NATSConfig struct {
-	// Enabled toggles the NATS integration on/off.
+	// Enabled turns on NATS admin commands and repository events.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// URL is the NATS server URL.
+	// URL is the URL of the NATS server.
 	URL string `env:"URL" yaml:"url"`
 
-	// SubjectPrefix is the root subject prefix for Gelato messages.
+	// SubjectPrefix is the first part of every subject on which Gelato
+	// receives admin commands and publishes repository events.
 	SubjectPrefix string `env:"SUBJECT_PREFIX" yaml:"subject_prefix"`
 
-	// AdminQueue is the queue group used by admin subscribers.
+	// AdminQueue is the NATS queue group in which Gelato servers receive
+	// admin commands, so that one server handles each command. Each server
+	// in the group needs its own data path and database: one server uses a
+	// data path at a time.
 	AdminQueue string `env:"ADMIN_QUEUE" yaml:"admin_queue"`
 
-	// RequestMaxSkew is the maximum allowed admin request timestamp skew.
+	// RequestMaxSkew is how far an admin command's timestamp may be from the
+	// server's clock, in either direction. Gelato also refuses a repeated
+	// `requestId` within this time. It must be greater than zero while
+	// `nats.enabled` is true.
 	RequestMaxSkew time.Duration `env:"REQUEST_MAX_SKEW" yaml:"request_max_skew"`
 }
 
 // RemotePushConfig configures automatic pushes back to imported repository remotes.
 type RemotePushConfig struct {
-	// Enabled pushes ref updates back to a configured remote from the update hook.
+	// Enabled pushes each ref update to an imported repository back to the
+	// repository's first remote: Gelato pushes the updated ref, or deletes
+	// it there, and forces the push for a mirror.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// Timeout limits each remote push worker.
+	// Timeout is the longest each remote push may take, from checking the
+	// remote through waiting for a running mirror sync of the repository to
+	// the push itself. Gelato stops a push that takes longer. It must be greater than zero while
+	// `remote_push.enabled` is true.
 	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
+}
+
+// DefaultRemoteFetchTimeout is the default remote_fetch.timeout.
+const DefaultRemoteFetchTimeout = 10 * time.Minute
+
+// RemoteFetchConfig configures how Gelato fetches from other Git servers for
+// repository imports and mirror syncs.
+type RemoteFetchConfig struct {
+	// Timeout is the longest a repository import, or a mirror sync of one
+	// repository, may take, from checking the remotes, hostname lookups
+	// included, to fetching Git LFS objects. Gelato stops one that takes
+	// longer and removes what a stopped import created. Zero means
+	// the default, 10 minutes.
+	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
+}
+
+// Limit returns the longest an import or a mirror sync of one repository
+// may take: Timeout, or DefaultRemoteFetchTimeout when it is not above zero.
+func (c RemoteFetchConfig) Limit() time.Duration {
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return DefaultRemoteFetchTimeout
 }
 
 // Config is the configuration for Gelato.
 type Config struct {
-	// Name is the name of the server.
+	// Name is the name of the server, which its interfaces show.
 	Name string `env:"NAME" yaml:"name"`
 
 	// SSH is the configuration for the SSH server.
@@ -212,7 +386,7 @@ type Config struct {
 	// LFS is the configuration for Git LFS.
 	LFS LFSConfig `envPrefix:"LFS_" yaml:"lfs"`
 
-	// Jobs is the configuration for cron jobs
+	// Jobs is the configuration for scheduled jobs.
 	Jobs JobsConfig `envPrefix:"JOBS_" yaml:"jobs"`
 
 	// OpenBao configures SSH certificate trust.
@@ -224,10 +398,19 @@ type Config struct {
 	// RemotePush configures push-on-update behavior for imported repositories.
 	RemotePush RemotePushConfig `envPrefix:"REMOTE_PUSH_" yaml:"remote_push"`
 
-	// InitialAdminKeys is a list of public keys that will be added to the list of admins.
+	// RemoteFetch configures fetches from other Git servers for imports and
+	// mirror syncs.
+	RemoteFetch RemoteFetchConfig `envPrefix:"REMOTE_FETCH_" yaml:"remote_fetch"`
+
+	// InitialAdminKeys are the public keys of the server's administrators.
+	// Each entry is an SSH public key in authorized_keys format, or the path
+	// of a file that holds one. Gelato ignores entries it cannot read as a key.
 	InitialAdminKeys []string `env:"INITIAL_ADMIN_KEYS" envSeparator:"\n" yaml:"initial_admin_keys"`
 
-	// DataPath is the path to the directory where Gelato will store its data.
+	// DataPath is the directory where Gelato stores its data. A relative path
+	// is resolved against the working directory. One server uses a data path,
+	// with its database, at a time: a server started on a data path another
+	// running server holds stops with an error naming it.
 	DataPath string `env:"DATA_PATH" yaml:"-"`
 }
 
@@ -251,6 +434,8 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_SSH_PUBLIC_URL=%s", c.SSH.PublicURL),
 		fmt.Sprintf("SOFT_SERVE_SSH_KEY_PATH=%s", c.SSH.KeyPath),
 		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_KEY_PATH=%s", c.SSH.ClientKeyPath),
+		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_STRICT_HOST_KEY_CHECKING=%s", c.SSH.ClientStrictHostKeyChecking),
+		fmt.Sprintf("SOFT_SERVE_SSH_CLIENT_ALLOWED_HOSTS=%s", strings.Join(c.SSH.ClientAllowedHosts, ",")),
 		fmt.Sprintf("SOFT_SERVE_SSH_MAX_TIMEOUT=%d", c.SSH.MaxTimeout),
 		fmt.Sprintf("SOFT_SERVE_SSH_IDLE_TIMEOUT=%d", c.SSH.IdleTimeout),
 		fmt.Sprintf("SOFT_SERVE_GIT_ENABLED=%t", c.Git.Enabled),
@@ -275,6 +460,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_DB_DATA_SOURCE=%s", c.DB.DataSource),
 		fmt.Sprintf("SOFT_SERVE_LFS_ENABLED=%t", c.LFS.Enabled),
 		fmt.Sprintf("SOFT_SERVE_LFS_SSH_ENABLED=%t", c.LFS.SSHEnabled),
+		fmt.Sprintf("SOFT_SERVE_LFS_MAX_OBJECT_BYTES=%d", c.LFS.MaxObjectBytes),
 		fmt.Sprintf("SOFT_SERVE_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ENABLED=%t", c.OpenBao.Enabled),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_PUBLIC_KEY_URL=%s", c.OpenBao.PublicKeyURL),
@@ -288,6 +474,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_NATS_REQUEST_MAX_SKEW=%s", c.NATS.RequestMaxSkew),
 		fmt.Sprintf("SOFT_SERVE_REMOTE_PUSH_ENABLED=%t", c.RemotePush.Enabled),
 		fmt.Sprintf("SOFT_SERVE_REMOTE_PUSH_TIMEOUT=%s", c.RemotePush.Timeout),
+		fmt.Sprintf("SOFT_SERVE_REMOTE_FETCH_TIMEOUT=%s", c.RemoteFetch.Timeout),
 	}...)
 
 	return envs
@@ -295,14 +482,14 @@ func (c *Config) Environ() []string {
 
 // IsDebug returns true if the server is running in debug mode.
 func IsDebug() bool {
-	debug, _ := strconv.ParseBool(firstEnv("GELATO_DEBUG", "SOFT_SERVE_DEBUG"))
+	debug, _ := strconv.ParseBool(Getenv(EnvDebug))
 	return debug
 }
 
 // IsVerbose returns true if the server is running in verbose mode.
 // Verbose mode is only enabled if debug mode is enabled.
 func IsVerbose() bool {
-	verbose, _ := strconv.ParseBool(firstEnv("GELATO_VERBOSE", "SOFT_SERVE_VERBOSE"))
+	verbose, _ := strconv.ParseBool(Getenv(EnvVerbose))
 	return IsDebug() && verbose
 }
 
@@ -336,12 +523,12 @@ func parseEnv(cfg *Config) error {
 	// Preserve upstream Soft Serve variables as a compatibility layer, then let
 	// Gelato variables override them.
 	if err := env.ParseWithOptions(cfg, env.Options{
-		Prefix: "SOFT_SERVE_",
+		Prefix: CompatEnvPrefix,
 	}); err != nil {
 		return fmt.Errorf("parse environment variables: %w", err)
 	}
 	if err := env.ParseWithOptions(cfg, env.Options{
-		Prefix: "GELATO_",
+		Prefix: EnvPrefix,
 	}); err != nil {
 		return fmt.Errorf("parse Gelato environment variables: %w", err)
 	}
@@ -398,7 +585,7 @@ func DefaultDataPath() string {
 // ConfigPath returns the path to the config file.
 func (c *Config) ConfigPath() string { //nolint:revive
 	// If we have a custom config location set, then use that.
-	if path := firstEnv("GELATO_CONFIG_LOCATION", "SOFT_SERVE_CONFIG_LOCATION"); exist(path) {
+	if path := Getenv(EnvConfigLocation); exist(path) {
 		return path
 	}
 
@@ -424,13 +611,14 @@ func DefaultConfig() *Config {
 		Name:     "Gelato",
 		DataPath: DefaultDataPath(),
 		SSH: SSHConfig{
-			Enabled:       true,
-			ListenAddr:    ":23231",
-			PublicURL:     "ssh://localhost:23231",
-			KeyPath:       filepath.Join("ssh", "gelato_host_ed25519"),
-			ClientKeyPath: filepath.Join("ssh", "gelato_client_ed25519"),
-			MaxTimeout:    0,
-			IdleTimeout:   10 * 60, // 10 minutes
+			Enabled:                     true,
+			ListenAddr:                  ":23231",
+			PublicURL:                   "ssh://localhost:23231",
+			KeyPath:                     filepath.Join("ssh", "gelato_host_ed25519"),
+			ClientKeyPath:               filepath.Join("ssh", "gelato_client_ed25519"),
+			ClientStrictHostKeyChecking: StrictHostKeyCheckingAcceptNew,
+			MaxTimeout:                  0,
+			IdleTimeout:                 10 * 60, // 10 minutes
 		},
 		Git: GitConfig{
 			Enabled:        true,
@@ -464,8 +652,9 @@ func DefaultConfig() *Config {
 				"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
 		},
 		LFS: LFSConfig{
-			Enabled:    true,
-			SSHEnabled: false,
+			Enabled:        true,
+			SSHEnabled:     false,
+			MaxObjectBytes: DefaultLFSMaxObjectBytes,
 		},
 		Jobs: JobsConfig{
 			MirrorPull: "@every 10m",
@@ -487,12 +676,21 @@ func DefaultConfig() *Config {
 			Enabled: false,
 			Timeout: 5 * time.Minute,
 		},
+		RemoteFetch: RemoteFetchConfig{
+			Timeout: DefaultRemoteFetchTimeout,
+		},
 	}
 }
 
 // Validate validates the configuration.
 // It updates the configuration with absolute paths.
 func (c *Config) Validate() error {
+	// The data path reaches ssh inside a double-quoted option value, where
+	// nothing escapes a double quote or a line break.
+	if strings.ContainsAny(c.DataPath, "\"\n\r") {
+		return fmt.Errorf("data path must not contain double quotes or line breaks: %q", c.DataPath)
+	}
+
 	// Use absolute paths
 	if !filepath.IsAbs(c.DataPath) {
 		dp, err := filepath.Abs(c.DataPath)
@@ -512,6 +710,29 @@ func (c *Config) Validate() error {
 	if c.SSH.ClientKeyPath != "" && !filepath.IsAbs(c.SSH.ClientKeyPath) {
 		c.SSH.ClientKeyPath = filepath.Join(c.DataPath, c.SSH.ClientKeyPath)
 	}
+
+	switch c.SSH.ClientStrictHostKeyChecking {
+	case "":
+		c.SSH.ClientStrictHostKeyChecking = StrictHostKeyCheckingAcceptNew
+	case StrictHostKeyCheckingAcceptNew, StrictHostKeyCheckingYes:
+	default:
+		// "no" and "off" would accept any host key, so the client key would
+		// authenticate to whichever host answers; "ask" needs a terminal.
+		return fmt.Errorf("ssh.client_strict_host_key_checking: %q is not %q or %q",
+			c.SSH.ClientStrictHostKeyChecking, StrictHostKeyCheckingAcceptNew, StrictHostKeyCheckingYes)
+	}
+
+	// Drop blank entries, so an empty environment variable is not read as
+	// one empty entry, then parse the list once, so a mistake is reported
+	// now rather than at the first import.
+	c.SSH.ClientAllowedHosts = slices.DeleteFunc(slices.Clone(c.SSH.ClientAllowedHosts), func(s string) bool {
+		return strings.TrimSpace(s) == ""
+	})
+	allowed, err := ssrf.ParseAllowedHosts(c.SSH.ClientAllowedHosts)
+	if err != nil {
+		return fmt.Errorf("ssh.client_allowed_hosts: %w", err)
+	}
+	c.SSH.allowedHosts = allowed
 
 	if c.HTTP.TLSKeyPath != "" && !filepath.IsAbs(c.HTTP.TLSKeyPath) {
 		c.HTTP.TLSKeyPath = filepath.Join(c.DataPath, c.HTTP.TLSKeyPath)
@@ -547,8 +768,26 @@ func (c *Config) Validate() error {
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
 		return fmt.Errorf("nats request_max_skew must be greater than zero")
 	}
+	// A configuration file from before this setting leaves it at zero.
+	if c.LFS.MaxObjectBytes == 0 {
+		c.LFS.MaxObjectBytes = DefaultLFSMaxObjectBytes
+	}
+	if c.LFS.MaxObjectBytes < 0 {
+		return fmt.Errorf("lfs.max_object_bytes must be greater than zero")
+	}
+	if strings.HasPrefix(c.DB.Driver, "postgres") && c.LFS.MaxObjectBytes > MaxPostgresLFSObjectBytes {
+		return fmt.Errorf("lfs.max_object_bytes must be at most %d with the postgres driver", MaxPostgresLFSObjectBytes)
+	}
 	if c.RemotePush.Enabled && c.RemotePush.Timeout <= 0 {
 		return fmt.Errorf("remote_push timeout must be greater than zero")
+	}
+	// Imports and mirror syncs always have a time limit; a configuration
+	// file from before this setting leaves it at zero.
+	if c.RemoteFetch.Timeout == 0 {
+		c.RemoteFetch.Timeout = DefaultRemoteFetchTimeout
+	}
+	if c.RemoteFetch.Timeout < 0 {
+		return fmt.Errorf("remote_fetch.timeout must be greater than zero")
 	}
 
 	// Validate keys

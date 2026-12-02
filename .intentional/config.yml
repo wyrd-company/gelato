@@ -1,0 +1,59 @@
+$schema: https://intentional.foo/schemas/0.2/config
+contract: contract-2
+settings:
+  internal-dependency-bump: patch
+discovery:
+  managed-paths:
+  - detector: go-module
+    path: go.mod
+    release-unit: gelato
+  - detector: npm-package
+    path: packages/gelato-messages/package.json
+    release-unit: gelato-messages
+release-units:
+  gelato:
+    path: .
+    projections:
+    - adapter: go
+      file: go.mod
+      mode: none
+    - adapter: yaml
+      file: /docs/user/docs.yml
+      pointer: /products/gelato/version
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
+  gelato-messages:
+    path: packages/gelato-messages
+    projections:
+    - adapter: npm
+      file: package.json
+      mode: committed
+    - adapter: json
+      file: package-lock.json
+      pointer: /version
+      mode: committed
+    - adapter: json
+      file: package-lock.json
+      pointer: /packages//version
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
+  gelato-docs:
+    path: docs/user
+    release-record: none
+    depends-on:
+    - gelato
+    projections:
+    - adapter: yaml
+      file: /docs/user/docs.yml
+      pointer: /products/gelato/docs-version
+      mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'

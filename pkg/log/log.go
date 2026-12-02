@@ -1,7 +1,11 @@
 package log
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,6 +46,14 @@ func NewLogger(cfg *config.Config) (*log.Logger, *os.File, error) {
 	if cfg.Log.Path != "" {
 		var err error
 		f, err = os.OpenFile(cfg.Log.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if errors.Is(err, fs.ErrNotExist) {
+			if dir, file := filepath.Split(cfg.Log.Path); dir != "" && file != "" && file != "." && file != ".." {
+				if mkErr := os.MkdirAll(dir, os.ModePerm); mkErr != nil {
+					return nil, nil, fmt.Errorf("create log directory: %w", mkErr)
+				}
+				f, err = os.OpenFile(cfg.Log.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			}
+		}
 		if err != nil {
 			return nil, nil, err
 		}

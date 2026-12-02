@@ -1,0 +1,84 @@
+# vi: set ft=conf
+
+# The terminal UI opened on a repository the caller cannot read behaves as
+# when it is opened on one that does not exist: it shows the repository
+# list.
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+soft repo create secret -p
+soft repo create open
+
+# a key that belongs to no account is anonymous
+uui '"    q"' secret
+cp stdout tui-secret.txt
+grep 'Repositories' tui-secret.txt
+! grep 'Commits' tui-secret.txt
+grep 'open' tui-secret.txt
+! grep 'secret' tui-secret.txt
+! grep 'unauthorized' tui-secret.txt
+! stderr 'unauthorized'
+uui '"    q"' ghost
+cp stdout tui-ghost.txt
+grep 'Repositories' tui-ghost.txt
+! grep 'unauthorized' tui-ghost.txt
+! stderr 'unauthorized'
+
+# a signed-in user without access
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+uui '"    q"' secret
+cp stdout tui-secret2.txt
+grep 'Repositories' tui-secret2.txt
+! grep 'Commits' tui-secret2.txt
+! grep 'secret' tui-secret2.txt
+! grep 'unauthorized' tui-secret2.txt
+! stderr 'unauthorized'
+uui '"    q"' ghost
+cp stdout tui-ghost2.txt
+grep 'Repositories' tui-ghost2.txt
+! grep 'unauthorized' tui-ghost2.txt
+! stderr 'unauthorized'
+
+# a collaborator opens it, also by the name in a clone URL; the repository
+# page shows its tabs
+soft repo collab add secret user1 read-only
+soft repo description secret 'the secret repository'
+uui '"    q"' secret
+cp stdout tui-secret3.txt
+grep 'Commits' tui-secret3.txt
+uui '"    q"' secret.git
+cp stdout tui-secret4.txt
+grep 'Commits' tui-secret4.txt
+uui '"    q"' /secret
+cp stdout tui-secret5.txt
+grep 'Commits' tui-secret5.txt
+
+# a name whose cleanup reaches another repository does not open it: beside
+# secret, a private repository is stored as secret.git
+soft repo create tmp -p -d '"the second repository"'
+# the repository commands refuse to store such a name, even for an admin,
+# so the test stores it
+! soft repo rename tmp secret.git.git.git
+stderr 'unauthorized'
+storerepo tmp secret.git secret.git.git
+# no name reaches a repository stored as secret.git, so the list leaves it out
+soft repo list
+stdout '^secret$'
+! stdout '^secret\.git$'
+uui '"    q"' secret.git.git
+cp stdout tui-second.txt
+grep 'Repositories' tui-second.txt
+! grep 'Commits' tui-second.txt
+! grep 'the second repository' tui-second.txt
+uui '"    q"' secret.git.git.git
+cp stdout tui-second2.txt
+! grep 'Commits' tui-second2.txt
+! grep 'the second repository' tui-second2.txt
+
+# stop the server; the last command must succeed so stderr is clean
+soft repo list
+[windows] stopserver
+[windows] ! stderr .

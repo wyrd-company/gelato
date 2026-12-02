@@ -1,0 +1,44 @@
+# vi: set ft=conf
+
+# Certificate authentication: an import from a remote that accepts the
+# connection and then stalls stops at remote_fetch.timeout, returns an error
+# saying so and leaves nothing behind.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
+# a remote that accepts connections and never answers; users who are not
+# admins may import from it
+stallserver STALL_ADDR
+env GELATO_SSH_CLIENT_ALLOWED_HOSTS=$STALL_ADDR
+env GELATO_REMOTE_FETCH_TIMEOUT=3s
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for the SSH server to start
+ensureserverrunning SSH_PORT
+
+# a certificate admin's import stops at the time limit
+! csoft repo import stalled ssh://git@$STALL_ADDR/x.git
+stderr 'import timed out after 3s'
+! csoft repo info stalled
+stderr 'repository not found'
+
+# so does an import with a global write certificate, and the name can be
+# used again
+! gwsoft repo import --mirror stalled ssh://git@$STALL_ADDR/x.git
+stderr 'import timed out after 3s'
+! csoft repo info stalled
+stderr 'repository not found'
+csoft repo create stalled
+csoft repo list
+stdout 'stalled'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

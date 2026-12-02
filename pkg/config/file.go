@@ -40,6 +40,31 @@ ssh:
   # authenticate the server to make git requests to ssh remotes.
   client_key_path: {{ .SSH.ClientKeyPath }}
 
+  # How the server's ssh client checks the host keys of ssh remotes it
+  # imports from, syncs or pushes to, against <data_path>/ssh/known_hosts.
+  # "accept-new" records a host key on first contact and refuses a changed
+  # one. "yes" refuses any host not already in known_hosts; use it with a
+  # known_hosts file you fill in yourself. The system-wide known_hosts files
+  # are not read, and the client never prompts.
+  client_strict_host_key_checking: "{{ .SSH.ClientStrictHostKeyChecking }}"
+
+  # The ssh hosts repositories may be imported from, mirrored from or pushed
+  # to. The client key above is presented to each of them, so list only hosts
+  # you trust with it. Entries are hostnames, IP addresses or CIDR ranges,
+  # each with an optional port (host:port, [address]:port, [network]:port).
+  # A hostname entry allows remotes that name that host; an address or CIDR
+  # entry allows only remotes written as an IP address inside it, never a
+  # hostname, whatever the name resolves to. When the list is empty, only
+  # server admins may use ssh remotes.
+  client_allowed_hosts:
+{{- range .SSH.ClientAllowedHosts }}
+    - "{{ . }}"
+{{- else }} []
+    # - "git.internal.example"
+    # - "gitlab.corp:2222"
+    # - "10.0.0.0/8"
+{{- end }}
+
   # The maximum number of seconds a connection can take.
   # A value of 0 means no timeout.
   max_timeout: {{ .SSH.MaxTimeout }}
@@ -139,6 +164,10 @@ lfs:
   enabled: {{ .LFS.Enabled }}
   # Enable Git SSH transfer.
   ssh_enabled: {{ .LFS.SSHEnabled }}
+  # The largest LFS object, in bytes, an upload over HTTP or SSH may store.
+  # 0 means the default, 1073741824 (1 GiB). With the postgres driver it can
+  # be at most 2147483647.
+  max_object_bytes: {{ .LFS.MaxObjectBytes }}
 
 # Cron job configuration
 jobs:
@@ -172,6 +201,12 @@ remote_push:
   enabled: {{ .RemotePush.Enabled }}
   # Maximum duration for each remote push worker.
   timeout: "{{ .RemotePush.Timeout }}"
+
+# Fetches from other Git servers for repository imports and mirror syncs.
+remote_fetch:
+  # The longest an import, or a mirror sync of one repository, may take,
+  # Git LFS objects included.
+  timeout: "{{ .RemoteFetch.Timeout }}"
 
 # Additional admin keys.
 #initial_admin_keys:

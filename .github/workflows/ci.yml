@@ -14,33 +14,44 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: "26.13.1"
           cache: npm
           cache-dependency-path: packages/gelato-messages/package-lock.json
 
-      - run: go mod download
-      - run: |
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          # renovate: datasource=github-releases depName=go-task/task
+          version: "3.54.0"
+
+      - name: Install golangci-lint
+        shell: bash
+        run: |
+          # renovate: datasource=github-releases depName=golangci/golangci-lint
+          curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/25c5369a93aacb8cccea0d46e1569ca4a194564d/install.sh |
+            sh -s -- -b "$RUNNER_TEMP/bin" v2.15.0
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install Git LFS
+        run: |
           sudo apt-get update
           sudo apt-get install -y git-lfs
           git lfs install --system
-      - run: go test ./...
+
+      - uses: ./.github/actions/setup-intentional
+
+      # The hosted runner is the disposable machine, so the Go tests run on it
+      # directly; elsewhere task check runs them in containers.
+      - run: task check
         env:
-          GELATO_OPENBAO_ENABLED: "false"
-          GELATO_NATS_ENABLED: "false"
-
-      - run: npm ci
-        working-directory: packages/gelato-messages
-
-      - run: npm test
-        working-directory: packages/gelato-messages
-
-      - run: docker build -t gelato:ci .
+          GELATO_TEST_HOST: "1"

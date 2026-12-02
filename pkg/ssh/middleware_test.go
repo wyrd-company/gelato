@@ -5,8 +5,8 @@ import (
 	"net"
 	"testing"
 
+	"charm.land/ssh"
 	"github.com/charmbracelet/keygen"
-	"github.com/charmbracelet/ssh"
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"

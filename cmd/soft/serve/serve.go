@@ -25,6 +25,11 @@ import (
 var (
 	syncHooks bool
 
+	// The testscript build can supply listeners and publish their addresses.
+	prepareTestListeners = func(context.Context, *config.Config) (listeners, func() error, error) {
+		return nil, nil, nil
+	}
+
 	// Command is the serve command.
 	Command = &cobra.Command{
 		Use:                "serve",
@@ -67,9 +72,25 @@ var (
 				os.MkdirAll(logPath, os.ModePerm) //nolint: errcheck
 			}
 
+			// One server uses a data path, and its database, at a time.
+			// The lock is held until the server exits.
+			be := backend.FromContext(ctx)
+			releaseDataPath, err := be.LockDataPath()
+			if err != nil {
+				return err
+			}
+			defer releaseDataPath()
+
 			db := db.FromContext(ctx)
 			if err := migrate.Migrate(ctx, db); err != nil {
 				return fmt.Errorf("migration error: %w", err)
+			}
+
+			// Repository changes an earlier server left unfinished, by
+			// exiting in the middle of one, are finished or undone before
+			// anything is served.
+			if err := be.RecoverRepositoryChanges(ctx); err != nil {
+				return fmt.Errorf("recover unfinished repository changes: %w", err)
 			}
 
 			if cfg.OpenBao.Enabled {
@@ -84,13 +105,18 @@ var (
 				c.SetContext(ctx)
 			}
 
+			bound, publish, err := prepareTestListeners(ctx, config.FromContext(ctx))
+			if err != nil {
+				return err
+			}
+			defer bound.close()
+
 			s, err := NewServer(ctx)
 			if err != nil {
 				return fmt.Errorf("start server: %w", err)
 			}
 
 			if syncHooks {
-				be := backend.FromContext(ctx)
 				if err := cmd.InitializeHooks(ctx, cfg, be); err != nil {
 					return fmt.Errorf("initialize hooks: %w", err)
 				}
@@ -116,8 +142,14 @@ var (
 				})
 			}
 
+			if publish != nil {
+				if err := publish(); err != nil {
+					return err
+				}
+			}
+
 			go func() {
-				lch <- s.Start()
+				lch <- s.start(bound)
 				doneOnce()
 			}()
 

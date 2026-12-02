@@ -1,0 +1,41 @@
+# vi: set ft=conf
+
+# An import from a remote that accepts the connection and then stalls stops
+# at remote_fetch.timeout, returns an error saying so and leaves nothing
+# behind.
+
+[windows] skip 'uses OpenSSH through git'
+
+# bound each SSH session, so a command that never returns fails the script
+env GELATO_SSH_MAX_TIMEOUT=60
+
+# a remote that accepts connections and never answers; users who are not
+# admins may import from it
+stallserver STALL_ADDR
+env GELATO_SSH_CLIENT_ALLOWED_HOSTS=$STALL_ADDR
+env GELATO_REMOTE_FETCH_TIMEOUT=3s
+
+# start soft serve
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a server admin's import stops at the time limit
+! soft repo import stalled ssh://git@$STALL_ADDR/x.git
+stderr 'import timed out after 3s'
+! soft repo info stalled
+stderr 'repository not found'
+
+# so does a user's, and the mirror's name can be used again
+soft user create user1 --key "$USER1_AUTHORIZED_KEY"
+! usoft repo import --mirror stalled ssh://git@$STALL_ADDR/x.git
+stderr 'import timed out after 3s'
+! soft repo info stalled
+stderr 'repository not found'
+soft repo create stalled
+soft repo list
+stdout 'stalled'
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .

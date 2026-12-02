@@ -1,0 +1,140 @@
+# vi: set ft=conf
+
+# Certificate authentication: repositories created with `repo create`.
+# See wyrd-company/gelato#28.
+
+[windows] skip 'uses OpenSSH certificates through ssh -i'
+
+# start soft serve with OpenBao certificate authentication
+env GELATO_OPENBAO_ENABLED=true
+env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
+env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
+exec soft serve &
+# wait for SSH server to start
+ensureserverrunning SSH_PORT
+
+# a plain key is refused while certificate authentication is on
+login-refused-soft
+stdout 'unable to authenticate'
+
+# a certificate without an access principal cannot create a repository
+! nsoft repo create repo1
+stderr 'unauthorized'
+
+# an admin certificate creates a repository
+csoft repo create repo1 -d certificate
+stderr 'Created repository repo1'
+
+# the admin certificate clones and pushes to it
+cgit clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/README.md '# Hello'
+cgit -C repo1 add README.md
+cgit -C repo1 commit -m 'first'
+cgit -C repo1 push origin HEAD
+csoft repo tree repo1
+stdout 'README.md'
+
+# the repository has no owning user
+csoft repo info repo1
+cmp stdout repo1-info.txt
+
+# a certificate with read access to repo1 clones it but cannot change it
+rgit clone ssh://localhost:$SSH_PORT/repo1 repo1-reader
+exists repo1-reader/README.md
+mkfile ./repo1-reader/READER.md 'reader'
+rgit -C repo1-reader add READER.md
+rgit -C repo1-reader commit -m 'reader'
+! rgit -C repo1-reader push origin HEAD
+! rsoft repo rename repo1 repo1-reader
+stderr 'unauthorized'
+! rsoft repo delete repo1
+stderr 'unauthorized'
+! rsoft repo create repo2
+stderr 'unauthorized'
+
+# a certificate with write access to repo1 pushes to it
+wgit clone ssh://localhost:$SSH_PORT/repo1 repo1-writer
+mkfile ./repo1-writer/WRITER.md 'writer'
+wgit -C repo1-writer add WRITER.md
+wgit -C repo1-writer commit -m 'writer'
+wgit -C repo1-writer push origin HEAD
+csoft repo tree repo1
+stdout 'WRITER.md'
+
+# it creates the repository its principals name, and no other
+wsoft repo create writer-repo
+stderr 'Created repository writer-repo'
+! wsoft repo create repo2
+stderr 'unauthorized'
+
+# each certificate lists the repositories its principals let it read
+csoft repo list
+cmp stdout admin-list.txt
+wsoft repo list
+cmp stdout writer-list.txt
+rsoft repo list
+cmp stdout reader-list.txt
+nsoft repo list
+! stdout .
+
+# the write certificate renames and deletes the repository it created
+wsoft repo rename writer-repo writer-repo-renamed
+wsoft repo list
+stdout '^writer-repo-renamed$'
+wsoft repo delete writer-repo-renamed
+! csoft repo info writer-repo-renamed
+stderr 'repository not found'
+
+# a certificate with global read-write access creates any repository
+gwsoft repo create global-repo
+stderr 'Created repository global-repo'
+gwgit clone ssh://localhost:$SSH_PORT/global-repo global-repo
+mkfile ./global-repo/README.md '# Global'
+gwgit -C global-repo add README.md
+gwgit -C global-repo commit -m 'first'
+gwgit -C global-repo push origin HEAD
+gwsoft repo list
+cmp stdout global-writer-list.txt
+gwsoft repo delete global-repo
+
+# a certificate with global read access reads repositories but cannot create one
+grsoft repo list
+cmp stdout reader-list.txt
+grsoft repo tree repo1
+stdout 'README.md'
+! grsoft repo create global-read-repo
+stderr 'unauthorized'
+
+# the admin certificate renames and deletes repo1
+csoft repo rename repo1 repo1-renamed
+csoft repo list
+stdout 'repo1-renamed'
+csoft repo delete repo1-renamed
+csoft repo list
+! stdout .
+
+# stop the server
+[windows] stopserver
+[windows] ! stderr .
+
+-- repo1-info.txt --
+Project Name:
+Repository: repo1
+Description: certificate
+Private: false
+Hidden: false
+Mirror: false
+Default Branch: master
+Branches:
+  - master
+-- admin-list.txt --
+repo1
+writer-repo
+-- writer-list.txt --
+repo1
+writer-repo
+-- reader-list.txt --
+repo1
+-- global-writer-list.txt --
+repo1
+global-repo

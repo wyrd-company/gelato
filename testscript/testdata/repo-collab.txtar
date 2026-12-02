@@ -35,6 +35,39 @@ stderr '.*already exists.*'
 # a placeholder to reset stderr
 soft help
 
+# a collaborator's own level decides their access to a private repository
+soft repo create secret -p
+! usoft repo description secret
+stderr '.*repository not found.*'
+soft repo collab add secret foo no-access
+! usoft repo description secret
+stderr '.*repository not found.*'
+! ugit clone ssh://localhost:$SSH_PORT/secret usecret
+stderr 'Error: invalid repo'
+soft repo collab remove secret foo
+soft repo collab add secret foo read-only
+usoft repo description secret
+ugit clone ssh://localhost:$SSH_PORT/secret usecret
+mkfile ./usecret/README.md '# Hello'
+ugit -C usecret add -A
+ugit -C usecret commit -m 'first'
+! ugit -C usecret push origin HEAD
+stderr 'Error: you are not authorized to do this'
+
+# also when anonymous users may write
+soft settings anon-access read-write
+! ugit -C usecret push origin HEAD
+stderr 'Error: you are not authorized to do this'
+soft repo collab remove secret foo
+soft repo collab add secret foo no-access
+! usoft repo description secret
+stderr '.*repository not found.*'
+# and an anonymous (keyless) user has no access either
+soft settings allow-keyless true
+! ksoft repo description secret
+stderr '.*unauthorized.*'
+soft settings anon-access read-only
+
 # stop the server
 [windows] stopserver
 [windows] ! stderr .

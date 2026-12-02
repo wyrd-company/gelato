@@ -3,6 +3,8 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,10 +30,8 @@ func (d *Backend) AccessLevel(ctx context.Context, repo string, username string)
 //
 // It implements backend.Backend.
 func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ssh.PublicKey) access.AccessLevel {
-	if user := proto.UserFromContext(ctx); user != nil {
-		if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-			return level
-		}
+	if identity, ok := proto.UserFromContext(ctx).(*certauth.Identity); ok && identity != nil {
+		return d.AccessLevelForUser(ctx, repo, identity)
 	}
 
 	for _, k := range d.cfg.AdminKeys() {
@@ -51,42 +51,63 @@ func (d *Backend) AccessLevelByPublicKey(ctx context.Context, repo string, pk ss
 // AccessLevelForUser returns the access level of a user for a repository.
 // TODO: user repository ownership
 func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user proto.User) access.AccessLevel {
-	var username string
-	anon := d.AnonAccess(ctx)
-	if user != nil {
-		username = user.Username()
+	// If the repository exists, check if the user is a collaborator. A
+	// repository that cannot be read grants no access: only one that does
+	// not exist is treated as missing.
+	r := proto.RepositoryFromContext(ctx)
+	if r == nil {
+		var err error
+		r, err = d.Repository(ctx, repo)
+		if err != nil && !errors.Is(err, proto.ErrRepoNotFound) {
+			d.logger.Error("cannot read repository to decide access", "repo", repo, "err", err)
+			return access.NoAccess
+		}
 	}
 
-	if level, ok := certauth.AccessLevelForUser(user, repo); ok {
-		return level
+	// Callers may use the supplied name to act on the repository. Require
+	// it to agree with the lookup, or to stay stable through creation.
+	var name string
+	if r != nil {
+		name = r.Name()
+	} else {
+		name = utils.SanitizeRepo(repo)
+	}
+	if name != repo {
+		return access.NoAccess
 	}
 
-	// If the user is an admin, they have admin access.
+	// Administrators have full access once the repository name matches.
 	if user != nil && user.IsAdmin() {
 		return access.AdminAccess
 	}
 
-	// If the repository exists, check if the user is a collaborator.
-	r := proto.RepositoryFromContext(ctx)
-	if r == nil {
-		r, _ = d.Repository(ctx, repo)
+	// A name with no repository is free only when nothing occupies its
+	// directory. A directory with no repository row belongs to a repository
+	// being imported, to another repository on a file system that ignores
+	// letter case, or to something left behind, and no grant reaches it.
+	if r == nil && d.repoPathExists(name) {
+		return access.NoAccess
 	}
 
+	if level, ok := certauth.AccessLevelForUser(user, name); ok {
+		return level
+	}
+
+	anon := d.AnonAccess(ctx)
 	if r != nil {
 		if user != nil {
 			// If the user is the owner, they have admin access.
 			if r.UserID() == user.ID() {
 				return access.AdminAccess
 			}
-		}
-
-		// If the user is a collaborator, they have return their access level.
-		collabAccess, isCollab, _ := d.IsCollaborator(ctx, repo, username)
-		if isCollab {
-			if anon > collabAccess {
-				return anon
+			collab, err := d.store.GetCollabByUserIDAndRepoID(ctx, d.db, user.ID(), r.ID())
+			switch {
+			case err == nil:
+				return collab.AccessLevel
+			case !errors.Is(err, db.ErrRecordNotFound):
+				d.logger.Error("cannot read collaborator to decide access", "repo", name, "username", user.Username(), "err", err)
+				return access.NoAccess
 			}
-			return collabAccess
 		}
 
 		// If the repository is private, the user has no access.
@@ -126,7 +147,7 @@ func (d *Backend) User(ctx context.Context, username string) (proto.User, error)
 
 	var m models.User
 	var pks []ssh.PublicKey
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		m, err = d.store.FindUserByUsername(ctx, tx, username)
 		if err != nil {
@@ -154,7 +175,7 @@ func (d *Backend) User(ctx context.Context, username string) (proto.User, error)
 func (d *Backend) UserByID(ctx context.Context, id int64) (proto.User, error) {
 	var m models.User
 	var pks []ssh.PublicKey
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		m, err = d.store.GetUserByID(ctx, tx, id)
 		if err != nil {
@@ -184,7 +205,7 @@ func (d *Backend) UserByID(ctx context.Context, id int64) (proto.User, error) {
 func (d *Backend) UserByPublicKey(ctx context.Context, pk ssh.PublicKey) (proto.User, error) {
 	var m models.User
 	var pks []ssh.PublicKey
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		m, err = d.store.FindUserByPublicKey(ctx, tx, pk)
 		if err != nil {
@@ -215,7 +236,7 @@ func (d *Backend) UserByAccessToken(ctx context.Context, token string) (proto.Us
 	var pks []ssh.PublicKey
 	token = HashToken(token)
 
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		t, err := d.store.GetAccessTokenByToken(ctx, tx, token)
 		if err != nil {
 			return db.WrapError(err)
@@ -252,7 +273,7 @@ func (d *Backend) UserByAccessToken(ctx context.Context, token string) (proto.Us
 // It implements backend.Backend.
 func (d *Backend) Users(ctx context.Context) ([]string, error) {
 	var users []string
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		ms, err := d.store.GetAllUsers(ctx, tx)
 		if err != nil {
 			return err
@@ -314,13 +335,32 @@ func (d *Backend) DeleteUser(ctx context.Context, username string) error {
 		return err
 	}
 
-	return d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := d.store.DeleteUserByUsername(ctx, tx, username); err != nil {
-			return db.WrapError(err)
+	err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		id, err := d.store.LockUserByUsername(ctx, tx, username)
+		if err != nil {
+			return err
 		}
 
-		return d.DeleteUserRepositories(ctx, username)
+		// Refuse before the user delete can cascade to repository rows.
+		repos, err := d.store.GetUserRepos(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(repos) > 0 {
+			names := make([]string, len(repos))
+			for i, repo := range repos {
+				names[i] = repo.Name
+			}
+			sort.Strings(names)
+			return fmt.Errorf("%w (%s). Delete them first", proto.ErrUserOwnsRepos, strings.Join(names, ", "))
+		}
+
+		return d.store.DeleteUserByUsername(ctx, tx, username)
 	})
+	if errors.Is(err, db.ErrRecordNotFound) {
+		return proto.ErrUserNotFound
+	}
+	return db.WrapError(err)
 }
 
 // RemovePublicKey removes a public key from a user.
@@ -334,6 +374,15 @@ func (d *Backend) RemovePublicKey(ctx context.Context, username string, pk ssh.P
 	)
 }
 
+// RemovePublicKeyByID removes a stored key from a user without parsing the key.
+func (d *Backend) RemovePublicKeyByID(ctx context.Context, username string, id int64) error {
+	return db.WrapError(
+		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+			return d.store.RemovePublicKeyByID(ctx, tx, username, id)
+		}),
+	)
+}
+
 // ListPublicKeys lists the public keys of a user.
 func (d *Backend) ListPublicKeys(ctx context.Context, username string) ([]ssh.PublicKey, error) {
 	username = strings.ToLower(username)
@@ -342,7 +391,7 @@ func (d *Backend) ListPublicKeys(ctx context.Context, username string) ([]ssh.Pu
 	}
 
 	var keys []ssh.PublicKey
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		keys, err = d.store.ListPublicKeysByUsername(ctx, tx, username)
 		return err

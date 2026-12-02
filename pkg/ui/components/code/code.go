@@ -9,7 +9,6 @@ import (
 	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/wyrd-company/gelato/pkg/ui/common"
 	vp "github.com/wyrd-company/gelato/pkg/ui/components/viewport"
 )
@@ -207,18 +206,9 @@ func (r *Code) glamourize(w int, md string) (string, error) {
 }
 
 func (r *Code) renderFile(path, content string) (string, error) {
-	lexer := lexers.Match(path)
-	if path == "" {
-		lexer = lexers.Analyse(content)
-	}
-	lang := ""
-	if lexer != nil && lexer.Config() != nil {
-		lang = lexer.Config().Name
-	}
-
 	formatter := &gansi.CodeBlockElement{
 		Code:     content,
-		Language: lang,
+		Language: common.FileLanguage(path, content),
 	}
 	s := strings.Builder{}
 	rc := r.renderContext

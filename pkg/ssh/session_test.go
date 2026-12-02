@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"charm.land/ssh"
 	bm "charm.land/wish/v2/bubbletea"
 	"charm.land/wish/v2/testsession"
-	"github.com/charmbracelet/ssh"
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"

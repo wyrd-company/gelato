@@ -19,7 +19,6 @@ import (
 	"github.com/wyrd-company/gelato/pkg/events"
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
-	"github.com/wyrd-company/gelato/pkg/task"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -186,8 +185,26 @@ func (s *Server) verify(msg *nats.Msg) (string, messages.AdminRequestBase, *cert
 	if err := s.rememberRequestID(base.RequestID); err != nil {
 		return base.RequestID, base, nil, err
 	}
+	// The subject must be that of the signed action, so that NATS subject
+	// permissions decide which actions a client can run. It comes after the
+	// request ID is remembered, so a payload refused here cannot be sent again
+	// on another subject.
+	if subjectAction(s.cfg.NATS.SubjectPrefix, msg.Subject) != base.Action {
+		return base.RequestID, base, nil, errors.New("payload action does not match the subject")
+	}
 
 	return base.RequestID, base, identity, nil
+}
+
+// subjectAction returns the action an admin command's subject names, such as
+// `repo.create` for `gelato.admin.repo.create`, or "" when the subject is not
+// an admin command subject under prefix.
+func subjectAction(prefix, subject string) string {
+	action, ok := strings.CutPrefix(subject, messages.AdminSubject(prefix, "")+".")
+	if !ok {
+		return ""
+	}
+	return action
 }
 
 func (s *Server) rememberRequestID(requestID string) error {
@@ -241,9 +258,6 @@ func (s *Server) repoCreate(ctx context.Context, data []byte) (interface{}, erro
 	if req.Remote != "" {
 		ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: req.Remote, Mirror: req.Mirror})
 		repo, err = s.be.ImportRepository(ctx, req.Repository, proto.UserFromContext(ctx), req.Remote, opts)
-		if errors.Is(err, task.ErrAlreadyStarted) {
-			err = errors.New("import already in progress")
-		}
 	} else {
 		repo, err = s.be.CreateRepository(ctx, req.Repository, proto.UserFromContext(ctx), opts)
 	}
@@ -285,10 +299,11 @@ func (s *Server) repoBranch(ctx context.Context, data []byte) (interface{}, erro
 		return nil, errors.New("repository is required")
 	}
 
-	repo, r, err := openRepository(ctx, s.be, req.Repository)
+	repo, r, release, err := openRepository(ctx, s.be, req.Repository)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	switch strings.ToLower(req.Operation) {
 	case "list", "":
@@ -352,10 +367,11 @@ func (s *Server) repoTag(ctx context.Context, data []byte) (interface{}, error) 
 		return nil, errors.New("repository is required")
 	}
 
-	repo, r, err := openRepository(ctx, s.be, req.Repository)
+	repo, r, release, err := openRepository(ctx, s.be, req.Repository)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	switch strings.ToLower(req.Operation) {
 	case "list", "":
@@ -398,14 +414,24 @@ func (s *Server) repoTag(ctx context.Context, data []byte) (interface{}, error) 
 	}
 }
 
-func openRepository(ctx context.Context, be *backend.Backend, name string) (proto.Repository, *git.Repository, error) {
-	repo, err := be.Repository(ctx, strings.TrimSuffix(name, ".git"))
+// openRepository opens the repository a branch or tag request names, and
+// holds its name until release is called, so that it is not renamed or
+// deleted while the request changes it (see backend.HoldRepository).
+func openRepository(ctx context.Context, be *backend.Backend, name string) (_ proto.Repository, _ *git.Repository, release func(), _ error) {
+	// The backend cleans the name up once, as it does every name it is
+	// given, so it is passed as the request gives it.
+	repo, err := be.Repository(ctx, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	release, err = be.HoldRepository(ctx, repo)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	r, err := repo.Open()
 	if err != nil {
-		return nil, nil, err
+		release()
+		return nil, nil, nil, err
 	}
-	return repo, r, nil
+	return repo, r, release, nil
 }

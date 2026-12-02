@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +166,286 @@ func TestEnabledNATSAndRemotePushRequirePositiveDurations(t *testing.T) {
 
 	cfg.RemotePush.Timeout = time.Minute
 	is.NoErr(cfg.Validate())
+}
+
+func TestRemoteFetchTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != 10*time.Minute {
+		t.Errorf("default remote_fetch.timeout = %s, want 10m", got)
+	}
+
+	// A configuration without the setting gets the default.
+	cfg.RemoteFetch.Timeout = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != DefaultRemoteFetchTimeout {
+		t.Errorf("remote_fetch.timeout from zero = %s, want %s", got, DefaultRemoteFetchTimeout)
+	}
+
+	cfg.RemoteFetch.Timeout = -time.Second
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() with a negative remote_fetch.timeout: expected error")
+	}
+	// A configuration that was not validated still has a limit.
+	if got := (RemoteFetchConfig{}).Limit(); got != DefaultRemoteFetchTimeout {
+		t.Errorf("Limit() of an unset timeout = %s, want %s", got, DefaultRemoteFetchTimeout)
+	}
+	if got := (RemoteFetchConfig{Timeout: time.Second}).Limit(); got != time.Second {
+		t.Errorf("Limit() of 1s = %s, want 1s", got)
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "90s")
+	cfg = DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != 90*time.Second {
+		t.Errorf("remote_fetch.timeout from GELATO_REMOTE_FETCH_TIMEOUT = %s, want 1m30s", got)
+	}
+}
+
+func TestValidateClientStrictHostKeyChecking(t *testing.T) {
+	for _, tt := range []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", StrictHostKeyCheckingAcceptNew, false},
+		{"accept-new", StrictHostKeyCheckingAcceptNew, false},
+		{"yes", StrictHostKeyCheckingYes, false},
+		// "no" and "off" accept any host key; "ask" needs a terminal.
+		{"no", "", true},
+		{"ask", "", true},
+		{"off", "", true},
+	} {
+		cfg := DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.SSH.ClientStrictHostKeyChecking = tt.in
+		err := cfg.Validate()
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("Validate() with %q: expected error", tt.in)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("Validate() with %q: %v", tt.in, err)
+		}
+		if cfg.SSH.ClientStrictHostKeyChecking != tt.want {
+			t.Errorf("Validate() with %q = %q, want %q", tt.in, cfg.SSH.ClientStrictHostKeyChecking, tt.want)
+		}
+	}
+}
+
+func TestParseClientStrictHostKeyCheckingEnv(t *testing.T) {
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
+	t.Setenv("GELATO_SSH_CLIENT_STRICT_HOST_KEY_CHECKING", "yes")
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.SSH.ClientStrictHostKeyChecking; got != StrictHostKeyCheckingYes {
+		t.Errorf("ClientStrictHostKeyChecking = %q, want %q", got, StrictHostKeyCheckingYes)
+	}
+}
+
+func TestValidateRejectsUnquotableDataPath(t *testing.T) {
+	for _, dp := range []string{`/data/"quoted"`, "/data/line\nbreak", "/data/cr\r"} {
+		cfg := DefaultConfig()
+		cfg.DataPath = dp
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("Validate() accepted data path %q", dp)
+		}
+	}
+
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir() + "/Application Support/gelato"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() rejected a data path with spaces: %v", err)
+	}
+}
+
+func TestValidateParsesAllowedHosts(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if len(cfg.SSH.AllowedHosts()) != 0 {
+		t.Fatal("allowed hosts parsed before Validate")
+	}
+
+	cfg.SSH.ClientAllowedHosts = []string{"git.internal.example", "", "10.0.0.0/8:2222", " "}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.SSH.ClientAllowedHosts; len(got) != 2 {
+		t.Errorf("blank entries kept: %q", got)
+	}
+	if got := cfg.SSH.AllowedHosts(); len(got) != 2 {
+		t.Errorf("parsed %d entries, want 2", len(got))
+	}
+	if err := cfg.SSH.AllowedHosts().Match("git.internal.example", ""); err != nil {
+		t.Errorf("parsed entries do not match their own host: %v", err)
+	}
+
+	cfg.SSH.ClientAllowedHosts = []string{"10.0.0.0/99"}
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() accepted an invalid network")
+	}
+}
+
+// TestAllowedHostsSurviveEnvironAndConfigFile checks that the allowed hosts
+// reach a hook process, which reads them from the environment the server
+// hands it, and survive a round trip through the written configuration file.
+func TestAllowedHostsSurviveEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.SSH.ClientAllowedHosts = []string{"git.internal.example", "10.0.0.0/8:2222"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fromEnv.SSH.ClientAllowedHosts, cfg.SSH.ClientAllowedHosts; !slices.Equal(got, want) {
+		t.Errorf("allowed hosts from Environ() = %q, want %q", got, want)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fromFile.SSH.ClientAllowedHosts, cfg.SSH.ClientAllowedHosts; !slices.Equal(got, want) {
+		t.Errorf("allowed hosts from the configuration file = %q, want %q", got, want)
+	}
+}
+
+// TestValidateRefusesMalformedAllowedHosts checks at configuration load that
+// an allowed host written with an explicit empty port or with text after a
+// closing bracket is refused, while the same host with no port loads.
+func TestValidateRefusesMalformedAllowedHosts(t *testing.T) {
+	for _, tt := range []struct {
+		entry string
+		ok    bool
+	}{
+		{"git.internal.example", true},
+		{"git.internal.example:2222", true},
+		{"[fd00::1]", true},
+		{"[fd00::/8]:22", true},
+		{"git.internal.example:", false},
+		{"[fd00::1]:", false},
+		{"[fd00::1]x", false},
+		{"[fd00::/8]:22x", false},
+	} {
+		cfg := DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.SSH.ClientAllowedHosts = []string{tt.entry}
+		err := cfg.Validate()
+		if tt.ok && err != nil {
+			t.Errorf("Validate() with %q: %v, want it loaded", tt.entry, err)
+		}
+		if !tt.ok && err == nil {
+			t.Errorf("Validate() with %q loaded, want an error", tt.entry)
+		}
+	}
+}
+
+// TestLFSMaxObjectBytes checks the LFS object size limit: its default, a
+// value from the environment, zero (as a configuration file from before
+// the setting leaves it) taken as the default, a negative value refused, and
+// a value larger than the postgres database records refused with that
+// driver only.
+func TestLFSMaxObjectBytes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.LFS.MaxObjectBytes; got != 1<<30 {
+		t.Errorf("default = %d, want %d", got, 1<<30)
+	}
+
+	t.Setenv("GELATO_LFS_MAX_OBJECT_BYTES", "4096")
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromEnv.LFS.MaxObjectBytes; got != 4096 {
+		t.Errorf("from the environment = %d, want 4096", got)
+	}
+
+	zero := &Config{DataPath: t.TempDir()}
+	if err := zero.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := zero.LFS.MaxObjectBytes; got != DefaultLFSMaxObjectBytes {
+		t.Errorf("zero became %d, want the default %d", got, DefaultLFSMaxObjectBytes)
+	}
+
+	negative := DefaultConfig()
+	negative.DataPath = t.TempDir()
+	negative.LFS.MaxObjectBytes = -1
+	if err := negative.Validate(); err == nil {
+		t.Error("Validate() accepted a negative limit")
+	}
+
+	for driver, ok := range map[string]bool{"sqlite": true, "postgres": false} {
+		big := DefaultConfig()
+		big.DataPath = t.TempDir()
+		big.DB.Driver = driver
+		big.LFS.MaxObjectBytes = MaxPostgresLFSObjectBytes + 1
+		if err := big.Validate(); (err == nil) != ok {
+			t.Errorf("Validate() with %s and a limit of %d: %v, want accepted %t", driver, big.LFS.MaxObjectBytes, err, ok)
+		}
+	}
+}
+
+// TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile checks that the LFS
+// object size limit reaches a hook process through the environment and
+// survives a round trip through the written configuration file.
+func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.LFS.MaxObjectBytes = 12345
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromEnv.LFS.MaxObjectBytes; got != 12345 {
+		t.Errorf("limit from Environ() = %d, want 12345", got)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fromFile.LFS.MaxObjectBytes; got != 12345 {
+		t.Errorf("limit from the configuration file = %d, want 12345", got)
+	}
 }

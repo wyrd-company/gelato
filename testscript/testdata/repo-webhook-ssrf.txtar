@@ -2,6 +2,11 @@
 
 # Test SSRF protection in webhook creation
 
+# Start the receiver with its allowance disabled.
+new-webhook WEBHOOK_URL
+env GELATO_TEST_WEBHOOK_PORT=
+env PRIVATE_IP_ERROR='connection to private or internal IP address is not allowed'
+
 # start soft serve
 exec soft serve &
 # wait for SSH server to start
@@ -13,29 +18,44 @@ stderr 'Created repository test-repo.*'
 
 # Try to create webhook with localhost - should fail
 ! soft repo webhook create test-repo http://localhost:8080/webhook -e push
+stderr $PRIVATE_IP_ERROR
 
-# Try to create webhook with 127.0.0.1 - should fail
-! soft repo webhook create test-repo http://127.0.0.1:8080/webhook -e push
+# The same loopback receiver used in the delivery test is rejected by default.
+! soft repo webhook create test-repo $WEBHOOK_URL -e push
+stderr $PRIVATE_IP_ERROR
 
 # Try to create webhook with AWS metadata service - should fail
 ! soft repo webhook create test-repo http://169.254.169.254/latest/meta-data/ -e push
+stderr $PRIVATE_IP_ERROR
 
 # Try to create webhook with private network - should fail
 ! soft repo webhook create test-repo http://192.168.1.1/webhook -e push
+stderr $PRIVATE_IP_ERROR
 
 # Try to create webhook with private 10.x network - should fail
 ! soft repo webhook create test-repo http://10.0.0.1/webhook -e push
+stderr $PRIVATE_IP_ERROR
 
-# Create webhook with valid public IP - should succeed
-new-webhook WH_PUBLIC
-soft repo webhook create test-repo $WH_PUBLIC -e push
+# IPv6 addresses that carry an IPv4 address (NAT64, 6to4, IPv4-compatible)
+# are refused too
+! soft repo webhook create test-repo 'http://[64:ff9b::a9fe:a9fe]/latest/meta-data/' -e push
+stderr $PRIVATE_IP_ERROR
+! soft repo webhook create test-repo 'http://[2002:7f00:1::]/webhook' -e push
+stderr $PRIVATE_IP_ERROR
+! soft repo webhook create test-repo 'http://[::7f00:1]/webhook' -e push
+stderr $PRIVATE_IP_ERROR
+
+# Register a public IP literal so validation needs no DNS lookup.
+# The script does not trigger delivery to this address.
+soft repo webhook create test-repo http://93.184.216.34/webhook -e push
 
 # List webhooks - should show only the valid one
 soft repo webhook list test-repo
-stdout 'webhook.site'
+stdout '1.*http://93\.184\.216\.34/webhook'
 
 # Try to update webhook to localhost - should fail
 ! soft repo webhook update test-repo 1 --url http://localhost:9090/hook
+stderr $PRIVATE_IP_ERROR
 
 # stop the server
 [windows] stopserver

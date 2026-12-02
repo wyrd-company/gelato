@@ -1,0 +1,152 @@
+# vi: set ft=conf
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create fixture-account
+soft user create developer --key "$USER1_AUTHORIZED_KEY"
+soft user create maintainer --key "$ADMIN2_AUTHORIZED_KEY"
+
+# An ordinary user cannot manage server accounts or settings.
+usoft info
+stdout '^Username: developer$'
+! usoft user create pending-account
+stderr '^Error: unauthorized$'
+! usoft user delete fixture-account
+stderr '^Error: unauthorized$'
+! usoft user list
+stderr '^Error: unauthorized$'
+! usoft user add-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user remove-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user set-admin fixture-account true
+stderr '^Error: unauthorized$'
+! usoft user info fixture-account
+stderr '^Error: unauthorized$'
+! usoft user set-username fixture-account renamed-fixture-account
+stderr '^Error: unauthorized$'
+! usoft settings allow-keyless
+stderr '^Error: unauthorized$'
+! usoft settings anon-access
+stderr '^Error: unauthorized$'
+
+# Only repository administration is available to the owner and collaborator.
+usoft repo create sample-project --private
+soft repo collab add sample-project maintainer admin-access
+usoft repo webhook list sample-project
+soft2 repo webhook list sample-project
+! usoft user create pending-account
+stderr '^Error: unauthorized$'
+! usoft user delete fixture-account
+stderr '^Error: unauthorized$'
+! usoft user list
+stderr '^Error: unauthorized$'
+! usoft user add-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user remove-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! usoft user set-admin fixture-account true
+stderr '^Error: unauthorized$'
+! usoft user info fixture-account
+stderr '^Error: unauthorized$'
+! usoft user set-username fixture-account renamed-fixture-account
+stderr '^Error: unauthorized$'
+! usoft settings allow-keyless
+stderr '^Error: unauthorized$'
+! usoft settings anon-access
+stderr '^Error: unauthorized$'
+! soft2 user create pending-account
+stderr '^Error: unauthorized$'
+! soft2 user delete fixture-account
+stderr '^Error: unauthorized$'
+! soft2 user list
+stderr '^Error: unauthorized$'
+! soft2 user add-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! soft2 user remove-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! soft2 user set-admin fixture-account true
+stderr '^Error: unauthorized$'
+! soft2 user info fixture-account
+stderr '^Error: unauthorized$'
+! soft2 user set-username fixture-account renamed-fixture-account
+stderr '^Error: unauthorized$'
+! soft2 settings allow-keyless
+stderr '^Error: unauthorized$'
+! soft2 settings anon-access
+stderr '^Error: unauthorized$'
+
+# Keyless clients reach SSH commands with anonymous permissions.
+soft settings allow-keyless true
+! ksoft user create pending-account
+stderr '^Error: unauthorized$'
+! ksoft user delete fixture-account
+stderr '^Error: unauthorized$'
+! ksoft user list
+stderr '^Error: unauthorized$'
+! ksoft user add-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! ksoft user remove-pubkey fixture-account "$ATTACKER_AUTHORIZED_KEY"
+stderr '^Error: unauthorized$'
+! ksoft user set-admin fixture-account true
+stderr '^Error: unauthorized$'
+! ksoft user info fixture-account
+stderr '^Error: unauthorized$'
+! ksoft user set-username fixture-account renamed-fixture-account
+stderr '^Error: unauthorized$'
+! ksoft settings allow-keyless
+stderr '^Error: unauthorized$'
+! ksoft settings anon-access
+stderr '^Error: unauthorized$'
+
+# A configured key works without a corresponding database key.
+soft user set-admin maintainer true
+soft user remove-pubkey admin "$ADMIN1_AUTHORIZED_KEY"
+! soft info
+stderr 'user not found'
+soft user create configured-account
+soft user add-pubkey configured-account "$ATTACKER_AUTHORIZED_KEY"
+soft user info configured-account
+stdout '^Username: configured-account$'
+stdout '^  ssh-ed25519 '
+soft user set-admin configured-account true
+soft user info configured-account
+stdout '^Admin: true$'
+soft user remove-pubkey configured-account "$ATTACKER_AUTHORIZED_KEY"
+soft user info configured-account
+! stdout '^  ssh-ed25519 '
+soft user set-username configured-account configured-account-renamed
+soft user list
+stdout '^configured-account-renamed$'
+soft user delete configured-account-renamed
+soft user list
+! stdout '^configured-account-renamed$'
+soft settings allow-keyless
+stdout '^true$'
+
+# A users-table admin works without a configured admin key.
+soft2 info
+stdout '^Admin: true$'
+soft2 user create database-account
+soft2 user add-pubkey database-account "$ATTACKER_AUTHORIZED_KEY"
+soft2 user info database-account
+stdout '^Username: database-account$'
+stdout '^  ssh-ed25519 '
+soft2 user set-admin database-account true
+soft2 user info database-account
+stdout '^Admin: true$'
+soft2 user remove-pubkey database-account "$ATTACKER_AUTHORIZED_KEY"
+soft2 user info database-account
+! stdout '^  ssh-ed25519 '
+soft2 user set-username database-account database-account-renamed
+soft2 user list
+stdout '^database-account-renamed$'
+soft2 user delete database-account-renamed
+soft2 user list
+! stdout '^database-account-renamed$'
+soft2 settings anon-access
+stdout '^read-only$'
+
+[windows] stopserver
+[windows] ! stderr .

@@ -164,6 +164,29 @@ func GitLFSTransfer() *cobra.Command {
 	return cmd
 }
 
+// gitDenyRead is the answer for a caller who may not read the repository,
+// whether it is private, missing or cannot be read: "not authorized" for an
+// anonymous caller and "invalid repo" for a signed-in one.
+func gitDenyRead(user proto.User) error {
+	if user == nil {
+		return git.ErrNotAuthed
+	}
+	return git.ErrInvalidRepo
+}
+
+// gitAccess checks that the caller may use a Git service that needs level
+// need on repo, which is nil when the caller may not read it (see
+// backend.Readable). A caller who may read but lacks need is not authorized.
+func gitAccess(user proto.User, repo proto.Repository, have, need access.AccessLevel) error {
+	if repo == nil {
+		return gitDenyRead(user)
+	}
+	if have < need {
+		return git.ErrNotAuthed
+	}
+	return nil
+}
+
 func gitRunE(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	cfg := config.FromContext(ctx)
@@ -176,86 +199,107 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 	pk := sshutils.PublicKeyFromContext(ctx)
 	ak := sshutils.MarshalAuthorizedKey(pk)
 	user := proto.UserFromContext(ctx)
-	accessLevel := be.AccessLevelForUser(ctx, name, user)
 	// git bare repositories should end in ".git"
 	// https://git-scm.com/docs/gitrepository-layout
-	repoDir := name + ".git"
 	reposDir := filepath.Join(cfg.DataPath, "repos")
-	if err := git.EnsureWithin(reposDir, repoDir); err != nil {
-		return err
+	if err := git.EnsureWithin(reposDir, name+".git"); err != nil {
+		return gitDenyRead(user)
 	}
 
-	// Set repo in context
-	repo, _ := be.Repository(ctx, name)
+	// Set repo in context. It is nil unless the caller may read it; a push
+	// may create a missing one.
+	repo, accessLevel := be.Readable(ctx, name, user)
 	ctx = proto.WithRepositoryContext(ctx, repo)
 
-	// Environment variables to pass down to git hooks.
-	envs := []string{
-		"SOFT_SERVE_REPO_NAME=" + name,
-		"SOFT_SERVE_REPO_PATH=" + filepath.Join(reposDir, repoDir),
-		"SOFT_SERVE_PUBLIC_KEY=" + ak,
-		"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
-	}
+	// serviceCommand runs the service in the directory of r, the repository
+	// the access check matched or the push created, never in one built from
+	// the request.
+	serviceCommand := func(r proto.Repository) git.ServiceCommand {
+		repoPath := be.RepositoryPath(r)
 
-	if user != nil {
-		envs = append(envs,
-			"SOFT_SERVE_USERNAME="+user.Username(),
-		)
-	}
+		// Environment variables to pass down to git hooks.
+		envs := []string{
+			"SOFT_SERVE_REPO_NAME=" + r.Name(),
+			"SOFT_SERVE_REPO_PATH=" + repoPath,
+			"SOFT_SERVE_PUBLIC_KEY=" + ak,
+			"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
+		}
 
-	envs = append(envs, cfg.Environ()...)
+		if user != nil {
+			envs = append(envs,
+				"SOFT_SERVE_USERNAME="+user.Username(),
+			)
+		}
 
-	// Add GIT_PROTOCOL from session.
-	if sess := sshutils.SessionFromContext(ctx); sess != nil {
-		for _, env := range sess.Environ() {
-			if strings.HasPrefix(env, "GIT_PROTOCOL=") {
-				envs = append(envs, env)
-				break
+		envs = append(envs, cfg.Environ()...)
+
+		// Add GIT_PROTOCOL from session.
+		if sess := sshutils.SessionFromContext(ctx); sess != nil {
+			for _, env := range sess.Environ() {
+				if strings.HasPrefix(env, "GIT_PROTOCOL=") {
+					envs = append(envs, env)
+					break
+				}
 			}
+		}
+
+		return git.ServiceCommand{
+			Stdin:  cmd.InOrStdin(),
+			Stdout: cmd.OutOrStdout(),
+			Stderr: cmd.ErrOrStderr(),
+			Env:    envs,
+			Dir:    repoPath,
 		}
 	}
 
-	repoPath := filepath.Join(reposDir, repoDir)
 	service := git.Service(cmd.Name())
-	stdin := cmd.InOrStdin()
-	stdout := cmd.OutOrStdout()
-	stderr := cmd.ErrOrStderr()
-	scmd := git.ServiceCommand{
-		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
-		Env:    envs,
-		Dir:    repoPath,
-	}
-
 	switch service {
 	case git.ReceivePackService:
 		receivePackCounter.WithLabelValues(name).Inc()
 		defer func() {
 			receivePackSeconds.WithLabelValues(name).Add(time.Since(start).Seconds())
 		}()
-		if accessLevel < access.ReadWriteAccess {
-			return git.ErrNotAuthed
-		}
-		if repo == nil {
-			if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{Private: false}); err != nil {
+		// A missing name is created for a caller who may write to it.
+		// Anything else goes through the same check as the other services.
+		// Either way the repository's name is held until the push is done,
+		// so it is not renamed, deleted or replaced while the push writes
+		// to it. A repository the push created is removed if the push
+		// fails, also when the session has ended.
+		pushed := false
+		if repo == nil && accessLevel >= access.ReadWriteAccess {
+			r, finish, err := be.CreateRepositoryForPush(ctx, name, user, proto.RepositoryOptions{Private: false})
+			if err != nil {
 				log.Errorf("failed to create repo: %s", err)
+				if errors.Is(err, proto.ErrUnauthorized) {
+					return gitDenyRead(user)
+				}
 				return err
 			}
+			defer func() { finish(pushed) }()
 			createRepoCounter.WithLabelValues(name).Inc()
+			repo = r
+			ctx = proto.WithRepositoryContext(ctx, repo)
+		} else {
+			if err := gitAccess(user, repo, accessLevel, access.ReadWriteAccess); err != nil {
+				return err
+			}
+			release, err := be.HoldRepository(ctx, repo)
+			if errors.Is(err, proto.ErrRepoNotFound) {
+				return gitDenyRead(user)
+			}
+			if err != nil {
+				logger.Error("failed to hold the repository for the push", "err", err, "repo", name)
+				return err
+			}
+			defer release()
 		}
+		scmd := serviceCommand(repo)
 
 		if err := service.Handler(ctx, scmd); err != nil {
 			logger.Error("failed to handle git service", "service", service, "err", err, "repo", name)
-			defer func() {
-				if repo == nil {
-					// If the repo was created, but the request failed, delete it.
-					be.DeleteRepository(ctx, name) //nolint: errcheck
-				}
-			}()
-
 			return git.ErrSystemMalfunction
 		}
+		pushed = true
 
 		if err := git.EnsureDefaultBranch(ctx, scmd.Dir); err != nil {
 			logger.Error("failed to ensure default branch", "err", err, "repo", name)
@@ -266,13 +310,10 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 
 		return nil
 	case git.UploadPackService, git.UploadArchiveService:
-		if accessLevel < access.ReadOnlyAccess {
-			return git.ErrNotAuthed
+		if err := gitAccess(user, repo, accessLevel, access.ReadOnlyAccess); err != nil {
+			return err
 		}
-
-		if repo == nil {
-			return git.ErrInvalidRepo
-		}
+		scmd := serviceCommand(repo)
 
 		switch service {
 		case git.UploadArchiveService:
@@ -298,27 +339,44 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		return nil
 	case git.LFSTransferService, git.LFSAuthenticateService:
 		operation := args[1]
+		var need access.AccessLevel
 		switch operation {
 		case lfs.OperationDownload:
-			if accessLevel < access.ReadOnlyAccess {
-				return git.ErrNotAuthed
-			}
+			need = access.ReadOnlyAccess
 		case lfs.OperationUpload:
-			if accessLevel < access.ReadWriteAccess {
-				return git.ErrNotAuthed
-			}
+			need = access.ReadWriteAccess
 		default:
 			return git.ErrInvalidRequest
 		}
 
-		if repo == nil {
-			return git.ErrInvalidRepo
+		if err := gitAccess(user, repo, accessLevel, need); err != nil {
+			return err
 		}
 
+		// An upload holds the repository's name while it writes, as a
+		// push does.
+		if service == git.LFSTransferService && operation == lfs.OperationUpload {
+			release, err := be.HoldRepository(ctx, repo)
+			if errors.Is(err, proto.ErrRepoNotFound) {
+				return gitDenyRead(user)
+			}
+			if err != nil {
+				logger.Error("failed to hold the repository for an LFS upload", "err", err, "repo", name)
+				return err
+			}
+			defer release()
+		}
+
+		scmd := serviceCommand(repo)
 		scmd.Args = []string{
-			name,
+			repo.Name(),
 			args[1],
 		}
+
+		// A transfer session runs whatever commands the client sends, not
+		// only those of the operation it was opened for, so the transfer
+		// checks the caller's access for each command.
+		ctx = access.WithContext(ctx, accessLevel)
 
 		switch service {
 		case git.LFSTransferService:

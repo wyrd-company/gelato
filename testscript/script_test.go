@@ -3,6 +3,7 @@ package testscript
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -10,37 +11,41 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/charmbracelet/keygen"
+	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/test"
-	"github.com/rogpeppe/go-internal/testscript"
-	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
 
 var (
-	update  = flag.Bool("update", false, "update script files")
-	binPath string
+	update    = flag.Bool("update", false, "update script files")
+	keepGoing = flag.Bool("continue", false, "keep running a script after a failed command and report every failure")
+	binPath   string
 )
 
 func PrepareBuildCommand(binPath string) *exec.Cmd {
-	_, disableRaceSet := os.LookupEnv("SOFT_SERVE_DISABLE_RACE_CHECKS")
-	if disableRaceSet {
-		// don't add the -race flag
-		return exec.Command("go", "build", "-cover", "-o", binPath, filepath.Join("..", "cmd", "soft")) //nolint:noctx
+	args := []string{"build", "-tags", "gelato_testscript", "-cover"}
+	if _, disableRaceSet := os.LookupEnv("SOFT_SERVE_DISABLE_RACE_CHECKS"); !disableRaceSet {
+		args = append(args, "-race")
 	}
-	return exec.Command("go", "build", "-race", "-cover", "-o", binPath, filepath.Join("..", "cmd", "soft")) //nolint:noctx
+	args = append(args, "-o", binPath, filepath.Join("..", "cmd", "soft"))
+	return exec.Command("go", args...) //nolint:noctx
 }
 
 func TestMain(m *testing.M) {
@@ -68,6 +73,10 @@ func TestMain(m *testing.M) {
 }
 
 func TestScript(t *testing.T) {
+	runScripts(t, "./testdata", nil)
+}
+
+func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 	flag.Parse()
 
 	mkkey := func(name string) (string, *keygen.SSHKeyPair) {
@@ -82,18 +91,84 @@ func TestScript(t *testing.T) {
 	admin1Key, admin1 := mkkey("admin1")
 	_, admin2 := mkkey("admin2")
 	user1Key, user1 := mkkey("user1")
+	_, user2 := mkkey("user2")
+	_, user3 := mkkey("user3")
+	_, user4 := mkkey("user4")
+	// stranger's key belongs to no account.
+	_, stranger := mkkey("stranger")
 	attackerKey, attacker := mkkey("attacker")
 	attackerSigner := &maliciousSigner{
 		publicKey: admin1.PublicKey(),
 	}
 
+	// Certificate authentication: an SSH CA stands in for OpenBao. Scripts
+	// that turn certificate authentication on point the server at
+	// $OPENBAO_PUBLIC_KEY_URL, which serves the CA public key.
+	_, openbaoCA := mkkey("openbao-ca")
+	openbao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, openbaoCA.AuthorizedKey())
+	}))
+	t.Cleanup(openbao.Close)
+
+	// mkcert writes a key pair, and next to it the certificate the CA signs
+	// for the given principals, where ssh -i finds it.
+	mkcert := func(name string, principals ...string) (string, ssh.Signer) {
+		path, pair := mkkey(name)
+		now := time.Now()
+		cert := &ssh.Certificate{
+			Key:             pair.PublicKey(),
+			CertType:        ssh.UserCert,
+			KeyId:           name,
+			ValidPrincipals: principals,
+			ValidAfter:      uint64(now.Add(-time.Hour).Unix()),     //nolint:gosec
+			ValidBefore:     uint64(now.Add(24 * time.Hour).Unix()), //nolint:gosec
+		}
+		if err := cert.SignCert(cryptorand.Reader, openbaoCA.Signer()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+"-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewCertSigner(cert, pair.Signer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, signer
+	}
+
+	certAdminKey, certAdmin := mkcert("certadmin", "user:certadmin", "role:admin")
+	certWriterKey, certWriter := mkcert("certwriter", "user:certwriter",
+		"repo:repo1:write", "repo:writer-repo:write", "repo:writer-repo-renamed:write")
+	certReaderKey, certReader := mkcert("certreader", "user:certreader", "repo:repo1:read")
+	_, certNone := mkcert("certnone", "user:certnone")
+	certGlobalWriterKey, certGlobalWriter := mkcert("certglobalwriter", "user:certglobalwriter", "access-level:write")
+	_, certGlobalReader := mkcert("certglobalreader", "user:certglobalreader", "access-level:read")
+	// Repository admin principals, without the server-admin role.
+	_, certRepoAdmin := mkcert("certrepoadmin", "user:certrepoadmin", "repo:false:admin", "repo:read-write:admin")
+	_, certOwnAdmin := mkcert("certownadmin", "user:certownadmin", "repo:own-repo:admin")
+	// An admin principal for the repository named shared only.
+	certSharedAdminKey, certSharedAdmin := mkcert("certsharedadmin", "user:certsharedadmin", "repo:shared:admin")
+
+	// keyless logs in with keyboard-interactive and no key, which the server
+	// accepts as anonymous when allow-keyless is on.
+	keyless := ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+		return make([]string, len(questions)), nil
+	})
+
 	testscript.Run(t, testscript.Params{
-		Dir:                 "./testdata/",
+		Dir:                 dir,
 		UpdateScripts:       *update,
+		ContinueOnError:     *keepGoing,
 		RequireExplicitExec: true,
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
+			"expect-event":           cmdExpectEvent,
 			"soft":                   cmdSoft("admin", admin1.Signer()),
+			"soft2":                  cmdSoft("mallory", admin2.Signer()),
 			"usoft":                  cmdSoft("user1", user1.Signer()),
+			"u2soft":                 cmdSoft("user2", user2.Signer()),
+			"u3soft":                 cmdSoft("user3", user3.Signer()),
+			"u4soft":                 cmdSoft("user4", user4.Signer()),
+			"xsoft":                  cmdSoft("stranger", stranger.Signer()),
 			"attacksoft":             cmdSoft("attacker", attackerSigner, attacker.Signer()),
 			"git":                    cmdGit(admin1Key),
 			"ugit":                   cmdGit(user1Key),
@@ -101,20 +176,42 @@ func TestScript(t *testing.T) {
 			"curl":                   cmdCurl,
 			"mkfile":                 cmdMkfile,
 			"envfile":                cmdEnvfile,
+			"envmatch":               cmdEnvmatch,
 			"readfile":               cmdReadfile,
 			"dos2unix":               cmdDos2Unix,
 			"new-webhook":            cmdNewWebhook,
+			"stallserver":            cmdStallServer,
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
+			"storerepo":              cmdStoreRepo,
+			"storedrepo":             cmdStoredRepo,
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
+			"csoft":                  cmdSoft("certadmin", certAdmin),
+			"cgit":                   cmdGit(certAdminKey),
+			"wsoft":                  cmdSoft("certwriter", certWriter),
+			"wgit":                   cmdGit(certWriterKey),
+			"rsoft":                  cmdSoft("certreader", certReader),
+			"rgit":                   cmdGit(certReaderKey),
+			"nsoft":                  cmdSoft("certnone", certNone),
+			"gwsoft":                 cmdSoft("certglobalwriter", certGlobalWriter),
+			"gwgit":                  cmdGit(certGlobalWriterKey),
+			"grsoft":                 cmdSoft("certglobalreader", certGlobalReader),
+			"rasoft":                 cmdSoft("certrepoadmin", certRepoAdmin),
+			"oasoft":                 cmdSoft("certownadmin", certOwnAdmin),
+			"sasoft":                 cmdSoft("certsharedadmin", certSharedAdmin),
+			"sagit":                  cmdGit(certSharedAdminKey),
+			"ksoft":                  cmdSSH("keyless", keyless),
+			"login-refused-soft":     cmdLoginRefused("admin", admin1.Signer()),
 		},
 		Setup: func(e *testscript.Env) error {
 			// Add binPath to PATH
 			e.Setenv("PATH", fmt.Sprintf("%s%c%s", filepath.Dir(binPath), os.PathListSeparator, e.Getenv("PATH")))
 
 			data := t.TempDir()
+			// Disabled-service checks need concrete ports to probe. Enabled
+			// services publish the ports they bind in the child process.
 			sshPort := test.RandomPort()
 			sshListen := fmt.Sprintf("localhost:%d", sshPort)
 			gitPort := test.RandomPort()
@@ -133,12 +230,17 @@ func TestScript(t *testing.T) {
 			e.Setenv("ADMIN1_AUTHORIZED_KEY", admin1.AuthorizedKey())
 			e.Setenv("ADMIN2_AUTHORIZED_KEY", admin2.AuthorizedKey())
 			e.Setenv("USER1_AUTHORIZED_KEY", user1.AuthorizedKey())
+			e.Setenv("USER2_AUTHORIZED_KEY", user2.AuthorizedKey())
+			e.Setenv("USER3_AUTHORIZED_KEY", user3.AuthorizedKey())
+			e.Setenv("USER4_AUTHORIZED_KEY", user4.AuthorizedKey())
 			e.Setenv("ATTACKER_AUTHORIZED_KEY", attacker.AuthorizedKey())
+			e.Setenv("OPENBAO_PUBLIC_KEY_URL", openbao.URL)
 			e.Setenv("SSH_KNOWN_HOSTS_FILE", filepath.Join(t.TempDir(), "known_hosts"))
 			e.Setenv("SSH_KNOWN_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 
 			// This is used to set up test specific configuration and http endpoints
 			e.Setenv("SOFT_SERVE_TESTRUN", "1")
+			e.Setenv("SOFT_SERVE_TEST_READY_DIR", data)
 
 			// This will disable the default lipgloss renderer colors
 			e.Setenv("SOFT_SERVE_NO_COLOR", "1")
@@ -191,19 +293,63 @@ func TestScript(t *testing.T) {
 				e.Setenv(parts[0], parts[1])
 			}
 
+			if setup != nil {
+				return setup(e)
+			}
 			return nil
 		},
 	})
 }
 
 func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
+	return cmdSSH(user, ssh.PublicKeys(keys...))
+}
+
+// cmdLoginRefused checks that the SSH server refuses a login with the given
+// keys. Any other outcome, including a server that is not running, fails the
+// script.
+func cmdLoginRefused(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
 	return func(ts *testscript.TestScript, neg bool, args []string) {
+		if neg || len(args) != 0 {
+			ts.Fatalf("usage: login-refused-<name> (no arguments, no negation)")
+		}
 		cli, err := ssh.Dial(
 			"tcp",
 			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
 			&ssh.ClientConfig{
 				User:            user,
 				Auth:            []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			},
+		)
+		if err == nil {
+			_ = cli.Close()
+			ts.Fatalf("SSH login succeeded, want it refused")
+		}
+		if !strings.Contains(err.Error(), "unable to authenticate") {
+			ts.Fatalf("SSH login failed with %v, want an authentication refusal", err)
+		}
+		fmt.Fprintln(ts.Stdout(), err)
+	}
+}
+
+// cmdSSH runs a command over SSH, logging in with the given methods. A last
+// argument of the form <file sends that file from the script to the
+// command's standard input.
+func cmdSSH(user string, auth ...ssh.AuthMethod) func(ts *testscript.TestScript, neg bool, args []string) {
+	return func(ts *testscript.TestScript, neg bool, args []string) {
+		var stdin io.Reader
+		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "<") {
+			stdin = strings.NewReader(ts.ReadFile(strings.TrimPrefix(args[n-1], "<")))
+			args = args[:n-1]
+		}
+
+		cli, err := ssh.Dial(
+			"tcp",
+			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
+			&ssh.ClientConfig{
+				User:            user,
+				Auth:            auth,
 				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			},
 		)
@@ -214,6 +360,7 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 		ts.Check(err)
 		defer sess.Close()
 
+		sess.Stdin = stdin
 		sess.Stdout = ts.Stdout()
 		sess.Stderr = ts.Stderr()
 
@@ -224,7 +371,7 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 func cmdUI(key ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
 	return func(ts *testscript.TestScript, neg bool, args []string) {
 		if len(args) < 1 {
-			ts.Fatalf("usage: ui <quoted string input>")
+			ts.Fatalf("usage: ui <quoted string input> [repository]")
 			return
 		}
 
@@ -257,7 +404,12 @@ func cmdUI(key ssh.Signer) func(ts *testscript.TestScript, neg bool, args []stri
 
 		err = sess.RequestPty("dumb", 40, 80, ssh.TerminalModes{})
 		check(ts, err, neg)
-		check(ts, sess.Start(""), neg)
+		// A repository name opens the UI on that repository.
+		initialRepo := ""
+		if len(args) > 1 {
+			initialRepo = args[1]
+		}
+		check(ts, sess.Start(initialRepo), neg)
 
 		in, err := strconv.Unquote(args[0])
 		check(ts, err, neg)
@@ -378,27 +530,133 @@ func cmdEnvfile(ts *testscript.TestScript, neg bool, args []string) {
 	}
 }
 
-func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
-	type webhookSite struct {
-		UUID string `json:"uuid"`
+// cmdEnvmatch sets an environment variable to the first submatch of a
+// regular expression in the standard output of the last command, and fails
+// when nothing matches.
+func cmdEnvmatch(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 2 {
+		ts.Fatalf("usage: envmatch <env-name> <regexp with one group>")
 	}
+	re, err := regexp.Compile(args[1])
+	ts.Check(err)
+	m := re.FindStringSubmatch(ts.ReadFile("stdout"))
+	if len(m) != 2 {
+		ts.Fatalf("envmatch: %q has no single-group match in stdout", args[1])
+	}
+	ts.Setenv(args[0], m[1])
+}
 
-	if len(args) != 1 {
+func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
 		ts.Fatalf("usage: new-webhook <env-name>")
 	}
 
-	const whSite = "https://webhook.site"
-	req, err := http.NewRequest(http.MethodPost, whSite+"/token", nil) //nolint:noctx
-	check(ts, err, neg)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /webhook", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	ts.Defer(server.Close)
+	ts.Setenv("GELATO_TEST_WEBHOOK_PORT", strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
+	ts.Setenv(args[0], server.URL+"/webhook")
+}
 
-	resp, err := http.DefaultClient.Do(req)
-	check(ts, err, neg)
+// cmdStallServer starts a server on the loopback address that stands for a
+// remote that accepts the connection and then stalls: it accepts TCP
+// connections and never sends anything on them. It sets the environment
+// variable to the server's host:port. The server stops, closing what is
+// still open, when the script ends.
+// Usage: stallserver ENV
+func cmdStallServer(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: stallserver <env-name>")
+	}
 
-	defer resp.Body.Close()
-	var site webhookSite
-	check(ts, json.NewDecoder(resp.Body).Decode(&site), neg)
+	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx
+	ts.Check(err)
+	conns := make(chan net.Conn, 100)
+	ts.Defer(func() {
+		_ = l.Close()
+		close(conns)
+		for conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns <- conn
+		}
+	}()
+	ts.Setenv(args[0], l.Addr().String())
+}
 
-	ts.Setenv(args[0], whSite+"/"+site.UUID)
+// cmdStoreRepo gives a repository another stored name in the server's
+// database, exactly as given, and moves its directory, as data written by an
+// earlier version can hold: it can store a name that creating or renaming a
+// repository does not store, such as one ending in .git, with its Git
+// directory elsewhere than the name gives. The server may be running.
+// Usage: storerepo NAME STORED DIR
+// DIR is relative to the data path's repos directory.
+func cmdStoreRepo(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 3 {
+		ts.Fatalf("usage: storerepo NAME STORED DIR")
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
+	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+		cfg.DB.Driver = v
+	}
+	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+		cfg.DB.DataSource = v
+	}
+	ts.Check(cfg.Validate())
+
+	ctx := config.WithContext(context.Background(), cfg)
+	ctx = log.WithContext(ctx, log.New(io.Discard))
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	ts.Check(err)
+	defer dbx.Close() //nolint:errcheck
+	res, err := dbx.ExecContext(ctx, dbx.Rebind("UPDATE repos SET name = ? WHERE name = ?;"), args[1], args[0])
+	ts.Check(err)
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		ts.Fatalf("storing %s as %s: %d rows, %v; want 1", args[0], args[1], n, err)
+	}
+	repos := filepath.Join(cfg.DataPath, "repos")
+	ts.Check(os.Rename(filepath.Join(repos, args[0]+".git"), filepath.Join(repos, args[2])))
+}
+
+// cmdStoredRepo checks that the server's database has a repository row with
+// exactly the given name, which a repository command cannot always reach.
+// The server may be running.
+// Usage: [!] storedrepo NAME
+func cmdStoredRepo(ts *testscript.TestScript, neg bool, args []string) {
+	if len(args) != 1 {
+		ts.Fatalf("usage: [!] storedrepo NAME")
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
+	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+		cfg.DB.Driver = v
+	}
+	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+		cfg.DB.DataSource = v
+	}
+	ts.Check(cfg.Validate())
+
+	ctx := config.WithContext(context.Background(), cfg)
+	ctx = log.WithContext(ctx, log.New(io.Discard))
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	ts.Check(err)
+	defer dbx.Close() //nolint:errcheck
+	var n int
+	ts.Check(dbx.GetContext(ctx, &n, dbx.Rebind("SELECT COUNT(*) FROM repos WHERE name = ?;"), args[0]))
+	if (n == 1) == neg {
+		ts.Fatalf("repository rows stored as %s: %d", args[0], n)
+	}
 }
 
 func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
@@ -489,28 +747,41 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 }
 
 func cmdEnsureServerRunning(ts *testscript.TestScript, neg bool, args []string) {
-	if len(args) < 1 {
-		ts.Fatalf("Must supply a TCP port of one of the services to connect to. " +
-			"These are set as env vars as they are randomized. " +
-			"Example usage: \"cmdensureserverrunning SSH_PORT\"\n" +
-			"Valid values for the env var: SSH_PORT|HTTP_PORT|GIT_PORT|STATS_PORT")
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: ensureserverrunning SSH_PORT|HTTP_PORT|GIT_PORT|STATS_PORT")
 	}
 
-	port := ts.Getenv(args[0])
+	cmds := ts.BackgroundCmds()
+	if len(cmds) == 0 {
+		ts.Fatalf("start soft serve before checking readiness")
+	}
+	pid := cmds[len(cmds)-1].Process.Pid
+	path := filepath.Join(ts.Getenv("SOFT_SERVE_TEST_READY_DIR"), fmt.Sprintf("ready-%d.json", pid))
 
-	// verify that the server is up
-	addr := net.JoinHostPort("localhost", port)
+	// Wait for this process to publish the sockets that it owns.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
-		conn, _ := net.DialTimeout( //nolint:noctx
-			"tcp",
-			addr,
-			time.Second,
-		)
-		if conn != nil {
-			ts.Logf("Server is running on port: %s", port)
-			conn.Close()
-			break
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var ports map[string]int
+			ts.Check(json.Unmarshal(data, &ports))
+			port := ports[args[0]]
+			if port == 0 {
+				ts.Fatalf("server did not bind %s", args[0])
+			}
+			for service, port := range ports {
+				ts.Setenv(service, strconv.Itoa(port))
+			}
+			ts.Logf("Server is running on port: %d", port)
+			return
 		}
+		if !os.IsNotExist(err) {
+			ts.Check(err)
+		}
+		if time.Now().After(deadline) {
+			ts.Fatalf("server process %d did not publish its ports within 30s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -539,7 +810,7 @@ func cmdEnsureServerNotRunning(ts *testscript.TestScript, neg bool, args []strin
 
 func cmdStopserver(ts *testscript.TestScript, neg bool, args []string) {
 	// stop the server
-	resp, err := http.DefaultClient.Head(fmt.Sprintf("%s/__stop", ts.Getenv("SOFT_SERVE_HTTP_PUBLIC_URL"))) //nolint:noctx
+	resp, err := http.DefaultClient.Head(fmt.Sprintf("http://localhost:%s/__stop", ts.Getenv("HTTP_PORT"))) //nolint:noctx
 	check(ts, err, neg)
 	resp.Body.Close()
 	time.Sleep(time.Second * 2) // Allow some time for the server to stop

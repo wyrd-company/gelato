@@ -41,6 +41,8 @@ cmpenv stdout list2.txt
 # get new user info
 soft user info foo
 cmpenv stdout foo_info1.txt
+usoft info
+cmpenv stdout foo_info1.txt
 
 # make user admin
 soft user set-admin foo true

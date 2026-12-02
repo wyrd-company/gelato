@@ -1,0 +1,22 @@
+# vi: set ft=conf
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft user create owner --key "$USER1_AUTHORIZED_KEY"
+usoft repo create owned
+
+! soft user delete owner
+stderr 'user still owns repositories .*owned.* Delete them first'
+soft user info owner
+stdout 'Username: owner'
+soft repo list
+stdout '^owned$'
+
+soft repo delete owned
+soft user delete owner
+! soft user info owner
+stderr 'user not found'
+
+[windows] stopserver
+[windows] ! stderr .

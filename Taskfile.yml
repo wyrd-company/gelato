@@ -1,0 +1,148 @@
+version: "3"
+
+includes:
+  gelato-messages:
+    taskfile: ./packages/gelato-messages/Taskfile.yml
+    dir: ./packages/gelato-messages
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+    silent: true
+
+  test:
+    desc: Run the Go tests in containers (GELATO_TEST_HOST=1 runs them on this machine) and the TypeScript tests
+    cmds:
+      - task: test:go:{{if eq (env "GELATO_TEST_HOST") "1"}}host{{else}}container{{end}}
+      - task: gelato-messages:test
+
+  test:go:host:
+    internal: true
+    env:
+      GELATO_OPENBAO_ENABLED: "false"
+      GELATO_NATS_ENABLED: "false"
+    cmds:
+      - go test ./...
+
+  test:go:container:
+    internal: true
+    cmds:
+      - task: test:container
+
+  test:container:
+    desc: 'Run the Go suites (SQLite and PostgreSQL 17) in containers; task test:container -- [options] [--] [go test arguments]'
+    cmds:
+      - python3 scripts/test-container.py {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  lint:
+    desc: Check the code and its formatting, changing nothing
+    cmds:
+      - golangci-lint run
+      - task: gelato-messages:lint
+
+  lint:commit-msg:
+    desc: Check Conventional Commit headers and allow Git-generated headers
+    # The commit-msg hook passes the path of the message file after --.
+    cmds:
+      - |
+        {{if eq (len .CLI_ARGS_LIST) 1}}
+        if head -n 1 < {{index .CLI_ARGS_LIST 0 | shellQuote}} |
+          grep -Eq \
+            -e '^[a-zA-Z][a-zA-Z0-9-]*(\([^()]+\))?!?: [^[:space:]]' \
+            -e '^((Merge|fixup!|squash!|amend!) [^[:space:]]|Revert ".+"$)'; then
+          exit 0
+        fi
+        printf '%s\n' 'Use a Conventional Commit header such as "fix(server): handle shutdown".' >&2
+        {{else}}
+        printf '%s\n' 'Usage: task lint:commit-msg -- <message-file>' >&2
+        {{end}}
+        exit 1
+
+  format:
+    desc: Rewrite files to the repository's formatting
+    cmds:
+      - task: format:go
+      - task: gelato-messages:format
+
+  format:go:
+    cmds:
+      - golangci-lint fmt {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  check:
+    desc: Run everything CI runs, before pushing
+    cmds:
+      - task: check:intentional
+      - task: lint
+      - task: check:docs
+      - task: test
+      - task: build
+      - task: build:image
+
+  check:intentional:
+    desc: Validate the release configuration, intents and version projections
+    cmds:
+      - intentional check
+
+  check:docs:
+    desc: >-
+      Fail when docs/user/reference/ differs from what the source generates, or
+      when docs/user/ has a broken link or an asset that does not publish
+    cmds:
+      - go run ./internal/docgen -check
+      - go run ./internal/docscheck
+
+  docs:generate:
+    desc: Generate the reference pages and message definitions in docs/user/reference/
+    cmds:
+      - go run ./internal/docgen
+
+  build:
+    desc: Build the server binary and npm package in dist/
+    cmds:
+      - task: build:server
+      - task: gelato-messages:build
+
+  build:server:
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -ldflags="-s -w" -o dist/gelato ./cmd/soft
+
+  build:image:
+    desc: Build the Gelato container image
+    cmds:
+      - docker build -t gelato:ci .
+
+  build:social-image:
+    desc: Render the 1200×630 social image from logo.svg with rsvg-convert
+    dir: docs/user/assets
+    cmds:
+      - >-
+        rsvg-convert --format=png --page-width=1200 --page-height=630
+        --width=512 --height=512 --left=344 --top=59 --background-color='#fff7ed'
+        --output=social-image.png logo.svg
+
+  demo:
+    desc: Record docs/user/assets/demo.gif with the demo stack (see docs/demo/README.md)
+    cmds:
+      - bash docs/demo/record.sh
+
+  demo:tutorial:
+    desc: Record docs/user/assets/tutorial.gif, the tutorial's steps, with the demo stack (see docs/demo/README.md)
+    cmds:
+      - bash docs/demo/record.sh tutorial
+
+  dev:
+    desc: Run the server locally, rebuilding on change
+    watch: true
+    method: none
+    sources:
+      - "**/*.go"
+      - pkg/db/migrate/*.sql
+      - go.mod
+      - go.sum
+    cmds:
+      - task: build:server
+      - ./dist/gelato serve
