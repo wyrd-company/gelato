@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 
 	"charm.land/log/v2"
@@ -133,53 +134,50 @@ func (s *Server) ReloadCertificates() error {
 	return s.CertLoader.Reload()
 }
 
-// Start starts the SSH server.
+// Start starts the server.
 func (s *Server) Start() error {
+	return s.start(nil)
+}
+
+type listeners map[string]net.Listener
+
+func (l listeners) close() {
+	for _, listener := range l {
+		_ = listener.Close()
+	}
+}
+
+func (s *Server) start(bound listeners) error {
 	errg, _ := errgroup.WithContext(s.ctx)
 
-	// optionally start the SSH server
-	if s.Config.SSH.Enabled {
+	start := func(enabled bool, name, port, addr string, listenAndServe func() error, serve func(net.Listener) error, closed error) {
+		if !enabled {
+			return
+		}
+
 		errg.Go(func() error {
-			s.logger.Print("Starting SSH server", "addr", s.Config.SSH.ListenAddr)
-			if err := s.SSHServer.ListenAndServe(); !errors.Is(err, ssh.ErrServerClosed) {
-				return err
+			s.logger.Print("Starting "+name, "addr", addr)
+			var err error
+			if listener := bound[port]; listener != nil {
+				err = serve(listener)
+			} else {
+				err = listenAndServe()
 			}
-			return nil
+			if errors.Is(err, closed) {
+				return nil
+			}
+			return err
 		})
 	}
 
-	// optionally start the git daemon
-	if s.Config.Git.Enabled {
-		errg.Go(func() error {
-			s.logger.Print("Starting Git daemon", "addr", s.Config.Git.ListenAddr)
-			if err := s.GitDaemon.ListenAndServe(); !errors.Is(err, daemon.ErrServerClosed) {
-				return err
-			}
-			return nil
-		})
-	}
-
-	// optionally start the HTTP server
-	if s.Config.HTTP.Enabled {
-		errg.Go(func() error {
-			s.logger.Print("Starting HTTP server", "addr", s.Config.HTTP.ListenAddr)
-			if err := s.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				return err
-			}
-			return nil
-		})
-	}
-
-	// optionally start the Stats server
-	if s.Config.Stats.Enabled {
-		errg.Go(func() error {
-			s.logger.Print("Starting Stats server", "addr", s.Config.Stats.ListenAddr)
-			if err := s.StatsServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				return err
-			}
-			return nil
-		})
-	}
+	start(s.Config.SSH.Enabled, "SSH server", "SSH_PORT", s.Config.SSH.ListenAddr,
+		s.SSHServer.ListenAndServe, s.SSHServer.Serve, ssh.ErrServerClosed)
+	start(s.Config.Git.Enabled, "Git daemon", "GIT_PORT", s.Config.Git.ListenAddr,
+		s.GitDaemon.ListenAndServe, s.GitDaemon.Serve, daemon.ErrServerClosed)
+	start(s.Config.HTTP.Enabled, "HTTP server", "HTTP_PORT", s.Config.HTTP.ListenAddr,
+		s.HTTPServer.ListenAndServe, s.HTTPServer.Serve, http.ErrServerClosed)
+	start(s.Config.Stats.Enabled, "Stats server", "STATS_PORT", s.Config.Stats.ListenAddr,
+		s.StatsServer.ListenAndServe, s.StatsServer.Serve, http.ErrServerClosed)
 
 	if s.Config.NATS.Enabled && s.NATSServer != nil {
 		errg.Go(func() error {

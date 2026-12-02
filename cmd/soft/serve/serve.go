@@ -25,6 +25,11 @@ import (
 var (
 	syncHooks bool
 
+	// The testscript build can supply listeners and publish their addresses.
+	prepareTestListeners = func(context.Context, *config.Config) (listeners, func() error, error) {
+		return nil, nil, nil
+	}
+
 	// Command is the serve command.
 	Command = &cobra.Command{
 		Use:                "serve",
@@ -84,6 +89,12 @@ var (
 				c.SetContext(ctx)
 			}
 
+			bound, publish, err := prepareTestListeners(ctx, config.FromContext(ctx))
+			if err != nil {
+				return err
+			}
+			defer bound.close()
+
 			s, err := NewServer(ctx)
 			if err != nil {
 				return fmt.Errorf("start server: %w", err)
@@ -116,8 +127,14 @@ var (
 				})
 			}
 
+			if publish != nil {
+				if err := publish(); err != nil {
+					return err
+				}
+			}
+
 			go func() {
-				lch <- s.Start()
+				lch <- s.start(bound)
 				doneOnce()
 			}()
 

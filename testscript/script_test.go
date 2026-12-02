@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -206,6 +207,8 @@ func TestScript(t *testing.T) {
 			e.Setenv("PATH", fmt.Sprintf("%s%c%s", filepath.Dir(binPath), os.PathListSeparator, e.Getenv("PATH")))
 
 			data := t.TempDir()
+			// Disabled-service checks need concrete ports to probe. Enabled
+			// services publish the ports they bind in the child process.
 			sshPort := test.RandomPort()
 			sshListen := fmt.Sprintf("localhost:%d", sshPort)
 			gitPort := test.RandomPort()
@@ -234,6 +237,7 @@ func TestScript(t *testing.T) {
 
 			// This is used to set up test specific configuration and http endpoints
 			e.Setenv("SOFT_SERVE_TESTRUN", "1")
+			e.Setenv("SOFT_SERVE_TEST_READY_DIR", data)
 
 			// This will disable the default lipgloss renderer colors
 			e.Setenv("SOFT_SERVE_NO_COLOR", "1")
@@ -671,28 +675,41 @@ func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {
 }
 
 func cmdEnsureServerRunning(ts *testscript.TestScript, neg bool, args []string) {
-	if len(args) < 1 {
-		ts.Fatalf("Must supply a TCP port of one of the services to connect to. " +
-			"These are set as env vars as they are randomized. " +
-			"Example usage: \"cmdensureserverrunning SSH_PORT\"\n" +
-			"Valid values for the env var: SSH_PORT|HTTP_PORT|GIT_PORT|STATS_PORT")
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: ensureserverrunning SSH_PORT|HTTP_PORT|GIT_PORT|STATS_PORT")
 	}
 
-	port := ts.Getenv(args[0])
+	cmds := ts.BackgroundCmds()
+	if len(cmds) == 0 {
+		ts.Fatalf("start soft serve before checking readiness")
+	}
+	pid := cmds[len(cmds)-1].Process.Pid
+	path := filepath.Join(ts.Getenv("SOFT_SERVE_TEST_READY_DIR"), fmt.Sprintf("ready-%d.json", pid))
 
-	// verify that the server is up
-	addr := net.JoinHostPort("localhost", port)
+	// Wait for this process to publish the sockets that it owns.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
-		conn, _ := net.DialTimeout( //nolint:noctx
-			"tcp",
-			addr,
-			time.Second,
-		)
-		if conn != nil {
-			ts.Logf("Server is running on port: %s", port)
-			conn.Close()
-			break
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var ports map[string]int
+			ts.Check(json.Unmarshal(data, &ports))
+			port := ports[args[0]]
+			if port == 0 {
+				ts.Fatalf("server did not bind %s", args[0])
+			}
+			for service, port := range ports {
+				ts.Setenv(service, strconv.Itoa(port))
+			}
+			ts.Logf("Server is running on port: %d", port)
+			return
 		}
+		if !os.IsNotExist(err) {
+			ts.Check(err)
+		}
+		if time.Now().After(deadline) {
+			ts.Fatalf("server process %d did not publish its ports within 30s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -721,7 +738,7 @@ func cmdEnsureServerNotRunning(ts *testscript.TestScript, neg bool, args []strin
 
 func cmdStopserver(ts *testscript.TestScript, neg bool, args []string) {
 	// stop the server
-	resp, err := http.DefaultClient.Head(fmt.Sprintf("%s/__stop", ts.Getenv("SOFT_SERVE_HTTP_PUBLIC_URL"))) //nolint:noctx
+	resp, err := http.DefaultClient.Head(fmt.Sprintf("http://localhost:%s/__stop", ts.Getenv("HTTP_PORT"))) //nolint:noctx
 	check(ts, err, neg)
 	resp.Body.Close()
 	time.Sleep(time.Second * 2) // Allow some time for the server to stop

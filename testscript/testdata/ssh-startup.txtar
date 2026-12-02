@@ -1,0 +1,12 @@
+# Give the SSH server's original port to a different listener.
+new-webhook WH
+env SSH_PORT=$GELATO_TEST_WEBHOOK_PORT
+env SOFT_SERVE_SSH_LISTEN_ADDR=localhost:$SSH_PORT
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+# The first SSH command must reach this script's server.
+soft repo list
+
+[windows] stopserver
