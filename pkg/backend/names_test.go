@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/gelato/pkg/events"
+	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/test"
 )
@@ -176,5 +179,97 @@ func TestImportRefusesNamesThatCleanToNothing(t *testing.T) {
 				t.Errorf("directory %q left in repos", name)
 			}
 		}
+	}
+}
+
+// renameHolder publishes repository events, and holds a rename's event until
+// resume is closed, so a rename is still running, holding its names, while a
+// test acts.
+type renameHolder struct {
+	entered, resume chan struct{}
+}
+
+func (p *renameHolder) Close() error { return nil }
+
+func (p *renameHolder) PublishRepositoryEvent(_ context.Context, event messages.RepositoryEvent) error {
+	if event.Type == messages.EventRepositoryRenamed {
+		close(p.entered)
+		<-p.resume
+	}
+	return nil
+}
+
+// TestImportTimeLimitCoversWaitingForItsName checks that an import waiting
+// for a rename of its name to finish stops at remote_fetch.timeout, with the
+// timeout error, while the rename is still running; and leaves the rename's
+// result alone. Database and certificate admins are checked.
+func TestImportTimeLimitCoversWaitingForItsName(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "1s")
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	remote := "ssh://git@" + srv.Addr + "/source.git"
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "waiting-" + strings.ReplaceAll(kind, " ", "-")
+			if _, err := be.CreateRepository(proto.WithUserContext(be.ctx, user), name, user, proto.RepositoryOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			holder := &renameHolder{entered: make(chan struct{}), resume: make(chan struct{})}
+			resumed := false
+			resume := func() {
+				if !resumed {
+					resumed = true
+					close(holder.resume)
+				}
+			}
+			defer resume()
+			renamed := make(chan error, 1)
+			go func() {
+				renamed <- be.RenameRepository(proto.WithUserContext(events.WithPublisher(be.ctx, holder), user), name, name+"-renamed")
+			}()
+			select {
+			case <-holder.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the rename did not reach its event")
+			}
+
+			imported := make(chan error, 1)
+			start := time.Now()
+			go func() {
+				_, err := be.ImportRepository(be.ctx, name, user, remote, proto.RepositoryOptions{})
+				imported <- err
+			}()
+			select {
+			case err := <-imported:
+				if !errors.Is(err, proto.ErrImportTimedOut) {
+					t.Errorf("import while the rename runs: %v, want %v", err, proto.ErrImportTimedOut)
+				}
+				if elapsed := time.Since(start); elapsed < time.Second {
+					t.Errorf("import stopped after %s, before the 1s limit", elapsed)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the import waited past its 1s limit for the rename")
+			}
+
+			resume()
+			if err := <-renamed; err != nil {
+				t.Errorf("rename: %v", err)
+			}
+			if _, err := be.Repository(be.ctx, name+"-renamed"); err != nil {
+				t.Errorf("renamed repository: %v", err)
+			}
+			if _, err := os.Stat(be.repoPath(name + "-renamed")); err != nil {
+				t.Errorf("renamed repository's directory: %v", err)
+			}
+		})
 	}
 }

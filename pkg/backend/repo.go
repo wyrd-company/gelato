@@ -47,9 +47,12 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 	}
 
 	// A name an import is creating is taken.
-	release, err := claimNames(claimChange, d.repoPath(name))
-	if err != nil {
+	release, err := claimNames(ctx, claimChange, d.repoPath(name))
+	if errors.Is(err, errNameImporting) {
 		return nil, proto.ErrRepoExist
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer release()
 	return d.createRepository(ctx, name, user, opts)
@@ -203,10 +206,15 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 
 	// While the import runs, the name is its own: nothing else can delete,
 	// replace or rename the repository it creates, so what it removes if it
-	// fails is its own. A name another import holds is taken.
-	release, err := claimNames(claimImport, imp.path)
-	if err != nil {
+	// fails is its own. A name another import holds is taken. Waiting for a
+	// create, delete or rename of the name to finish counts against the
+	// time limit.
+	release, err := claimNames(fetchCtx, claimImport, imp.path)
+	if errors.Is(err, errNameImporting) {
 		return nil, proto.ErrRepoExist
+	}
+	if err != nil {
+		return nil, stopped(proto.ErrImportFailed)
 	}
 	defer release()
 
@@ -463,9 +471,12 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 // It implements backend.Backend.
 func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 	name = utils.SanitizeRepo(name)
-	release, err := claimNames(claimChange, d.repoPath(name))
-	if err != nil {
+	release, err := claimNames(ctx, claimChange, d.repoPath(name))
+	if errors.Is(err, errNameImporting) {
 		return proto.ErrRepoImporting
+	}
+	if err != nil {
+		return err
 	}
 	defer release()
 	return d.deleteRepository(ctx, name)
@@ -558,9 +569,12 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 
 	// A repository being imported keeps its name, and no repository takes
 	// the name an import is creating.
-	release, err := claimNames(claimChange, op, np)
-	if err != nil {
+	release, err := claimNames(ctx, claimChange, op, np)
+	if errors.Is(err, errNameImporting) {
 		return proto.ErrRepoImporting
+	}
+	if err != nil {
+		return err
 	}
 	defer release()
 	if _, err := os.Stat(op); err != nil {
