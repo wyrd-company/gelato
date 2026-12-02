@@ -724,9 +724,11 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 			}
 		}
 		// A directory with no row that an earlier delete, create or import
-		// of the name failed to remove is what that change has left to do:
-		// this delete takes over its record, and its repository's LFS
-		// storage, and finishes it.
+		// of the name failed to remove is what that change has left to do.
+		// This delete takes over its record, and its repository's LFS
+		// storage, and finishes it, when the directory holds only what that
+		// change writes (see leftOnlyBy); otherwise the change stays
+		// unfinished and this delete is refused.
 		var replaces, lfsID int64
 		if repoID == 0 {
 			earlier, err := d.store.GetRepositoryChangesAbout(ctx, tx, 0, name)
@@ -734,10 +736,15 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 				return err
 			}
 			for _, e := range earlier {
-				if e.Name == name && (e.Kind == changeDelete || !e.RepoID.Valid && (e.Kind == changeCreate || e.Kind == changeImport)) {
-					replaces, lfsID = e.ID, e.RepoID.Int64
-					record.RepoID = e.RepoID
+				if e.Name != name || e.Kind == changeRename || e.Kind != changeDelete && e.RepoID.Valid {
+					continue
 				}
+				if err := leftOnlyBy(e, rp); err != nil {
+					d.logger.Error("refusing to delete a directory an unfinished change left", "repo", name, "change", e.Kind, "err", err)
+					return proto.ErrRepoChangeUnfinished
+				}
+				replaces, lfsID = e.ID, e.RepoID.Int64
+				record.RepoID = e.RepoID
 			}
 		}
 		var err error

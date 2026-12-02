@@ -5,16 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
-	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
-	"github.com/wyrd-company/gelato/pkg/hooks"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
@@ -250,7 +246,7 @@ func (d *Backend) recoverRemoval(ctx context.Context, change models.RepositoryCh
 			return fmt.Errorf("read the repository: %w", db.WrapError(err))
 		}
 	}
-	if err := d.removeUnclaimedDir(ctx, change.Name, nil); err != nil {
+	if err := d.removeUnclaimedDir(ctx, change); err != nil {
 		return err
 	}
 	if change.RepoID.Valid {
@@ -264,29 +260,8 @@ func (d *Backend) recoverRemoval(ctx context.Context, change models.RepositoryCh
 // made: its row, if it recorded one, its directory and its LFS storage.
 func (d *Backend) recoverCreation(ctx context.Context, change models.RepositoryChange) error {
 	if !change.RepoID.Valid {
-		// Nothing was recorded, so only the directory is left, holding no
-		// more than the step that stopped can have written: for a create,
-		// git init and the files registering the repository writes; for an
-		// import, also what its clone can have written.
-		written, err := initPaths()
-		if err != nil {
-			return fmt.Errorf("list what git init writes: %w", err)
-		}
-		allowed := createWrites(written)
-		if change.Kind == changeImport {
-			allowed = importWrites(written)
-		}
-		check := func(dir string) error {
-			stray, err := firstStray(dir, allowed)
-			if err != nil {
-				return err
-			}
-			if stray != "" {
-				return fmt.Errorf("%s holds %s, which the %s does not write", dir, stray, change.Kind)
-			}
-			return nil
-		}
-		if err := d.removeUnclaimedDir(ctx, change.Name, check); err != nil {
+		// Nothing was recorded, so only the directory is left.
+		if err := d.removeUnclaimedDir(ctx, change); err != nil {
 			return err
 		}
 		d.logger.Info("removed what an interrupted "+change.Kind+" left", "repo", change.Name)
@@ -316,12 +291,15 @@ func (d *Backend) recoverCreation(ctx context.Context, change models.RepositoryC
 	return nil
 }
 
-// removeUnclaimedDir removes the directory of name, which has no repository
-// row, if it is there, after check, if it is not nil, has accepted it. It
-// fails, removing nothing, when a repository is stored under name, or the
-// directory is a stored repository's, as it can be on a file system that
-// ignores letter case.
-func (d *Backend) removeUnclaimedDir(ctx context.Context, name string, check func(string) error) error {
+// removeUnclaimedDir removes the directory that the unfinished change, a
+// delete, or a create or an import that recorded no repository, left at
+// its name, if anything is there. It fails, removing nothing, when a
+// repository is stored under the name, when the directory is a stored
+// repository's, as it can be on a file system that ignores letter case, or
+// when the directory holds anything the change does not write (see
+// leftOnlyBy).
+func (d *Backend) removeUnclaimedDir(ctx context.Context, change models.RepositoryChange) error {
+	name := change.Name
 	if _, err := d.store.GetRepoByName(ctx, d.db, name); err == nil {
 		return fmt.Errorf("a repository is stored under %q", name)
 	} else if !errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
@@ -338,10 +316,8 @@ func (d *Backend) removeUnclaimedDir(ctx context.Context, name string, check fun
 	if owner != "" {
 		return fmt.Errorf("%s is the directory of repository %q", dir, owner)
 	}
-	if check != nil {
-		if err := check(dir); err != nil {
-			return err
-		}
+	if err := leftOnlyBy(change, dir); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove %s: %w", dir, err)
@@ -412,107 +388,6 @@ func pathState(path string) dirState {
 		return stateEmpty
 	}
 	return stateOther
-}
-
-// initPaths returns what git init --bare writes with this server's git and
-// its configuration, templates included: each path, relative to the
-// repository and separated by slashes, with whether it is a directory. It
-// runs git init in a temporary directory to find out.
-func initPaths() (map[string]bool, error) {
-	tmp, err := os.MkdirTemp("", "gelato-init-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmp) //nolint:errcheck
-	dir := filepath.Join(tmp, "new.git")
-	if _, err := git.Init(dir, true); err != nil {
-		return nil, err
-	}
-	paths := make(map[string]bool)
-	err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil || rel == "." {
-			return err
-		}
-		paths[filepath.ToSlash(rel)] = e.IsDir()
-		return nil
-	})
-	return paths, err
-}
-
-// createWrites returns the test for what a create can have written to its
-// directory before it recorded the repository: what git init writes
-// (written, see initPaths), and the description, the git daemon's export
-// file and the hooks that registering the repository writes.
-func createWrites(written map[string]bool) func(rel string, isDir bool) bool {
-	registered := map[string]bool{
-		"description":          false,
-		"git-daemon-export-ok": false,
-		"hooks":                true,
-	}
-	for _, hook := range []string{hooks.PreReceiveHook, hooks.UpdateHook, hooks.PostReceiveHook, hooks.PostUpdateHook} {
-		registered["hooks/"+hook] = false
-		registered["hooks/"+hook+".d"] = true
-		registered["hooks/"+hook+".d/soft-serve"] = false
-	}
-	return func(rel string, isDir bool) bool {
-		if dir, ok := written[rel]; ok && dir == isDir {
-			return true
-		}
-		dir, ok := registered[rel]
-		return ok && dir == isDir
-	}
-}
-
-// importWrites returns the test for what an import can have written to its
-// directory before it recorded the repository: what a create can (see
-// createWrites), and what a clone adds: objects, refs, ref logs, packed
-// refs, the fetch head, the shallow file and git's lock files for them.
-func importWrites(written map[string]bool) func(rel string, isDir bool) bool {
-	created := createWrites(written)
-	return func(rel string, isDir bool) bool {
-		if created(rel, isDir) {
-			return true
-		}
-		top, _, nested := strings.Cut(rel, "/")
-		switch top {
-		case "objects", "refs", "logs":
-			return true
-		}
-		if nested {
-			return false
-		}
-		switch strings.TrimSuffix(rel, ".lock") {
-		case "packed-refs", "FETCH_HEAD", "shallow", "config", "HEAD":
-			return !isDir
-		}
-		return false
-	}
-}
-
-// firstStray returns the first path in dir, relative to it, that allowed
-// does not accept, or "" if it accepts every one. A symbolic link counts as
-// a file.
-func firstStray(dir string, allowed func(rel string, isDir bool) bool) (string, error) {
-	var stray string
-	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil || rel == "." {
-			return err
-		}
-		if !allowed(filepath.ToSlash(rel), e.IsDir()) {
-			stray = filepath.ToSlash(rel)
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return stray, err
 }
 
 // isGitDir reports whether path is a Git repository's directory.

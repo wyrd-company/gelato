@@ -498,6 +498,25 @@ var ambiguousStates = []struct {
 		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
 		return []string{dir}, []string{`"imported"`, "photo.jpg"}
 	}},
+	{"import with no repository whose objects hold a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("imported")
+		writeFile(t, filepath.Join(dir, "objects", "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+		return []string{dir}, []string{`"imported"`, "objects/photo.jpg"}
+	}},
+	{"import with no repository whose refs hold a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("imported")
+		writeFile(t, filepath.Join(dir, "refs", "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+		return []string{dir}, []string{`"imported"`, "refs/photo.jpg"}
+	}},
+	{"import with no repository whose loose object is not one", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("imported")
+		plantClone(t, dir)
+		writeFile(t, filepath.Join(dir, "objects", "ab", strings.Repeat("c", 38)), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+		return []string{dir}, []string{`"imported"`, "objects/ab/" + strings.Repeat("c", 38)}
+	}},
 	{"import whose repository is stored under another name", func(t *testing.T, s *testServer) ([]string, []string) {
 		r := s.createTestRepo(t, "moved", proto.RepositoryOptions{})
 		writeMarker(t, s.be.repoPath("moved"), "kept")
@@ -727,6 +746,57 @@ func TestAnUnfinishedRenameKeepsItsRecordFromLaterChanges(t *testing.T) {
 	next.checkFree(t, "before", 0)
 }
 
+// A delete of a name with no row takes over an earlier delete's record and
+// finishes it, and a create's or an import's only while their directory
+// holds no more than that create or import writes; otherwise it is refused
+// and the record and the directory are kept.
+func TestDeleteTakesOverAnUnfinishedChangeOnlyInItsExactState(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		kind     string
+		setUp    func(t *testing.T, dir string)
+		finishes bool
+	}{
+		{"delete whose directory is left", changeDelete, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "photo.jpg"), "photo") }, true},
+		{"create with a new repository", changeCreate, func(t *testing.T, dir string) { initRepository(t, dir) }, true},
+		{"create with a file it does not write", changeCreate, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "photo.jpg"), "photo") }, false},
+		{"import with a clone", changeImport, func(t *testing.T, dir string) { plantClone(t, dir) }, true},
+		{"import with a file a clone does not write", changeImport, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "objects", "photo.jpg"), "photo") }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t)
+			dir := s.be.repoPath("left")
+			tt.setUp(t, dir)
+			s.addChange(t, models.RepositoryChange{Kind: tt.kind, Name: "left"})
+			tree := treeOf(t, dir)
+
+			err := s.be.DeleteRepository(s.ctx, "left")
+			changes, cerr := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
+			if cerr != nil {
+				t.Fatal(cerr)
+			}
+			if tt.finishes {
+				if err != nil {
+					t.Fatalf("DeleteRepository = %v", err)
+				}
+				if pathExists(t, dir) || len(changes) != 0 {
+					t.Errorf("after the delete: directory there %t, records %+v; want neither", pathExists(t, dir), changes)
+				}
+				return
+			}
+			if !errors.Is(err, proto.ErrRepoChangeUnfinished) {
+				t.Errorf("DeleteRepository = %v, want %v", err, proto.ErrRepoChangeUnfinished)
+			}
+			if len(changes) != 1 || changes[0].Kind != tt.kind {
+				t.Errorf("records after the refusal = %+v, want the %s's", changes, tt.kind)
+			}
+			if got := treeOf(t, dir); !reflect.DeepEqual(got, tree) {
+				t.Errorf("directory after the refusal = %v, want %v", got, tree)
+			}
+		})
+	}
+}
+
 // failRestore is a store that fails to rename the row from from to to, as
 // the restore after a failed move does.
 type failRestore struct {
@@ -750,15 +820,33 @@ func initRepository(t *testing.T, dir string) {
 	}
 }
 
-// plantClone makes dir look like a bare clone part way through: a new
-// repository with an object, a ref, packed refs and a lock file.
+// plantClone makes dir a bare mirror clone of a small repository, as an
+// import's clone writes it, part way through another fetch: a loose object,
+// a ref and its lock, a temporary pack and a config lock beside the clone.
 func plantClone(t *testing.T, dir string) {
 	t.Helper()
-	initRepository(t, dir)
-	writeFile(t, filepath.Join(dir, "objects", "pack", "tmp_pack_abc"), "pack")
-	writeFile(t, filepath.Join(dir, "refs", "heads", "main"), "0123456789012345678901234567890123456789\n")
-	writeFile(t, filepath.Join(dir, "packed-refs"), "# pack-refs with: peeled\n")
-	writeFile(t, filepath.Join(dir, "config.lock"), "")
+	source := filepath.Join(t.TempDir(), "source.git")
+	head := strings.TrimSpace(test.CommitToBareRepository(t, source, "README.md", "# source\n"))
+	test.RunGit(t, filepath.Dir(source), "clone", "--mirror", "--no-local", "--quiet", source, dir)
+	blob := strings.TrimSpace(runGitWithInput(t, dir, "loose object\n", "hash-object", "-w", "--stdin"))
+	writeFile(t, filepath.Join(dir, "refs", "heads", "feature"), head+"\n")
+	writeFile(t, filepath.Join(dir, "refs", "heads", "other.lock"), blob+"\n")
+	writeFile(t, filepath.Join(dir, "objects", "pack", "tmp_pack_Ab12Cd"), "PACK\x00\x00\x00\x02")
+	writeFile(t, filepath.Join(dir, "config.lock"), "[core]\n")
+}
+
+// runGitWithInput runs git in dir with input on its standard input and
+// returns its standard output.
+func runGitWithInput(t *testing.T, dir, input string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }
 
 // addChange records change as an interrupted change would have.
