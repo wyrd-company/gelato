@@ -177,8 +177,7 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 func TestCertificateRepositoryGrantsMatchTheExactName(t *testing.T) {
 	s := newTestServer(t)
 	s.createTestRepo(t, "Team/Repo", proto.RepositoryOptions{})
-	s.createTestRepo(t, "team/repo", proto.RepositoryOptions{})
-	for _, tt := range []struct {
+	cases := []struct {
 		principals           []string
 		wantUpper, wantLower access.AccessLevel
 	}{
@@ -190,15 +189,33 @@ func TestCertificateRepositoryGrantsMatchTheExactName(t *testing.T) {
 		{[]string{"access-level:write", "repo:team/repo:none"}, access.NoAccess, access.NoAccess},
 		{[]string{"access-level:write", "REPO:Team/RePo:NONE"}, access.NoAccess, access.NoAccess},
 		{[]string{"access-level:read", "repo:Team/Repo:write", "repo:team/repo:none"}, access.ReadWriteAccess, access.NoAccess},
-	} {
-		identity := certificateIdentity("cert-user", tt.principals...)
-		if got := s.be.AccessLevelForUser(s.ctx, "Team/Repo", identity); got != tt.wantUpper {
-			t.Errorf("access to Team/Repo with %v = %s, want %s", tt.principals, got, tt.wantUpper)
-		}
-		if got := s.be.AccessLevelForUser(s.ctx, "team/repo", identity); got != tt.wantLower {
-			t.Errorf("access to team/repo with %v = %s, want %s", tt.principals, got, tt.wantLower)
+	}
+	check := func(name string, want func(int) access.AccessLevel) {
+		t.Helper()
+		for i, tt := range cases {
+			identity := certificateIdentity("cert-user", tt.principals...)
+			if got := s.be.AccessLevelForUser(s.ctx, name, identity); got != want(i) {
+				t.Errorf("access to %s with %v = %s, want %s", name, tt.principals, got, want(i))
+			}
 		}
 	}
+	upper := func(i int) access.AccessLevel { return cases[i].wantUpper }
+
+	// Access to the one stored repository holds on every file system.
+	check("Team/Repo", upper)
+
+	// On a data path that ignores letter case, team/repo would share the
+	// directory of Team/Repo, so it cannot be created, and no grant reaches
+	// the name.
+	if pathExists(t, s.be.repoPath("team/repo")) {
+		t.Log("the data path ignores letter case: team/repo is taken by Team/Repo's directory")
+		check("team/repo", func(int) access.AccessLevel { return access.NoAccess })
+		return
+	}
+
+	s.createTestRepo(t, "team/repo", proto.RepositoryOptions{})
+	check("Team/Repo", upper)
+	check("team/repo", func(i int) access.AccessLevel { return cases[i].wantLower })
 }
 
 func TestRepositoryAccessForResolvedName(t *testing.T) {
