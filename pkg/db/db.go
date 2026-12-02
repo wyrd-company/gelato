@@ -66,10 +66,13 @@ func (d *DB) TransactionContext(ctx context.Context, fn func(tx *Tx) error) erro
 		return rollback(tx, err)
 	}
 
+	// The commit decides whether the work is kept. A transaction the
+	// database already rolled back, as when ctx is cancelled while fn runs,
+	// kept nothing, so it fails: a caller that changed files alongside the
+	// rows must undo them.
 	if err := tx.Commit(); err != nil {
 		if errors.Is(err, sql.ErrTxDone) {
-			// this is ok because whoever did finish the tx should have also written the error already.
-			return nil
+			return fmt.Errorf("transaction was rolled back: %w", errors.Join(err, context.Cause(ctx)))
 		}
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
