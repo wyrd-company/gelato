@@ -66,11 +66,14 @@ Use [Intentional's release workflow](https://wyrd.foo/docs/intentional/usage/#pr
 
 1. Check the pending intents and save the release plan before applying it. Keep the plan file outside the checkout so you can use the same plan to create the tags.
 2. Preview and apply the release. Review the versions, changelogs, and consumed intents against the plan. Run `task check` and land the resulting release commit on `main`.
-3. At the landed commit, give Intentional the saved plan to create the annotated tags. Push the new tags from that plan. The names are `gelato@<version>`, `gelato-messages@<version>`, and `gelato-docs@<version>` for whichever units are releasing.
-4. Check the **Release** workflow for the tags you pushed.
+3. At the landed commit, give Intentional the saved plan to create the annotated tags. Before pushing them, check that commit from a wyrd.foo checkout with `task validate:repo -- <gelato checkout> --ref <release SHA>`. It exits 0. Leave `--strict` off. A warning that the new version's GitHub Release is missing is expected.
+4. Push every identity tag from that plan in one `git push`. The names are `gelato@<version>`, `gelato-messages@<version>`, and `gelato-docs@<version>` for whichever units are releasing. One push is required because the Release workflow runs `intentional verify`, and that check needs every identity tag from the plan on the remote when the workflow fetches.
+5. Check the **Release** workflow for the tags you pushed.
 
    - `gelato` publishes the image to GHCR, then creates the server's GitHub Release.
    - `gelato-messages` publishes the package to npmjs through trusted publishing, then creates the package's GitHub Release.
    - `gelato-docs` is a tag-only release. Successful server and docs release runs trigger **Publish to wyrd.foo** for the tagged commit.
+
+6. After that workflow has published the server's GitHub Release for `gelato@<version>`, check the same commit again from a wyrd.foo checkout with `task validate:repo -- <gelato checkout> --ref <release SHA> --strict`. It exits 0. Leave `--offline` off. Run it once that Release exists; the command does not wait.
 
 To republish the documentation, open **Actions**, select **Publish to wyrd.foo**, and run it from `main`. Set `ref` to a `gelato@<version>` tag, a `gelato-docs@<version>` tag, or a full commit SHA on `main`. To feature Gelato on the wyrd.foo front page, enable `feature` and optionally set `feature-product`, `feature-days`, and `feature-reason`.
