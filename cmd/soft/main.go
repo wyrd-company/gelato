@@ -8,6 +8,7 @@ import (
 
 	"charm.land/log/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/wyrd-company/gelato/cmd"
 	"github.com/wyrd-company/gelato/cmd/soft/root"
 	"github.com/wyrd-company/gelato/pkg/config"
 	logr "github.com/wyrd-company/gelato/pkg/log"
@@ -69,7 +70,8 @@ func main() {
 	ctx = config.WithContext(ctx, cfg)
 	logger, f, err := logr.NewLogger(cfg)
 	if err != nil {
-		log.Fatalf("failed to create logger: %v", err)
+		logger = log.Default()
+		ctx = cmd.WithLoggerError(ctx, err)
 	}
 
 	ctx = log.WithContext(ctx, logger)

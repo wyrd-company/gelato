@@ -68,8 +68,8 @@ var (
 
 			// Create log directory if it doesn't exist
 			logPath := filepath.Join(cfg.DataPath, "log")
-			if err := os.MkdirAll(logPath, os.ModePerm); err != nil {
-				return fmt.Errorf("create log directory: %w", err)
+			if _, err := os.Stat(logPath); err != nil && os.IsNotExist(err) {
+				os.MkdirAll(logPath, os.ModePerm) //nolint: errcheck
 			}
 
 			db := db.FromContext(ctx)

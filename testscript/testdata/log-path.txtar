@@ -2,8 +2,10 @@
 
 # Starting the server with GELATO_LOG_PATH in a missing folder creates the
 # folder instead of panicking. The hook log (log/hooks.log) does the same when
-# the log folder is missing, and an uncreatable log path exits non-zero with
-# an error naming the path and no panic.
+# the log folder is missing. GELATO_LOG_PATH=$DATA_PATH/log still works as a
+# regular file override. An uncreatable log path keeps --version and --help
+# working while serve and hook exit non-zero with an error naming the path and
+# no panic.
 
 # 1. Fresh data path: $DATA_PATH/log does not exist before soft serve starts.
 ! exists $DATA_PATH/log
@@ -11,9 +13,9 @@ env GELATO_LOG_PATH=$DATA_PATH/log/gelato.log
 exec soft serve &
 ensureserverrunning SSH_PORT
 
+soft repo create repo1
 exists $DATA_PATH/log/gelato.log
 grep 'Starting SSH server' $DATA_PATH/log/gelato.log
-soft repo create repo1
 stopserver
 
 # 2. Hook log: remove $DATA_PATH/log before a push so git hooks must create it.
@@ -35,10 +37,34 @@ exists $DATA_PATH/log/hooks.log
 grep 'update hook called' $DATA_PATH/log/hooks.log
 stopserver
 
-# 3. Uncreatable log path (parent is a regular file): non-zero exit, error
-# names the path, and no panic for both serve and hook.
+# 3. File override at $DATA_PATH/log: serve starts and accepts SSH pushes
+# without failing on the default hook-log folder.
+rm $DATA_PATH/log
+! exists $DATA_PATH/log
+env GELATO_LOG_PATH=$DATA_PATH/log
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+mkfile ./repo1/SECOND.md '# Second'
+git -C repo1 add SECOND.md
+git -C repo1 commit -m 'second commit'
+git -C repo1 push ssh://localhost:$SSH_PORT/repo1 HEAD:main
+
+exists $DATA_PATH/log
+grep 'Starting SSH server' $DATA_PATH/log
+grep 'update hook called' $DATA_PATH/log
+stopserver
+
+# 4. Uncreatable log path (parent is a regular file): informational commands
+# still succeed, while serve and hook exit non-zero naming the path with no panic.
 mkfile $WORK/not-a-dir 'blocker'
 env GELATO_LOG_PATH=$WORK/not-a-dir/gelato.log
+
+exec soft --version
+stdout 'gelato version'
+
+exec soft --help
+stdout 'Gelato is a certificate-authenticated Git server'
 
 ! exec soft serve
 stderr 'failed to create logger'

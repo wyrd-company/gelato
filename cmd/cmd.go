@@ -17,9 +17,27 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store/database"
 )
 
+type loggerErrorKey struct{}
+
+// WithLoggerError records a logger setup error on ctx so commands that require
+// the configured logger fail cleanly without breaking informational flags such
+// as --help and --version.
+func WithLoggerError(ctx context.Context, err error) context.Context {
+	return context.WithValue(ctx, loggerErrorKey{}, err)
+}
+
+// LoggerErrorFromContext returns any logger setup error recorded on ctx.
+func LoggerErrorFromContext(ctx context.Context) error {
+	err, _ := ctx.Value(loggerErrorKey{}).(error)
+	return err
+}
+
 // InitBackendContext initializes the backend context.
 func InitBackendContext(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
+	if err := LoggerErrorFromContext(ctx); err != nil {
+		return fmt.Errorf("failed to create logger: %w", err)
+	}
 	cfg := config.FromContext(ctx)
 	if _, err := os.Stat(cfg.DataPath); errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(cfg.DataPath, os.ModePerm); err != nil {

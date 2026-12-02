@@ -95,6 +95,50 @@ func TestNewLoggerErrorWhenParentIsFile(t *testing.T) {
 	}
 }
 
+func TestNewLoggerSymlinkDotDot(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	actualCurrent := filepath.Join(base, "actual", "current")
+	actualLogs := filepath.Join(base, "actual", "logs")
+	if err := os.MkdirAll(actualCurrent, 0o755); err != nil {
+		t.Fatalf("mkdir actual/current: %v", err)
+	}
+	if err := os.MkdirAll(actualLogs, 0o755); err != nil {
+		t.Fatalf("mkdir actual/logs: %v", err)
+	}
+	// Sibling regular file named "logs" next to symlink "current": lexical
+	// filepath.Dir("current/../logs/gelato.log") collapses to this file, while
+	// the OS resolves the symlink first and reaches actual/logs/gelato.log.
+	if err := os.WriteFile(filepath.Join(base, "logs"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write sibling logs file: %v", err)
+	}
+	if err := os.Symlink(actualCurrent, filepath.Join(base, "current")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	// Build the path without filepath.Join so "current/.." is not cleaned before NewLogger sees it.
+	logPath := strings.Join([]string{base, "current", "..", "logs", "gelato.log"}, string(os.PathSeparator))
+	logger, f, err := NewLogger(&config.Config{
+		Log: config.LogConfig{Path: logPath},
+	})
+	if err != nil {
+		t.Fatalf("expected nil error opening symlink/.. log path, got %v", err)
+	}
+	logger.Info("via symlink")
+	if err := f.Close(); err != nil {
+		t.Fatalf("close log file: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(actualLogs, "gelato.log"))
+	if err != nil {
+		t.Fatalf("read actual/logs/gelato.log: %v", err)
+	}
+	if !strings.Contains(string(data), "via symlink") {
+		t.Fatalf("expected log entry in actual/logs/gelato.log, got %q", string(data))
+	}
+}
+
 func TestBadNewLogger(t *testing.T) {
 	for _, c := range []*config.Config{
 		nil,

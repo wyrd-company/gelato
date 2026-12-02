@@ -41,6 +41,9 @@ var (
 		Long:   "Handles Gelato git server hooks.",
 		Hidden: true,
 		PersistentPreRunE: func(c *cobra.Command, args []string) error {
+			if err := cmd.LoggerErrorFromContext(c.Context()); err != nil {
+				return fmt.Errorf("failed to create logger: %w", err)
+			}
 			logger := log.FromContext(c.Context())
 			if err := cmd.InitBackendContext(c, args); err != nil {
 				logger.Error("failed to initialize backend context", "err", err)
