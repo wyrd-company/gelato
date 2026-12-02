@@ -18,7 +18,7 @@ While certificate sign-in is on, Gelato refuses plain SSH public keys and keyboa
 
 ## Who the certificate names
 
-The first principal of the form `user:<name>`, `username:<name>` or `email:<name>` names the person. Gelato shows that name, and records it as the actor of the [repository events](reference/nats-message-reference.md#repository-events) that their SSH commands and admin commands cause, such as `repository.added` for `repo create`. Events that a push causes, such as `branch.created` and `repository.tagged`, name no actor, and neither do those of mirror pulls and remote pushes. It uses the name in lower case, with every character other than letters, digits, `-`, `_` and `.` replaced by `-`.
+The first principal of the form `user:<name>`, `username:<name>` or `email:<name>` names the person. Gelato shows that name, and records it as the actor of the [repository events](reference/nats-message-reference.md#repository-events) they cause: those of their SSH commands and admin commands, such as `repository.added` for `repo create`, and those of their pushes, such as `branch.created`, including the `repository.remote.pushed` of the remote push that follows. Events of scheduled mirror pulls name no actor. It uses the name in lower case, with every character other than letters, digits, `-`, `_` and `.` replaced by `-`.
 
 Without such a principal, Gelato uses the certificate's key ID, and without a key ID, `cert-` followed by the key's fingerprint. OpenBao sets the key ID to a value derived from the token that asked for the certificate, so give every certificate a `user:` principal.
 

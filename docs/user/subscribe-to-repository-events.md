@@ -45,13 +45,13 @@ Set `servers` to your NATS server, and replace `gelato` with the server's [`nats
 node watch-events.ts
 ```
 
-Leave it running, and create a repository and push two branches to it from another terminal. The program prints one line per event: its type, repository path, ref, and the user who caused it when Gelato names one:
+Leave it running, and create a repository and push two branches to it from another terminal. The program prints one line per event: its type, repository path, ref, and the user who caused it. Events of scheduled mirror pulls name nobody.
 
 ```text
 Waiting for repository events
 repository.added events-demo  ada
-branch.created events-demo refs/heads/main
-branch.created events-demo refs/heads/feature
+branch.created events-demo refs/heads/main ada
+branch.created events-demo refs/heads/feature ada
 ```
 
 Gelato publishes with core NATS: a program receives only the events published while it is subscribed.
