@@ -1,4 +1,4 @@
-# Images for scripts/test-container.sh, which runs the Go test suites in
+# Images for scripts/test-container.py, which runs the Go test suites in
 # containers. Each stage is built and tagged by the script.
 
 # PostgreSQL 17 for the PostgreSQL suite. Stay on 17: it is the version

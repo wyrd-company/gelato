@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -23,16 +24,24 @@ import time
 from pathlib import Path
 
 USAGE = """\
-Usage: task test:container -- [options] [package ...] [go test flags]
-       scripts/test-container.py [options] [package ...] [go test flags]
+Usage: task test:container -- [options] [--] [go-test-arguments]
+       scripts/test-container.py [options] [--] [go-test-arguments]
 
-Packages default to ./... . Any go test flag may follow; -run, -count and
--timeout are the usual ones. -count defaults to 1, so results are never cached.
+Runner options come first; the first other argument, or --, ends them. The rest
+goes to `go test` unchanged and in order, so give the packages there:
+`./pkg/git -run TestLFS -count=5`.
+With no go test arguments, the packages are ./... . Results are never cached
+(GOFLAGS carries -count=1; an explicit -count overrides it).
 
 Options:
   --suite sqlite|postgres|all   The suite to run (default: all)
-  --timeout DURATION            Wall clock limit for each suite, such as 90s,
-                                20m or 1h (default: 30m); also go test -timeout
+  --timeout DURATION            Limit for each suite's Go container, such as 90s,
+                                20m or 1h (default: 30m). At the limit the
+                                tests get TERM and, 10 seconds later, KILL, so a
+                                suite ends at most 10 seconds after it. Use this
+                                option, not go test's -timeout, which is refused.
+                                Building the images and starting PostgreSQL are
+                                outside the limit.
   --pids-limit N                Processes allowed in each container (default: 4096)
   -h, --help                    Show this help
 
@@ -46,14 +55,8 @@ Environment:
 # value, so a run removes only its own.
 LABEL = "dev.wyrd.gelato.test-container"
 
-# go test flags whose value is the next argument.
-VALUE_FLAGS = {
-    "-run", "-skip", "-count", "-tags", "-p", "-parallel", "-cpu", "-shuffle",
-    "-coverprofile", "-covermode", "-coverpkg", "-bench", "-benchtime",
-    "-ldflags", "-gcflags", "-vet", "-fuzz", "-fuzztime",
-    "-test.run", "-test.skip", "-test.count",
-}  # fmt: skip
-TIMEOUT_FLAGS = {"--timeout", "-timeout", "-test.timeout"}
+# Seconds between TERM and KILL when a suite reaches its limit.
+GRACE = 10
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCKER = os.environ.get("DOCKER", "docker")
@@ -79,43 +82,36 @@ def seconds(duration):
 
 
 def parse(args):
+    """Split the arguments into the runner's options and go test's arguments.
+    Options end at the first argument that is not one, or at --; the rest are
+    go test's, kept exactly as given."""
     options = {"suite": "all", "timeout": "30m", "pids_limit": "4096"}
-    packages, flags = [], []
-    have_count = False
     args = list(args)
     while args:
-        arg = args.pop(0)
+        arg = args[0]
         name, equals, value = arg.partition("=")
         if arg in ("-h", "--help"):
             sys.stdout.write(USAGE)
             sys.exit(0)
-        elif name in ("--suite", "--pids-limit") or name in TIMEOUT_FLAGS:
-            key = {"--suite": "suite", "--pids-limit": "pids_limit"}.get(name, "timeout")
-            if not equals:
-                if not args:
-                    die(f"{name} needs a value")
-                value = args.pop(0)
-            options[key] = value
-        elif name in VALUE_FLAGS:
-            if name in ("-count", "-test.count"):
-                have_count = True
-            if equals:
-                flags.append(arg)
-            elif args:
-                flags += [arg, args.pop(0)]
-            else:
-                die(f"{arg} needs a value")
-        elif arg.startswith("-"):
-            flags.append(arg)
-        else:
-            packages.append(arg)
+        if arg == "--":
+            args.pop(0)
+            break
+        if name not in ("--suite", "--timeout", "--pids-limit"):
+            break
+        args.pop(0)
+        if not equals:
+            if not args:
+                die(f"{name} needs a value")
+            value = args.pop(0)
+        options[name[2:].replace("-", "_")] = value
     if options["suite"] not in ("all", "sqlite", "postgres"):
         die(f"--suite must be sqlite, postgres or all, not {options['suite']!r}")
-    if not options["pids_limit"].isdigit():
+    if not options["pids_limit"].isdigit() or int(options["pids_limit"]) < 1:
         die(f"invalid --pids-limit {options['pids_limit']!r}")
-    if not have_count:
-        flags.append("-count=1")
-    return options, packages or ["./..."], flags
+    for arg in args:
+        if re.fullmatch(r"-{1,2}(test\.)?timeout(=.*)?", arg):
+            die("use the runner's --timeout, not go test's -timeout")
+    return options, args or ["./..."]
 
 
 def docker(*args, **kwargs):
@@ -128,10 +124,9 @@ def docker_out(*args):
 
 
 class Run:
-    def __init__(self, options, packages, flags):
+    def __init__(self, options, go_args):
         self.options = options
-        self.packages = packages
-        self.flags = flags
+        self.go_args = go_args
         self.id = f"{int(time.time())}-{os.getpid()}-{secrets.token_hex(2)}"
         self.network = f"gelato-test-{self.id}"
         self.postgres = f"gelato-test-{self.id}-pg"
@@ -187,6 +182,7 @@ class Run:
         started = docker(
             "run", "-d", "--name", self.postgres, "--label", f"{LABEL}={self.id}",
             "--network", self.network,
+            "--pids-limit", self.options["pids_limit"],
             "--tmpfs", "/var/lib/postgresql/data:rw,size=2g",
             "-e", "POSTGRES_PASSWORD=gelato",
             self.postgres_image,
@@ -229,13 +225,13 @@ class Run:
             "-e", "HOME=/tmp/home",
             "-e", "GOCACHE=/cache/go-build",
             "-e", "GOMODCACHE=/cache/go-mod",
-            "-e", "GOFLAGS=-buildvcs=false",
+            "-e", f"GOFLAGS=-buildvcs=false -count=1 -timeout={limit}s",
             "-e", "GELATO_OPENBAO_ENABLED=false",
             "-e", "GELATO_NATS_ENABLED=false",
             *extra,
             self.runner_image,
-            "bash", "-c", 'mkdir -p "$HOME" && exec timeout -k 30s "$0" go test -timeout "$1" "${@:2}"',
-            f"{limit + 60}s", f"{limit}s", *self.flags, *self.packages,
+            "bash", "-c", 'mkdir -p "$HOME" && exec timeout -k "$0" "$1" go test "${@:2}"',
+            f"{GRACE}s", f"{limit}s", *self.go_args,
         ]  # fmt: skip
         child = subprocess.Popen(command)
         self.children.append(child)
@@ -258,7 +254,7 @@ class Run:
         if suite != "sqlite":
             self.start_postgres()
         results = {}
-        what = " ".join([*self.flags, *self.packages])
+        what = shlex.join(self.go_args)
         if suite != "postgres":
             print(f"test-container: SQLite suite: go test {what}", flush=True)
             results["sqlite"] = self.go_test("sqlite")
@@ -274,7 +270,7 @@ class Run:
 
 
 def main():
-    options, packages, flags = parse(sys.argv[1:])
+    options, go_args = parse(sys.argv[1:])
     seconds(options["timeout"])
     if shutil.which(DOCKER) is None:
         die(f"{DOCKER} not found; set DOCKER to the docker command")
@@ -286,7 +282,7 @@ def main():
 
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, interrupted)
-    run = Run(options, packages, flags)
+    run = Run(options, go_args)
     try:
         return run.execute()
     except Interrupted as stop:
