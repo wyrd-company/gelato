@@ -2,7 +2,7 @@
 set -euo pipefail
 
 sudo apt-get update
-sudo apt-get install -y git-lfs librsvg2-bin
+sudo apt-get install -y git-lfs librsvg2-bin python3
 sudo git lfs install --system
 npm install --global --ignore-scripts lefthook@2.2.4
 
