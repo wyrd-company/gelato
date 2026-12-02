@@ -54,6 +54,28 @@ The order of the principals does not matter. Some examples:
 
 A certificate's grants apply to private and public repositories alike: a certificate that grants nothing cannot read a public repository over SSH.
 
+## See what your certificate says
+
+Ask Gelato how it reads your certificate with [`info`](reference/ssh-command-reference.md#info). `<host>` is the Gelato server:
+
+```bash
+ssh -p 23231 <host> info
+```
+
+For a certificate signed with `user:lee`, `access-level:read`, `repo:ops/runbooks:write` and `team:ops`, it prints:
+
+```text
+Username: lee
+Admin: false
+Principals:
+  "access-level:read"
+  "repo:ops/runbooks:write"
+  "team:ops"
+  "user:lee"
+```
+
+`Username` is the name Gelato records for you, and `Admin` says whether a principal makes you a server administrator. `Principals` lists every principal in the certificate, including any that Gelato does not read as a grant, such as `team:ops`.
+
 ## Repositories a certificate creates
 
 Creating a repository, by `repo create`, `repo import` or a push to a path that does not exist yet, needs write access to its path: a server administrator, `access-level:write`, or `repo:<path>:write` for that path. Gelato does not record a certificate identity as the repository's owner, so the repository has no owning user. For [mirror pulls and remote pushes](remote-checks.md), Gelato treats such a repository as a server administrator's.
