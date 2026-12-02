@@ -38,6 +38,19 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "The PostgreSQL suite runs on PostgreSQL 17; a new major version needs the support tested first.",
+      "matchFileNames": [
+        "scripts/test-container/Dockerfile"
+      ],
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
       "description": "The demo recorder installs these Debian packages from a dated snapshot that no datasource tracks.",
       "matchFileNames": [
         "docs/demo/Dockerfile"

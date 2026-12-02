@@ -21,6 +21,11 @@ tasks:
       - go test ./...
       - task: gelato-messages:test
 
+  test:container:
+    desc: Run the Go suites (SQLite and PostgreSQL 17) in containers; add -- [package] [-run X] [-count N]
+    cmds:
+      - python3 scripts/test-container.py {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
   lint:
     desc: Check the code and its formatting, changing nothing
     cmds:
