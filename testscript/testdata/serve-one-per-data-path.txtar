@@ -1,0 +1,30 @@
+# vi: set ft=conf
+
+# One server uses a data path at a time. A second server started on the
+# data path a server is using is refused before it migrates the database or
+# serves anything, with an error naming the data path, and the first keeps
+# serving.
+
+# start soft serve
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft repo create repo1
+
+# The second server would listen only on the first one's SSH port, so that
+# if it were not refused it would fail at once rather than serve.
+env SOFT_SERVE_TEST_READY_DIR=
+env SOFT_SERVE_SSH_LISTEN_ADDR=localhost:$SSH_PORT
+env SOFT_SERVE_GIT_ENABLED=false
+env SOFT_SERVE_HTTP_ENABLED=false
+env SOFT_SERVE_STATS_ENABLED=false
+! exec soft serve
+stderr 'another Gelato server is using the data path'
+
+# The first server is unaffected.
+soft repo create repo2
+soft repo list
+stdout 'repo1'
+stdout 'repo2'
+
+# stop the server
+[windows] stopserver

@@ -72,6 +72,15 @@ var (
 				os.MkdirAll(logPath, os.ModePerm) //nolint: errcheck
 			}
 
+			// One server uses a data path, and its database, at a time.
+			// The lock is held until the server exits.
+			be := backend.FromContext(ctx)
+			releaseDataPath, err := be.LockDataPath()
+			if err != nil {
+				return err
+			}
+			defer releaseDataPath()
+
 			db := db.FromContext(ctx)
 			if err := migrate.Migrate(ctx, db); err != nil {
 				return fmt.Errorf("migration error: %w", err)
@@ -101,7 +110,6 @@ var (
 			}
 
 			if syncHooks {
-				be := backend.FromContext(ctx)
 				if err := cmd.InitializeHooks(ctx, cfg, be); err != nil {
 					return fmt.Errorf("initialize hooks: %w", err)
 				}

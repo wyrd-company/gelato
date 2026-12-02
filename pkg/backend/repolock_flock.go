@@ -9,10 +9,6 @@ import (
 	"syscall"
 )
 
-// repositoryLockFile is the file in a repository's directory whose lock is
-// the repository's lock.
-const repositoryLockFile = "gelato-remote.lock"
-
 // tryLockRepository takes the lock of the repository at path if no one holds
 // it, and returns the function that releases it. ok is false when someone
 // else holds it. Whoever holds the lock runs git commands that fetch into,
@@ -24,7 +20,15 @@ const repositoryLockFile = "gelato-remote.lock"
 // it holds between processes as well as within one, and it is released
 // when its holder exits, however it exits.
 func tryLockRepository(path string) (release func(), ok bool, err error) {
-	f, err := os.OpenFile(filepath.Join(path, repositoryLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	return tryLockFile(filepath.Join(path, repositoryLockFile))
+}
+
+// tryLockFile takes an flock(2) lock on the file, creating it if it is
+// missing, if no one holds it, and returns the function that releases it. ok
+// is false when someone else holds it, in this process or another. The lock
+// is released when its holder exits, however it exits.
+func tryLockFile(file string) (release func(), ok bool, err error) {
+	f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, false, err
 	}
