@@ -45,3 +45,36 @@ func TestIdentityMapsAccessPrincipals(t *testing.T) {
 		t.Fatalf("AccessLevel(platform/api) = %s, want %s", got, access.ReadWriteAccess)
 	}
 }
+
+// A repository grant names one repository by its stored name, letter case
+// included; the prefix and the level may be written in any case. A "none"
+// principal also takes access away from the names that differ from it only
+// in case.
+func TestIdentityRepositoryGrantMatchesTheExactName(t *testing.T) {
+	for _, tt := range []struct {
+		principal string
+		repo      string
+		want      access.AccessLevel
+	}{
+		{"repo:platform/api:write", "platform/api", access.ReadWriteAccess},
+		{"REPO:platform/api:WRITE", "platform/api", access.ReadWriteAccess},
+		{"repo:platform/api:write", "Platform/API", access.NoAccess},
+		{"repo:Platform/API:write", "platform/api", access.NoAccess},
+		{"repo:PLATFORM/API:admin", "platform/api", access.NoAccess},
+	} {
+		identity := NewIdentity(&ssh.Certificate{KeyId: "key-id", ValidPrincipals: []string{"user:bob", tt.principal}})
+		if got := identity.AccessLevel(tt.repo); got != tt.want {
+			t.Errorf("%s: AccessLevel(%s) = %s, want %s", tt.principal, tt.repo, got, tt.want)
+		}
+	}
+
+	identity := NewIdentity(&ssh.Certificate{KeyId: "key-id", ValidPrincipals: []string{"user:bob", "access-level:write", "repo:Platform/API:none"}})
+	for _, repo := range []string{"Platform/API", "platform/api"} {
+		if got := identity.AccessLevel(repo); got != access.NoAccess {
+			t.Errorf("none: AccessLevel(%s) = %s, want %s", repo, got, access.NoAccess)
+		}
+	}
+	if got := identity.AccessLevel("platform/other"); got != access.ReadWriteAccess {
+		t.Errorf("none: AccessLevel(platform/other) = %s, want %s", got, access.ReadWriteAccess)
+	}
+}

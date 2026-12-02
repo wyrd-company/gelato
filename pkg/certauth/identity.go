@@ -80,7 +80,8 @@ func AccessLevelForUser(user interface{}, repo string) (access.AccessLevel, bool
 	return identity.AccessLevel(repo), true
 }
 
-// AccessLevel returns the certificate's access for the resolved repository name.
+// AccessLevel returns the certificate's access for the resolved repository
+// name, the name the repository is stored under.
 func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 	if i == nil {
 		return access.NoAccess
@@ -88,7 +89,6 @@ func (i *Identity) AccessLevel(repo string) access.AccessLevel {
 	if i.admin {
 		return access.AdminAccess
 	}
-	repo = strings.ToLower(repo)
 
 	globalLevel := access.NoAccess
 	repoLevel := access.NoAccess
@@ -166,14 +166,21 @@ func globalAccessPrincipal(principal string) (access.AccessLevel, bool) {
 	return parsePrincipalAccess(value)
 }
 
+// repoAccessPrincipal returns the level a repo:<name>:<level> principal
+// gives for the repository stored as repo, and whether it applies to it. The
+// prefix and the level are matched ignoring case. A grant applies only to the
+// repository whose stored name is exactly <name>, letter case included, since
+// repository names that differ only in case name different repositories. A
+// "none" principal also applies when <name> is another spelling of the
+// repository's name, or differs from it only in letter case: it can only take
+// access away.
 func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(principal))
-	value, ok := strings.CutPrefix(normalized, principalRepoPrefix)
-	if !ok {
+	trimmed := strings.TrimSpace(principal)
+	if len(trimmed) < len(principalRepoPrefix) || !strings.EqualFold(trimmed[:len(principalRepoPrefix)], principalRepoPrefix) {
 		return access.NoAccess, false
 	}
 
-	repoName, level, ok := strings.Cut(value, ":")
+	repoName, level, ok := strings.Cut(trimmed[len(principalRepoPrefix):], ":")
 	if !ok {
 		return access.NoAccess, false
 	}
@@ -181,11 +188,9 @@ func repoAccessPrincipal(principal, repo string) (access.AccessLevel, bool) {
 	if !ok || repoName == repo {
 		return parsed, ok
 	}
-	// Accept alternate spellings for no-access principals. Positive grants
-	// still require the repository's name.
 	if parsed == access.NoAccess {
 		cleaned := path.Clean("/" + utils.SanitizeRepo(strings.TrimSpace(repoName)))
-		return parsed, cleaned[1:] == repo
+		return parsed, strings.EqualFold(cleaned[1:], repo)
 	}
 	return access.NoAccess, false
 }

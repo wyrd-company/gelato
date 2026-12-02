@@ -169,21 +169,34 @@ func TestCertificateRepositoryAccessLevel(t *testing.T) {
 	}
 }
 
-func TestCertificatePrincipalsMatchRepositoryIgnoringCase(t *testing.T) {
+// A certificate's repository grant applies only to the repository stored
+// under exactly its name: repository names that differ only in letter case
+// name different repositories. The prefix and the level are matched ignoring
+// case. A "none" principal also applies to the names that differ from it only
+// in case, since it can only take access away.
+func TestCertificateRepositoryGrantsMatchTheExactName(t *testing.T) {
 	s := newTestServer(t)
 	s.createTestRepo(t, "Team/Repo", proto.RepositoryOptions{})
+	s.createTestRepo(t, "team/repo", proto.RepositoryOptions{})
 	for _, tt := range []struct {
-		principals []string
-		want       access.AccessLevel
+		principals           []string
+		wantUpper, wantLower access.AccessLevel
 	}{
-		{[]string{"access-level:write", "repo:team/repo:none"}, access.NoAccess},
-		{[]string{"repo:team/repo:read"}, access.ReadOnlyAccess},
-		{[]string{"access-level:write", "REPO:Team/RePo:NONE"}, access.NoAccess},
-		{[]string{"repo:TEAM/REPO:write"}, access.ReadWriteAccess},
+		{[]string{"repo:team/repo:read"}, access.NoAccess, access.ReadOnlyAccess},
+		{[]string{"repo:Team/Repo:read"}, access.ReadOnlyAccess, access.NoAccess},
+		{[]string{"repo:TEAM/REPO:write"}, access.NoAccess, access.NoAccess},
+		{[]string{"REPO:Team/Repo:WRITE"}, access.ReadWriteAccess, access.NoAccess},
+		{[]string{"repo:team/repo:admin"}, access.NoAccess, access.AdminAccess},
+		{[]string{"access-level:write", "repo:team/repo:none"}, access.NoAccess, access.NoAccess},
+		{[]string{"access-level:write", "REPO:Team/RePo:NONE"}, access.NoAccess, access.NoAccess},
+		{[]string{"access-level:read", "repo:Team/Repo:write", "repo:team/repo:none"}, access.ReadWriteAccess, access.NoAccess},
 	} {
 		identity := certificateIdentity("cert-user", tt.principals...)
-		if got := s.be.AccessLevelForUser(s.ctx, "Team/Repo", identity); got != tt.want {
-			t.Errorf("access with %v = %s, want %s", tt.principals, got, tt.want)
+		if got := s.be.AccessLevelForUser(s.ctx, "Team/Repo", identity); got != tt.wantUpper {
+			t.Errorf("access to Team/Repo with %v = %s, want %s", tt.principals, got, tt.wantUpper)
+		}
+		if got := s.be.AccessLevelForUser(s.ctx, "team/repo", identity); got != tt.wantLower {
+			t.Errorf("access to team/repo with %v = %s, want %s", tt.principals, got, tt.wantLower)
 		}
 	}
 }
