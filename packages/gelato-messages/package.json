@@ -2,6 +2,12 @@
   "name": "@wyrd-company/gelato-messages",
   "version": "0.0.0",
   "description": "Strongly typed Gelato NATS admin and repository event messages.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wyrd-company/gelato",
+    "directory": "packages/gelato-messages"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -20,6 +26,7 @@
     "typescript": "^7.0.2"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }
