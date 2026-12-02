@@ -19,8 +19,9 @@
 //     listed asset;
 //   - a page names no product of docs.yml, or the product's nav does not list
 //     each of its pages exactly once;
-//   - a line of a page holds a code fence (```) after other text, which leaves
-//     the block open, so that the rest of the page renders as code.
+//   - a fenced code block's closing fence shares its line with other text,
+//     as in "--flag X ```": the block does not close there, and runs on to
+//     the end of the page or swallows the next block.
 package main
 
 import (
@@ -200,7 +201,7 @@ func check(dir string) ([]string, string, error) {
 			report("%s: front matter names product %q, which docs.yml does not have", rel, pg.product)
 		}
 		for _, line := range pg.strayFences() {
-			report("%s:%d: a code fence follows other text on the line; put it on a line of its own", rel, pg.line+line)
+			report("%s:%d: a code block's closing fence follows other text on the line, so the block does not close; put the fence on a line of its own", rel, pg.line+line)
 		}
 		for _, l := range pg.links() {
 			links++
@@ -357,19 +358,97 @@ func (pg *page) links() []link {
 	return links
 }
 
-// fenceLine matches a line that opens or closes a fenced code block.
-var fenceLine = regexp.MustCompile("^ {0,3}(```|~~~)")
+// openingFence matches the line that opens a fenced code block, after any
+// blockquote markers and list marker in front of it, and captures the fence.
+var openingFence = regexp.MustCompile("^[ \\t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \\t]+)?(`{3,}|~{3,})")
 
-// strayFences returns the zero-based lines of the body that hold a code
-// fence after other text, such as a command followed by the closing ```.
+// strayFences returns the zero-based lines of the body where a fenced code
+// block was meant to close but did not: a line of the block that ends with
+// a fence after other text, as in "--flag X ```", in a block that then runs
+// on to the end of its container or takes in a later fence line. CommonMark
+// closes a block only at a line holding nothing but the fence, so such a
+// block swallows the rest of the page or the next block. Code spans, code
+// that merely prints backticks, and blocks inside blockquotes and lists that
+// close properly are not reported.
 func (pg *page) strayFences() []int {
 	var lines []int
-	for i, line := range strings.Split(string(pg.body), "\n") {
-		if strings.Contains(line, "```") && !fenceLine.MatchString(line) {
-			lines = append(lines, i)
+	lineOf := func(offset int) int { return bytes.Count(pg.body[:offset], []byte("\n")) }
+	doc := markdown.Parser().Parse(text.NewReader(pg.body))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		block, ok := n.(*ast.FencedCodeBlock)
+		if !entering || !ok || block.Lines().Len() == 0 {
+			return ast.WalkContinue, nil
 		}
-	}
+		first := block.Lines().At(0)
+		fence := openingFenceOf(pg.body, first.Start)
+		if fence == "" {
+			return ast.WalkContinue, nil
+		}
+		stray := -1
+		reopened := false
+		for i := 0; i < block.Lines().Len(); i++ {
+			seg := block.Lines().At(i)
+			line := strings.TrimRight(string(seg.Value(pg.body)), " \t\r\n")
+			trimmed := strings.TrimLeft(line, " \t")
+			switch {
+			case strings.HasPrefix(trimmed, fence):
+				// A line that starts with the fence, such as the next
+				// block's "```bash", inside this block.
+				reopened = stray >= 0
+			case stray < 0 && endsWithFence(line, fence):
+				stray = lineOf(seg.Start)
+			}
+		}
+		last := block.Lines().At(block.Lines().Len() - 1)
+		if stray >= 0 && (reopened || !closedAfter(pg.body, last.Stop, fence)) {
+			lines = append(lines, stray)
+		}
+		return ast.WalkContinue, nil
+	})
 	return lines
+}
+
+// openingFenceOf returns the fence on the line before offset, the line that
+// opened the code block whose first line starts at offset, or "".
+func openingFenceOf(body []byte, offset int) string {
+	end := bytes.LastIndexByte(body[:offset], '\n')
+	if end < 0 {
+		return ""
+	}
+	start := bytes.LastIndexByte(body[:end], '\n') + 1
+	m := openingFence.FindSubmatch(body[start:end])
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
+}
+
+// endsWithFence reports whether line ends with a run of the fence's
+// character at least as long as the fence, after other text.
+func endsWithFence(line, fence string) bool {
+	run := len(line) - len(strings.TrimRight(line, fence[:1]))
+	return run >= len(fence) && strings.TrimSpace(line[:len(line)-run]) != ""
+}
+
+// closedAfter reports whether the line after offset, the end of a code
+// block's last line, is a closing fence for fence.
+func closedAfter(body []byte, offset int, fence string) bool {
+	if offset > 0 && offset <= len(body) && body[offset-1] != '\n' {
+		next := bytes.IndexByte(body[offset:], '\n')
+		if next < 0 {
+			return false
+		}
+		offset += next + 1
+	}
+	if offset >= len(body) {
+		return false
+	}
+	line := body[offset:]
+	if i := bytes.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	closing := strings.TrimRight(strings.TrimLeft(string(line), " \t>"), " \t\r")
+	return strings.HasPrefix(closing, fence) && strings.Trim(closing, fence[:1]) == ""
 }
 
 // firstOffset returns the offset of the first text inside n, or 0.
