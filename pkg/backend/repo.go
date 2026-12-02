@@ -504,7 +504,10 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 //
 // It implements backend.Backend.
 func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return err
+	}
 	release, err := claimNames(ctx, claimChange, d.repoPath(name))
 	if errors.Is(err, errNameImporting) {
 		return proto.ErrRepoImporting
@@ -586,7 +589,10 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName string) error {
 	// The repository keeps the name it is stored under until it moves, so
 	// only the new name has to be one a repository can be created under.
-	oldName = utils.SanitizeRepo(oldName)
+	oldName, err := resolveName(oldName)
+	if err != nil {
+		return err
+	}
 	if oldName == "" {
 		return proto.ErrRepoNotFound
 	}
@@ -732,7 +738,10 @@ func (d *Backend) Repositories(ctx context.Context) ([]proto.Repository, error) 
 // It implements backend.Backend.
 func (d *Backend) Repository(ctx context.Context, name string) (proto.Repository, error) {
 	var m models.Repo
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return nil, err
+	}
 
 	// No repository can have a name the database or the filesystem cannot
 	// hold.
@@ -783,11 +792,25 @@ func wrapRepoError(err error) error {
 	return err
 }
 
+// resolveName resolves the repository name a caller gives (see
+// utils.ResolveRepo), failing with proto.ErrRepoNotFound for a name that
+// names no repository. The result is looked up exactly.
+func resolveName(name string) (string, error) {
+	name, ok := utils.ResolveRepo(name)
+	if !ok {
+		return "", proto.ErrRepoNotFound
+	}
+	return name, nil
+}
+
 // Description returns the description of a repository.
 //
 // It implements backend.Backend.
 func (d *Backend) Description(ctx context.Context, name string) (string, error) {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return "", err
+	}
 	var desc string
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -804,7 +827,10 @@ func (d *Backend) Description(ctx context.Context, name string) (string, error) 
 //
 // It implements backend.Backend.
 func (d *Backend) IsMirror(ctx context.Context, name string) (bool, error) {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return false, err
+	}
 	var mirror bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -820,7 +846,10 @@ func (d *Backend) IsMirror(ctx context.Context, name string) (bool, error) {
 //
 // It implements backend.Backend.
 func (d *Backend) IsPrivate(ctx context.Context, name string) (bool, error) {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return false, err
+	}
 	var private bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -837,7 +866,10 @@ func (d *Backend) IsPrivate(ctx context.Context, name string) (bool, error) {
 //
 // It implements backend.Backend.
 func (d *Backend) IsHidden(ctx context.Context, name string) (bool, error) {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return false, err
+	}
 	var hidden bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -854,7 +886,10 @@ func (d *Backend) IsHidden(ctx context.Context, name string) (bool, error) {
 //
 // It implements backend.Backend.
 func (d *Backend) ProjectName(ctx context.Context, name string) (string, error) {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return "", err
+	}
 	var pname string
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -871,7 +906,10 @@ func (d *Backend) ProjectName(ctx context.Context, name string) (string, error) 
 //
 // It implements backend.Backend.
 func (d *Backend) SetHidden(ctx context.Context, name string, hidden bool) error {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return err
+	}
 
 	// An update that matches no row succeeds, so look the repository up
 	// first.
@@ -887,7 +925,10 @@ func (d *Backend) SetHidden(ctx context.Context, name string, hidden bool) error
 // Note: enabling mirror mode requires the repository to have been imported
 // with a remote URL. Use ImportRepository to create a new mirror.
 func (d *Backend) SetMirror(ctx context.Context, name string, mirror bool) error {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return err
+	}
 	rp := filepath.Join(d.repoPath(name))
 
 	return wrapRepoError(d.db.TransactionContext(ctx, func(tx *db.Tx) error {
@@ -953,7 +994,10 @@ func (d *Backend) SetMirror(ctx context.Context, name string, mirror bool) error
 //
 // It implements backend.Backend.
 func (d *Backend) SetDescription(ctx context.Context, name string, desc string) error {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return err
+	}
 	desc = utils.Sanitize(desc)
 	rp := filepath.Join(d.repoPath(name))
 
@@ -975,7 +1019,10 @@ func (d *Backend) SetDescription(ctx context.Context, name string, desc string) 
 //
 // It implements backend.Backend.
 func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) error {
-	name = utils.SanitizeRepo(name)
+	name, err := resolveName(name)
+	if err != nil {
+		return err
+	}
 	rp := filepath.Join(d.repoPath(name))
 
 	var changed bool
@@ -1035,7 +1082,10 @@ func (d *Backend) SetPrivate(ctx context.Context, name string, private bool) err
 //
 // It implements backend.Backend.
 func (d *Backend) SetProjectName(ctx context.Context, repo string, name string) error {
-	repo = utils.SanitizeRepo(repo)
+	repo, err := resolveName(repo)
+	if err != nil {
+		return err
+	}
 	name = utils.Sanitize(name)
 
 	return wrapRepoError(

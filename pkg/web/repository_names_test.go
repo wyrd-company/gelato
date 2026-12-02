@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -105,4 +106,35 @@ func TestHTTPPushLeavesATakenDirectory(t *testing.T) {
 	is.True(errors.Is(err, os.ErrNotExist))
 	_, err = be.Repository(ctx, "taken")
 	is.True(errors.Is(err, proto.ErrRepoNotFound))
+}
+
+// go-get cleans each name up once: the transport form of a repository's name
+// finds it, and a name whose cleanup does not settle finds nothing, for the
+// whole path and for a shorter one.
+func TestGoGetCleansTheNameUpOnce(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+	is.NoErr(be.SetAllowKeyless(ctx, true))
+	owner, err := be.CreateUser(ctx, "owner", proto.UserOptions{})
+	is.NoErr(err)
+	_, err = be.CreateRepository(ctx, "notes", owner, proto.RepositoryOptions{})
+	is.NoErr(err)
+	f := &oracleFixture{ctx: ctx, be: be, router: lfsTestRouter(ctx)}
+
+	for _, path := range []string{"/%s?go-get=1", "/%s/pkg?go-get=1"} {
+		for _, name := range []string{"notes", "notes.git"} {
+			a := f.do(t, oracleRequest{http.MethodGet, path, "", ""}, name, "")
+			if a.code != http.StatusOK || !strings.Contains(a.body, "go-import") || !strings.Contains(a.body, "/notes git ") {
+				t.Errorf("go-get %s: status %d, body %q; want the go-import of notes", fmt.Sprintf(path, name), a.code, a.body)
+			}
+		}
+		// notes/.git/.git is a path inside notes, so go-get answers with
+		// notes for it, as for any path below a repository.
+		for _, name := range []string{"notes.git.git", "notes.git.git.git"} {
+			a := f.do(t, oracleRequest{http.MethodGet, path, "", ""}, name, "")
+			if a.code != http.StatusNotFound || strings.Contains(a.body, "go-import") {
+				t.Errorf("go-get %s: status %d, body %q; want not found", fmt.Sprintf(path, name), a.code, a.body)
+			}
+		}
+	}
 }

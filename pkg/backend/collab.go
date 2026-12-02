@@ -22,7 +22,6 @@ func (d *Backend) AddCollaborator(ctx context.Context, repo string, username str
 		return err
 	}
 
-	repo = utils.SanitizeRepo(repo)
 	r, err := d.Repository(ctx, repo)
 	if err != nil {
 		return err
@@ -30,7 +29,7 @@ func (d *Backend) AddCollaborator(ctx context.Context, repo string, username str
 
 	if err := db.WrapError(
 		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-			return d.store.AddCollabByUsernameAndRepo(ctx, tx, username, repo, level)
+			return d.store.AddCollabByUsernameAndRepo(ctx, tx, username, r.Name(), level)
 		}),
 	); err != nil {
 		if errors.Is(err, db.ErrDuplicateKey) {
@@ -52,7 +51,10 @@ func (d *Backend) AddCollaborator(ctx context.Context, repo string, username str
 //
 // It implements backend.Backend.
 func (d *Backend) Collaborators(ctx context.Context, repo string) ([]string, error) {
-	repo = utils.SanitizeRepo(repo)
+	repo, err := resolveName(repo)
+	if err != nil {
+		return nil, err
+	}
 	var users []models.User
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		// The list is empty for a missing repository, so look it up
@@ -84,7 +86,10 @@ func (d *Backend) IsCollaborator(ctx context.Context, repo string, username stri
 		return -1, false, nil
 	}
 
-	repo = utils.SanitizeRepo(repo)
+	repo, err := resolveName(repo)
+	if err != nil {
+		return -1, false, err
+	}
 	var m models.Collab
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
@@ -101,7 +106,6 @@ func (d *Backend) IsCollaborator(ctx context.Context, repo string, username stri
 //
 // It implements backend.Backend.
 func (d *Backend) RemoveCollaborator(ctx context.Context, repo string, username string) error {
-	repo = utils.SanitizeRepo(repo)
 	r, err := d.Repository(ctx, repo)
 	if err != nil {
 		return err
@@ -114,7 +118,7 @@ func (d *Backend) RemoveCollaborator(ctx context.Context, repo string, username 
 
 	if err := db.WrapError(
 		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-			return d.store.RemoveCollabByUsernameAndRepo(ctx, tx, username, repo)
+			return d.store.RemoveCollabByUsernameAndRepo(ctx, tx, username, r.Name())
 		}),
 	); err != nil {
 		if errors.Is(err, db.ErrRecordNotFound) {

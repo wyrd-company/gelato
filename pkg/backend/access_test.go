@@ -234,14 +234,18 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 	for _, tt := range []struct {
 		request string
 		clean   bool
+		// found is whether the backend's own cleanup of the name it
+		// is given settles on team/repo. A name that one more cleanup
+		// would change again names no repository.
+		found bool
 	}{
-		{"team/repo", false},
-		{"team/repo.git", false},
-		{"/team//repo/", false},
-		{"team/repo/.git", true},
-		{"team/repo/..git", true},
-		{"team/repo/.git/.git", true},
-		{"team/repo.git.git.git", true},
+		{"team/repo", false, true},
+		{"team/repo.git", false, true},
+		{"/team//repo/", false, true},
+		{"team/repo/.git", true, true},
+		{"team/repo/..git", true, true},
+		{"team/repo/.git/.git", true, false},
+		{"team/repo.git.git.git", true, false},
 	} {
 		t.Run(tt.request, func(t *testing.T) {
 			// The SSH commands clean the request before the backend lookup.
@@ -250,10 +254,15 @@ func TestRepositoryAccessForResolvedName(t *testing.T) {
 				name = utils.SanitizeRepo(name)
 			}
 			r, err := s.be.Repository(s.ctx, name)
-			if err != nil {
+			switch {
+			case !tt.found:
+				if !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Fatalf("Repository(%q) = %v, %v; want %v", name, r, err, proto.ErrRepoNotFound)
+				}
+				r = nil
+			case err != nil:
 				t.Fatal(err)
-			}
-			if r.Name() != "team/repo" {
+			case r.Name() != "team/repo":
 				t.Errorf("Repository(%q).Name() = %q, want team/repo", name, r.Name())
 			}
 			for _, call := range []struct {

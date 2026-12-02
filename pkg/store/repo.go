@@ -7,7 +7,9 @@ import (
 	"github.com/wyrd-company/gelato/pkg/db/models"
 )
 
-// RepositoryStore is an interface for managing repositories.
+// RepositoryStore is an interface for managing repositories. A repository
+// is named by the name it is stored under, matched exactly: the backend
+// resolves the name a request gives before it reaches the store.
 type RepositoryStore interface {
 	GetRepoByName(ctx context.Context, h db.Handler, name string) (models.Repo, error)
 	GetAllRepos(ctx context.Context, h db.Handler) ([]models.Repo, error)

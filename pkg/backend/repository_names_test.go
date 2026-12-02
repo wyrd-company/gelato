@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/test"
 	"github.com/wyrd-company/gelato/pkg/utils"
@@ -167,5 +168,81 @@ func TestRepositoriesLeaveOutNamesThatDoNotSettle(t *testing.T) {
 	}
 	if got := test.StoredRepository(t, s.ctx, s.db, "shared.git"); !got.Mirror {
 		t.Errorf("the repository stored as shared.git changed: %+v", got)
+	}
+}
+
+// Every call that names a repository cleans the name up once. A name whose
+// cleanup does not settle names no repository, also for a caller with no
+// access check of its own, such as an admin over NATS: the calls answer as
+// for a missing repository and change nothing.
+func TestRepositoryCallsRefuseNamesThatDoNotSettle(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "shared", proto.RepositoryOptions{Description: "kept", ProjectName: "kept"})
+	collab := s.createTestUser(t, "collab")
+	if err := s.be.AddCollaborator(s.ctx, "shared", collab.Username(), access.ReadOnlyAccess); err != nil {
+		t.Fatal(err)
+	}
+	head := test.CommitToBareRepository(t, s.be.repoPath("shared"), "README.md", "kept")
+	other := s.createTestUser(t, "other")
+
+	for _, name := range []string{"shared.git.git", "shared/.git/.git", "shared.git.git.git", "/shared.git.git/"} {
+		t.Run(name, func(t *testing.T) {
+			check := func(call string, err error) {
+				t.Helper()
+				if !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Errorf("%s(%q) = %v, want %v", call, name, err, proto.ErrRepoNotFound)
+				}
+			}
+			_, err := s.be.Repository(s.ctx, name)
+			check("Repository", err)
+			_, err = s.be.Description(s.ctx, name)
+			check("Description", err)
+			_, err = s.be.ProjectName(s.ctx, name)
+			check("ProjectName", err)
+			_, err = s.be.IsPrivate(s.ctx, name)
+			check("IsPrivate", err)
+			_, err = s.be.IsHidden(s.ctx, name)
+			check("IsHidden", err)
+			_, err = s.be.IsMirror(s.ctx, name)
+			check("IsMirror", err)
+			_, err = s.be.Collaborators(s.ctx, name)
+			check("Collaborators", err)
+			_, _, err = s.be.IsCollaborator(s.ctx, name, collab.Username())
+			check("IsCollaborator", err)
+			check("SetDescription", s.be.SetDescription(s.ctx, name, "changed"))
+			check("SetProjectName", s.be.SetProjectName(s.ctx, name, "changed"))
+			check("SetPrivate", s.be.SetPrivate(s.ctx, name, true))
+			check("SetHidden", s.be.SetHidden(s.ctx, name, true))
+			check("SetMirror", s.be.SetMirror(s.ctx, name, false))
+			check("AddCollaborator", s.be.AddCollaborator(s.ctx, name, other.Username(), access.AdminAccess))
+			check("RemoveCollaborator", s.be.RemoveCollaborator(s.ctx, name, collab.Username()))
+			check("RenameRepository", s.be.RenameRepository(s.ctx, name, "elsewhere"))
+			check("DeleteRepository", s.be.DeleteRepository(s.ctx, name))
+		})
+	}
+
+	r, err := s.be.Repository(s.ctx, "shared")
+	if err != nil {
+		t.Fatalf("shared after the refused calls: %v", err)
+	}
+	if r.Description() != "kept" || r.ProjectName() != "kept" || r.IsPrivate() || r.IsHidden() {
+		t.Errorf("shared changed: description %q, project name %q, private %t, hidden %t",
+			r.Description(), r.ProjectName(), r.IsPrivate(), r.IsHidden())
+	}
+	if collabs, err := s.be.Collaborators(s.ctx, "shared"); err != nil || strings.Join(collabs, " ") != "collab" {
+		t.Errorf("shared's collaborators = %v, %v; want collab", collabs, err)
+	}
+	if got := strings.TrimSpace(test.RunGit(t, s.be.repoPath("shared"), "rev-parse", "refs/heads/main")); got != head {
+		t.Errorf("shared's main = %q, want %s", got, head)
+	}
+	if pathExists(t, s.be.repoPath("elsewhere")) {
+		t.Error("a directory is at elsewhere")
+	}
+
+	// The name, and the forms one cleanup brings to it, still reach it.
+	for _, name := range []string{"shared", "shared.git", "/shared/", "shared.git/"} {
+		if desc, err := s.be.Description(s.ctx, name); err != nil || desc != "kept" {
+			t.Errorf("Description(%q) = %q, %v; want kept", name, desc, err)
+		}
 	}
 }

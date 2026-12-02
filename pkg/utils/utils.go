@@ -27,6 +27,17 @@ func SanitizeRepo(repo string) string {
 	return repo[1:]
 }
 
+// ResolveRepo returns the name a request names a repository by, cleaned up
+// once with SanitizeRepo, and whether that is the name's final form, which a
+// further cleanup leaves unchanged. A name whose cleanup does not settle in
+// one step, such as "api.git.git", names no repository. Clean a request's
+// name once, where the request enters, and look the result up exactly: a
+// second cleanup would let such a name through.
+func ResolveRepo(repo string) (string, bool) {
+	name := SanitizeRepo(repo)
+	return name, SanitizeRepo(name) == name
+}
+
 // Sanitize strips ANSI escape codes from the given string.
 func Sanitize(s string) string {
 	return ansi.Strip(s)

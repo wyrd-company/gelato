@@ -558,3 +558,39 @@ func TestRepoNamesThatNestOrDoNotSettleAreRefused(t *testing.T) {
 		t.Errorf("stored repositories = %q, want %q", got, "mine shared")
 	}
 }
+
+// Over NATS, branch, tag and rename requests clean the repository name up
+// once: the transport form names the repository, and a name whose cleanup
+// does not settle names none.
+func TestRepoRequestsCleanTheNameUpOnce(t *testing.T) {
+	h := newAdminHarness(t)
+	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
+	if resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{"repository": "notes"}); !resp.OK {
+		t.Fatalf("repo.create notes returned error %q", resp.Error)
+	}
+	test.CommitToBareRepository(t, filepath.Join(h.server.cfg.DataPath, "repos", "notes.git"), "README.md", "Notes")
+
+	for _, action := range []string{messages.ActionRepoBranch, messages.ActionRepoTag} {
+		for _, name := range []string{"notes", "notes.git", "/notes.git"} {
+			if resp := h.request(t, admin, adminCert, action, map[string]interface{}{"repository": name, "operation": "list"}); !resp.OK {
+				t.Errorf("%s list %s: error %q, want the list", action, name, resp.Error)
+			}
+		}
+		for _, name := range []string{"notes.git.git", "notes.git.git.git", "notes/.git/.git"} {
+			if resp := h.request(t, admin, adminCert, action, map[string]interface{}{"repository": name, "operation": "list"}); resp.OK {
+				t.Errorf("%s list %s succeeded, want no repository found", action, name)
+			}
+		}
+	}
+	for _, name := range []string{"notes.git.git", "notes.git.git.git"} {
+		if resp := h.request(t, admin, adminCert, messages.ActionRepoRename, map[string]interface{}{"repository": name, "newName": "elsewhere"}); resp.OK {
+			t.Errorf("repo.rename %s succeeded, want no repository found", name)
+		}
+	}
+	if _, err := h.be.Repository(h.ctx, "notes"); err != nil {
+		t.Errorf("notes after the refused renames: %v", err)
+	}
+	if _, err := h.be.Repository(h.ctx, "elsewhere"); err == nil {
+		t.Error("a repository named elsewhere exists")
+	}
+}

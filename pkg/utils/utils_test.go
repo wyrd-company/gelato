@@ -112,3 +112,24 @@ func TestValidRepoNamesAreStable(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRepo(t *testing.T) {
+	for _, tt := range []struct {
+		in, out string
+		ok      bool
+	}{
+		{"api", "api", true},
+		{"api.git", "api", true},
+		{"/team/api.git", "team/api", true},
+		{"team/api/", "team/api", true},
+		{"api.git.git", "api.git", false},
+		{"api/.git/.git", "api/.git/", false},
+		{"api.git.git.git", "api.git.git", false},
+		{"..git", ".", false},
+		{"", "", true},
+	} {
+		if got, ok := ResolveRepo(tt.in); got != tt.out || ok != tt.ok {
+			t.Errorf("ResolveRepo(%q) = %q, %t; want %q, %t", tt.in, got, ok, tt.out, tt.ok)
+		}
+	}
+}

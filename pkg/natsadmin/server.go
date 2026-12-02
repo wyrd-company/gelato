@@ -413,7 +413,9 @@ func (s *Server) repoTag(ctx context.Context, data []byte) (interface{}, error) 
 }
 
 func openRepository(ctx context.Context, be *backend.Backend, name string) (proto.Repository, *git.Repository, error) {
-	repo, err := be.Repository(ctx, strings.TrimSuffix(name, ".git"))
+	// The backend cleans the name up once, as it does every name it is
+	// given, so it is passed as the request gives it.
+	repo, err := be.Repository(ctx, name)
 	if err != nil {
 		return nil, nil, err
 	}

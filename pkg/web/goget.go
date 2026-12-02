@@ -71,18 +71,28 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 		// reaches the repositories it names.
 		user := proto.UserFromContext(ctx)
 		scope, scoped := tokenScope(ctx)
+		var name string
 		for lookups := 0; ; lookups++ {
 			if lookups == maxGoGetLookups {
 				renderNotFound(w, r)
 				return
 			}
-			// The answer names the cleaned-up name, so access is decided
-			// for that name.
-			if _, err := be.Repository(ctx, repo); err == nil {
-				name := utils.SanitizeRepo(repo)
-				if !scoped || slices.Contains(scope, name) {
-					if readable, _ := be.Readable(ctx, name, user); readable != nil {
-						break
+			// Each name is cleaned up once. The whole path already was,
+			// on the way in, so it must be in its final form; a shorter
+			// path is cleaned up here. The answer names that name, so
+			// access is decided for it.
+			var ok bool
+			if lookups == 0 {
+				name, ok = repo, utils.SanitizeRepo(repo) == repo
+			} else {
+				name, ok = utils.ResolveRepo(repo)
+			}
+			if ok {
+				if _, err := be.Repository(ctx, name); err == nil {
+					if !scoped || slices.Contains(scope, name) {
+						if readable, _ := be.Readable(ctx, name, user); readable != nil {
+							break
+						}
 					}
 				}
 			}
@@ -100,7 +110,7 @@ func GoGetHandler(w http.ResponseWriter, r *http.Request) {
 			Config     *config.Config
 			ImportRoot string
 		}{
-			Repo:       utils.SanitizeRepo(repo),
+			Repo:       name,
 			Config:     cfg,
 			ImportRoot: importRoot.Host,
 		}); err != nil {
