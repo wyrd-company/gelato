@@ -103,7 +103,7 @@ func ValidateRepositoryRemotes(ctx context.Context, path string, policy ssrf.Git
 			return nil, fmt.Errorf("remote %q: no URL configured", name)
 		}
 		for _, u := range urls {
-			v, err := ssrf.ValidateGitRemote(u, policy)
+			v, err := ssrf.ValidateGitRemote(ctx, u, policy)
 			if err != nil {
 				return nil, fmt.Errorf("remote %q: %w", name, err)
 			}
@@ -186,8 +186,8 @@ func configValues(ctx context.Context, path, key string) ([]string, error) {
 // refusal to the error the user sees: unauthorized, when only a server admin
 // may name an ssh host, or not a usable remote. The result must be rendered
 // with RemoteGitEnv and applied to the clone.
-func validateImportRemote(remote string, policy ssrf.GitRemotePolicy) (ssrf.ValidatedGitRemote, error) {
-	v, err := ssrf.ValidateGitRemote(remote, policy)
+func validateImportRemote(ctx context.Context, remote string, policy ssrf.GitRemotePolicy) (ssrf.ValidatedGitRemote, error) {
+	v, err := ssrf.ValidateGitRemote(ctx, remote, policy)
 	switch {
 	case errors.Is(err, ssrf.ErrSSHRequiresAdmin):
 		return ssrf.ValidatedGitRemote{}, proto.ErrUnauthorized

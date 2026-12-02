@@ -1,6 +1,7 @@
 package ssrf
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -156,7 +157,7 @@ func TestValidateGitRemotePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v, err := ValidateGitRemote(tt.remote, tt.policy)
+			v, err := ValidateGitRemote(context.Background(), tt.remote, tt.policy)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("error = %v, want %v", err, tt.wantErr)

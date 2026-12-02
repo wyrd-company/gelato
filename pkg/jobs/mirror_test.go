@@ -3,9 +3,13 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wyrd-company/gelato/pkg/lfs"
 
 	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/backend"
@@ -306,6 +312,190 @@ func TestMirrorSyncStopsAtTheTimeLimit(t *testing.T) {
 	}
 }
 
+// stallLookups makes remote hostnames resolve, for the rest of the test,
+// with a lookup that never answers: it returns only when its context ends.
+// It returns a function that counts the lookups made.
+func stallLookups(t *testing.T) func() int {
+	t.Helper()
+
+	var mu sync.Mutex
+	n := 0
+	testDone := make(chan struct{})
+	restore := ssrf.SetLookupHostForTesting(func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+		mu.Lock()
+		n++
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-testDone:
+			return nil, errors.New("the test ended")
+		}
+	})
+	t.Cleanup(func() {
+		close(testDone)
+		restore()
+	})
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// stallLFS makes the backend's LFS clients, for the rest of the test, reach
+// an https server that accepts each request and never answers it until the
+// request is given up or the test ends. It returns a function that counts
+// the requests the server has received.
+func stallLFS(t *testing.T) func() int {
+	t.Helper()
+
+	received := make(chan struct{}, 100)
+	testDone := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		received <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-testDone:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Cleanups run last first: the handlers return before the server closes.
+	t.Cleanup(func() { close(testDone) })
+
+	transport := srv.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	client := &http.Client{Transport: transport}
+	t.Cleanup(backend.SetLFSClientForTesting(func(e lfs.Endpoint) lfs.Client { return lfs.NewHTTPClient(e, client) }))
+	return func() int { return len(received) }
+}
+
+// TestMirrorSyncTimeLimitCoversRemoteChecks checks that the time limit
+// starts before a mirror sync checks its remotes and its LFS endpoint: a
+// sync whose hostname lookup never answers stops at remote_fetch.timeout and
+// logs why, and the pass finishes.
+func TestMirrorSyncTimeLimitCoversRemoteChecks(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	root := t.TempDir()
+	head := test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "1s")
+	h := newMirrorHarness(t)
+	var logs syncBuffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	lookups := stallLookups(t)
+
+	owner := certificateUser("user:certwriter", "access-level:read-write")
+	h.mirror(t, "remote-lookup", owner, [2]string{"origin", "https://stalled.example/x.git"})
+	lfsPath := h.mirror(t, "lfs-lookup", owner, [2]string{"origin", "ssh://git@" + srv.Addr + "/source.git"})
+	test.RunGit(t, lfsPath, "config", "lfs.url", "https://stalled.example/x.git/info/lfs")
+
+	done := make(chan struct{})
+	go func() {
+		h.sync()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("mirror sync pass did not finish within a minute")
+	}
+
+	if n := lookups(); n < 2 {
+		t.Fatalf("%d hostname lookups, want one for the remote and one for the LFS endpoint", n)
+	}
+	for _, want := range []string{
+		"mirror sync stopped at the time limit while checking its remotes",
+		"mirror sync stopped at the time limit while fetching lfs objects",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log does not say %q:\n%s", want, logs.String())
+		}
+	}
+	if got := strings.TrimSpace(test.RunGit(t, lfsPath, "for-each-ref", "--format=%(objectname)", "refs/heads/main")); got != head {
+		t.Errorf("main after sync = %q, want %s: the fetch comes before the LFS endpoint check", got, head)
+	}
+}
+
+// TestMirrorSyncLFSFetchStopsAtTheTimeLimit checks that a mirror sync whose
+// LFS server accepts the request and then stalls stops at
+// remote_fetch.timeout and logs why, after fetching the refs, for a mirror
+// owned by a server admin and one with no owning user.
+func TestMirrorSyncLFSFetchStopsAtTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	root := t.TempDir()
+	files := map[string]string{}
+	for i := range 3 {
+		content := fmt.Sprintf("stalled object %d\n", i)
+		sum := sha256.Sum256([]byte(content))
+		files[fmt.Sprintf("object-%d.bin", i)] = fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%x\nsize %d\n", sum, len(content))
+	}
+	head := test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), files)
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "2s")
+	h := newMirrorHarness(t)
+	if !h.cfg.LFS.Enabled {
+		t.Fatal("LFS is off, want it on")
+	}
+	var logs syncBuffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	requests := stallLFS(t)
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for kind, owner := range map[string]proto.User{
+		"admin": admin,
+		"none":  certificateUser("user:certwriter", "access-level:read-write"),
+	} {
+		path := h.mirror(t, "lfs-"+kind, owner, [2]string{"origin", "ssh://git@" + srv.Addr + "/source.git"})
+		test.RunGit(t, path, "config", "lfs.url", "https://1.1.1.1/source.git/info/lfs")
+		paths = append(paths, path)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		h.sync()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("mirror sync pass did not finish within a minute")
+	}
+
+	if n := requests(); n < len(paths) {
+		t.Fatalf("the LFS server got %d requests, want at least %d: the test proves nothing", n, len(paths))
+	}
+	if n := strings.Count(logs.String(), "mirror sync stopped at the time limit while fetching lfs objects"); n != len(paths) {
+		t.Errorf("logged %d syncs stopped while fetching LFS objects, want %d:\n%s", n, len(paths), logs.String())
+	}
+	for _, path := range paths {
+		if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "--format=%(objectname)", "refs/heads/main")); got != head {
+			t.Errorf("%s main after sync = %q, want %s", filepath.Base(path), got, head)
+		}
+	}
+}
+
 // syncBuffer is a bytes.Buffer that the mirror job's workers may write to
 // at once.
 type syncBuffer struct {
@@ -486,7 +676,7 @@ func TestMirrorSyncPinsTheCheckedAddress(t *testing.T) {
 		if !slices.Contains(c.Args, "origin") {
 			t.Errorf("git %v for %s does not name the remote", c.Args, remote)
 		}
-		v, err := ssrf.ValidateGitRemote(remote, ssrf.GitRemotePolicy{})
+		v, err := ssrf.ValidateGitRemote(context.Background(), remote, ssrf.GitRemotePolicy{})
 		if err != nil || len(v.Config) == 0 {
 			t.Fatalf("no pin for %s: %v", remote, err)
 		}

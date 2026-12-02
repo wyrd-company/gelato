@@ -63,7 +63,7 @@ func TestValidateImportRemote(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v, err := validateImportRemote(tt.remote, tt.policy)
+			v, err := validateImportRemote(context.Background(), tt.remote, tt.policy)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("validateImportRemote(%q) error = %v, want %v", tt.remote, err, tt.wantErr)
@@ -292,7 +292,7 @@ func TestRemoteErrorsOmitUserInformation(t *testing.T) {
 		"[alice:secret-word@allowed.example]x:repo",
 		"[alice!secret-word@allowed.example]:repo",
 	} {
-		_, err := validateImportRemote(remote, ssrf.GitRemotePolicy{AllowAnySSHHost: true})
+		_, err := validateImportRemote(context.Background(), remote, ssrf.GitRemotePolicy{AllowAnySSHHost: true})
 		if err == nil || strings.Contains(err.Error(), "secret-word") || strings.Contains(err.Error(), "alice") {
 			t.Errorf("validateImportRemote(%q) = %v, want an error without the user information", remote, err)
 		}

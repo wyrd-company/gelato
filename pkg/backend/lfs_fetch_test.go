@@ -240,7 +240,7 @@ func TestImportLFSEndpoint(t *testing.T) {
 		{"internal endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "https://127.0.0.1/x.git"}, "", proto.ErrInvalidRemote},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, ep, err := importLFSEndpoint(tt.remote, tt.opts, admin)
+			_, ep, err := importLFSEndpoint(context.Background(), tt.remote, tt.opts, admin)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("importLFSEndpoint() error = %v, want %v", err, tt.wantErr)

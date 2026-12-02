@@ -138,17 +138,42 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	}
 
 	remote = utils.Sanitize(remote)
+
+	// The import runs on the backend's context rather than the caller's, so
+	// a dropped session does not leave a half-cloned repository behind.
+	ctx := proto.WithUserContext(d.ctx, user)
+	ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: remote, Mirror: opts.Mirror})
+
+	// The time limit holds a remote that accepts the connection and then
+	// stalls from holding the caller's SSH session, or the NATS admin
+	// subscriber, which handles one request at a time. It starts before
+	// anything reaches the network: the checks of the remote and the LFS
+	// endpoint look hostnames up.
+	limit := d.cfg.RemoteFetch.Limit()
+	fetchCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	logRemote := redactRemote(remote)
+	// stopped returns the error the caller gets for err once the time limit
+	// has passed, and err otherwise.
+	stopped := func(err error) error {
+		if !errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			return err
+		}
+		d.logger.Error("import stopped at the time limit", "name", name, "remote", logRemote, "limit", limit)
+		return fmt.Errorf("%w after %s", proto.ErrImportTimedOut, limit)
+	}
+
 	policy := RemotePolicy(d.cfg, user)
-	v, err := validateImportRemote(remote, policy)
+	v, err := validateImportRemote(fetchCtx, remote, policy)
 	if err != nil {
-		return nil, err
+		return nil, stopped(err)
 	}
 
 	imp := importSpec{
 		name:      name,
 		path:      d.repoPath(name),
 		remote:    remote,
-		logRemote: redactRemote(remote),
+		logRemote: logRemote,
 		opts:      opts,
 	}
 
@@ -157,9 +182,9 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	// the import. The endpoint is worked out before anything is created, and
 	// an import that asks for LFS objects from an endpoint the server cannot
 	// fetch from is refused rather than imported without them.
-	imp.lfsEndpoint, imp.lfs, err = importLFSEndpoint(remote, opts, policy)
+	imp.lfsEndpoint, imp.lfs, err = importLFSEndpoint(fetchCtx, remote, opts, policy)
 	if err != nil {
-		return nil, err
+		return nil, stopped(err)
 	}
 
 	// Claiming the directory is what stops two imports of one name from
@@ -173,32 +198,17 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		if rerr := os.RemoveAll(imp.path); rerr != nil {
 			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", imp.path)
 		}
-		return nil, err
+		return nil, stopped(err)
 	}
 
 	d.logger.Info("importing repository", "name", name, "remote", imp.logRemote, "path", imp.path)
 
-	// The import runs on the backend's context rather than the caller's, so
-	// a dropped session does not leave a half-cloned repository behind.
-	ctx := proto.WithUserContext(d.ctx, user)
-	ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: remote, Mirror: opts.Mirror})
-
-	// The time limit holds a remote that accepts the connection and then
-	// stalls from holding the caller's SSH session, or the NATS admin
-	// subscriber, which handles one request at a time.
-	limit := d.cfg.RemoteFetch.Limit()
-	fetchCtx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
 	r, err := d.importRepository(ctx, fetchCtx, user, imp)
 	if err != nil {
-		if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
-			d.logger.Error("import stopped at the time limit", "name", name, "remote", imp.logRemote, "limit", limit)
-			return nil, fmt.Errorf("%w after %s", proto.ErrImportTimedOut, limit)
-		}
 		// The cause is logged where it happened. The caller gets a fixed
 		// message: the git error would say whether a host and port answered
 		// and what answered.
-		return nil, proto.ErrImportFailed
+		return nil, stopped(proto.ErrImportFailed)
 	}
 
 	return r, nil
@@ -1052,7 +1062,7 @@ func readOneline(path string) (string, error) {
 // can be fetched from: with --lfs, an http or https remote gives one under
 // the remote's URL and a git:// remote gives the https one; an ssh remote
 // gives none.
-func importLFSEndpoint(remote string, opts proto.RepositoryOptions, policy ssrf.GitRemotePolicy) (string, lfs.Endpoint, error) {
+func importLFSEndpoint(ctx context.Context, remote string, opts proto.RepositoryOptions, policy ssrf.GitRemotePolicy) (string, lfs.Endpoint, error) {
 	var raw string
 	switch {
 	case opts.LFSEndpoint != "":
@@ -1061,7 +1071,7 @@ func importLFSEndpoint(remote string, opts proto.RepositoryOptions, policy ssrf.
 		if u, err := url.Parse(opts.LFSEndpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			return "", nil, proto.ErrUnsupportedLFSEndpoint
 		}
-		if _, err := validateImportRemote(opts.LFSEndpoint, policy); err != nil {
+		if _, err := validateImportRemote(ctx, opts.LFSEndpoint, policy); err != nil {
 			return "", nil, err
 		}
 		raw = opts.LFSEndpoint

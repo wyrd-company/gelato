@@ -123,20 +123,20 @@ func TestValidateGitRemote(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ValidateGitRemote(tt.remote, anySSH)
+			got, err := ValidateGitRemote(context.Background(), tt.remote, anySSH)
 
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("ValidateGitRemote(%q) error = %v, want %v", tt.remote, err, tt.wantErr)
+					t.Fatalf("ValidateGitRemote(context.Background(), %q) error = %v, want %v", tt.remote, err, tt.wantErr)
 				}
 				return
 			}
 
 			if err != nil {
-				t.Fatalf("ValidateGitRemote(%q) unexpected error: %v", tt.remote, err)
+				t.Fatalf("ValidateGitRemote(context.Background(), %q) unexpected error: %v", tt.remote, err)
 			}
 			if got.Transport != tt.transport {
-				t.Errorf("ValidateGitRemote(%q) transport = %v, want %v", tt.remote, got.Transport, tt.transport)
+				t.Errorf("ValidateGitRemote(context.Background(), %q) transport = %v, want %v", tt.remote, got.Transport, tt.transport)
 			}
 		})
 	}
@@ -149,7 +149,7 @@ func TestValidateGitRemoteResolvesHostnames(t *testing.T) {
 		t.Skip("requires DNS")
 	}
 
-	v, err := ValidateGitRemote("https://github.com/charmbracelet/soft-serve.git", anySSH)
+	v, err := ValidateGitRemote(context.Background(), "https://github.com/charmbracelet/soft-serve.git", anySSH)
 	if err != nil {
 		t.Fatalf("public hostname rejected: %v", err)
 	}
@@ -188,15 +188,15 @@ func TestValidateGitRemoteChecksEveryResolvedAddress(t *testing.T) {
 
 	for host := range answers {
 		for _, remote := range []string{"https://" + host + "/x.git", "git://" + host + "/x.git"} {
-			v, err := ValidateGitRemote(remote, GitRemotePolicy{})
+			v, err := ValidateGitRemote(context.Background(), remote, GitRemotePolicy{})
 			if host == "public.test" {
 				if err != nil || len(v.Config) == 0 {
-					t.Errorf("ValidateGitRemote(%q) = %+v, %v; want it accepted and pinned", remote, v, err)
+					t.Errorf("ValidateGitRemote(context.Background(), %q) = %+v, %v; want it accepted and pinned", remote, v, err)
 				}
 				continue
 			}
 			if !errors.Is(err, ErrPrivateIP) {
-				t.Errorf("ValidateGitRemote(%q) error = %v, want %v", remote, err, ErrPrivateIP)
+				t.Errorf("ValidateGitRemote(context.Background(), %q) error = %v, want %v", remote, err, ErrPrivateIP)
 			}
 		}
 	}
@@ -375,18 +375,18 @@ func TestValidateGitRemoteErrorsOmitResolverDetail(t *testing.T) {
 		"https://does-not-exist.invalid/x.git",
 		"git://does-not-exist.invalid/x.git",
 	} {
-		_, err := ValidateGitRemote(remote, anySSH)
+		_, err := ValidateGitRemote(context.Background(), remote, anySSH)
 		if !errors.Is(err, ErrInvalidURL) {
-			t.Fatalf("ValidateGitRemote(%q) error = %v, want ErrInvalidURL", remote, err)
+			t.Fatalf("ValidateGitRemote(context.Background(), %q) error = %v, want ErrInvalidURL", remote, err)
 		}
 		if got, want := err.Error(), "invalid URL: cannot resolve hostname"; got != want {
-			t.Errorf("ValidateGitRemote(%q) error = %q, want %q", remote, got, want)
+			t.Errorf("ValidateGitRemote(context.Background(), %q) error = %q, want %q", remote, got, want)
 		}
 	}
 
 	// A URL Go cannot parse gives the typed error and a fixed reason, not
 	// the parser's own message.
-	_, err := ValidateGitRemote("http://a{b@127.0.0.1:8080/", anySSH)
+	_, err := ValidateGitRemote(context.Background(), "http://a{b@127.0.0.1:8080/", anySSH)
 	if !errors.Is(err, ErrInvalidURL) {
 		t.Fatalf("unparseable remote error = %v, want ErrInvalidURL", err)
 	}

@@ -179,6 +179,41 @@ func TestPushUpdatedRefStopsAtTheTimeLimit(t *testing.T) {
 	}
 }
 
+// TestPushUpdatedRefTimeLimitCoversRemoteCheck checks that the time limit
+// starts before a remote push checks its remote: a push whose hostname
+// lookup never answers stops at remote_push.timeout, for repositories owned
+// by a database user and by no user.
+func TestPushUpdatedRefTimeLimitCoversRemoteCheck(t *testing.T) {
+	t.Setenv("GELATO_REMOTE_PUSH_ENABLED", "true")
+	t.Setenv("GELATO_REMOTE_PUSH_TIMEOUT", "1s")
+	be, _ := newImportBackend(t)
+	lookups := stallLookups(t)
+
+	for kind, owner := range importers(t, be, false) {
+		t.Run(kind, func(t *testing.T) {
+			name := "lookup-" + strings.ReplaceAll(kind, " ", "-")
+			head := repositoryWithRemote(t, be, name, owner, "https://stalled.example/x.git")
+
+			done := make(chan error, 1)
+			go func() {
+				done <- be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head})
+			}()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("push whose remote check never finishes did not return within 30s")
+			}
+			if lookups() == 0 {
+				t.Fatal("the push did not look the hostname up, so the test proves nothing")
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (1s)") {
+				t.Errorf("push error = %v, want it stopped at remote_push.timeout (1s)", err)
+			}
+		})
+	}
+}
+
 // TestPushUpdatedRefRefusesRewrittenRemote checks that a remote push is
 // refused, before anything connects, when a pushInsteadOf rule in the
 // repository's configuration would rewrite the URL it pushes to.

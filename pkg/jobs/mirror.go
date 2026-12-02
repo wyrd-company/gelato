@@ -66,9 +66,12 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 				wq.Add(name, func() {
 					repo := repo
 
-					// The sync, its LFS objects included, stops at the
-					// time limit, so a remote that accepts the connection
-					// and then stalls does not hold a worker.
+					// The sync stops at the time limit, so a remote that
+					// accepts the connection and then stalls does not hold
+					// a worker. The limit covers everything that reaches
+					// the network: the checks of the remotes and the LFS
+					// endpoint, which look hostnames up, the fetches and
+					// the LFS objects.
 					limit := cfg.RemoteFetch.Limit()
 					syncCtx, cancel := context.WithTimeout(ctx, limit)
 					defer cancel()
@@ -78,13 +81,17 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 					// from those remotes by name only. A remote that
 					// cannot be checked is not fetched from.
 					policy := b.RepositoryRemotePolicy(ctx, repo)
-					mirrorSync, err := backend.PrepareMirrorSync(ctx, r.Path, policy)
+					mirrorSync, err := backend.PrepareMirrorSync(syncCtx, r.Path, policy)
 					if err != nil {
+						if errors.Is(syncCtx.Err(), context.DeadlineExceeded) {
+							logger.Error("mirror sync stopped at the time limit while checking its remotes", "repo", name, "limit", limit, "err", err)
+							return
+						}
 						logger.Warn("skipping mirror sync: remote not allowed", "repo", name, "err", err)
 						return
 					}
 
-					syncEnv, err := backend.RemoteGitEnv(ctx, cfg, r.Path, mirrorSync.Remotes...)
+					syncEnv, err := backend.RemoteGitEnv(syncCtx, cfg, r.Path, mirrorSync.Remotes...)
 					if err != nil {
 						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
 						return

@@ -156,7 +156,7 @@ func TestRemoteGitEnvKeepsRedirectsOff(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	remote, err := ssrf.ValidateGitRemote("https://1.1.1.1/x.git", ssrf.GitRemotePolicy{})
+	remote, err := ssrf.ValidateGitRemote(context.Background(), "https://1.1.1.1/x.git", ssrf.GitRemotePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestRemoteGitEnvKeepsThePinnedAddress(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	remote, err := ssrf.ValidateGitRemote("https://pinned.example/x.git", ssrf.GitRemotePolicy{})
+	remote, err := ssrf.ValidateGitRemote(context.Background(), "https://pinned.example/x.git", ssrf.GitRemotePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}

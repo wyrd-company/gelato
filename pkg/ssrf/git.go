@@ -105,7 +105,9 @@ func GitEnv(remotes ...ValidatedGitRemote) []string {
 // ssh remotes are not checked against address ranges: git authenticates to
 // them with the server's own client key, so which hosts they may name is the
 // operator's policy, applied here from policy.
-func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemote, error) {
+//
+// Looking up a hostname stops when ctx ends; the remote is then refused.
+func ValidateGitRemote(ctx context.Context, remote string, policy GitRemotePolicy) (ValidatedGitRemote, error) {
 	if remote == "" {
 		return ValidatedGitRemote{}, ErrInvalidURL
 	}
@@ -136,7 +138,7 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 		case GitTransportSSH:
 			return validateSSHTarget(target, policy)
 		default:
-			return validateGitDaemonTarget(remote, target)
+			return validateGitDaemonTarget(ctx, remote, target)
 		}
 	}
 
@@ -149,7 +151,7 @@ func ValidateGitRemote(remote string, policy GitRemotePolicy) (ValidatedGitRemot
 
 	switch u.Scheme {
 	case "http", "https":
-		addr, err := validateRemoteHost(u.Hostname())
+		addr, err := validateRemoteHost(ctx, u.Hostname())
 		if err != nil {
 			return ValidatedGitRemote{}, err
 		}
@@ -207,12 +209,12 @@ func validateSSHTarget(target gitTarget, policy GitRemotePolicy) (ValidatedGitRe
 
 // validateGitDaemonTarget checks a git:// remote's host against address
 // ranges and pins a hostname to the address that was checked.
-func validateGitDaemonTarget(remote string, target gitTarget) (ValidatedGitRemote, error) {
+func validateGitDaemonTarget(ctx context.Context, remote string, target gitTarget) (ValidatedGitRemote, error) {
 	port := normalizePort(target.port, "9418")
 	if port == "0" {
 		return ValidatedGitRemote{}, fmt.Errorf("%w: invalid port", ErrInvalidURL)
 	}
-	addr, err := validateRemoteHost(target.host)
+	addr, err := validateRemoteHost(ctx, target.host)
 	if err != nil {
 		return ValidatedGitRemote{}, err
 	}
@@ -256,8 +258,8 @@ func SetLookupHostForTesting(lookup func(ctx context.Context, host string) ([]ne
 }
 
 // validateRemoteHost checks that a remote host is on a public address and
-// returns the address to pin.
-func validateRemoteHost(host string) (netip.Addr, error) {
+// returns the address to pin. A lookup stops when ctx ends.
+func validateRemoteHost(ctx context.Context, host string) (netip.Addr, error) {
 	if host == "" {
 		return netip.Addr{}, fmt.Errorf("%w: missing hostname", ErrInvalidURL)
 	}
@@ -283,7 +285,7 @@ func validateRemoteHost(host string) (netip.Addr, error) {
 	// The resolver's message names the server's DNS resolver, which is not
 	// the caller's to know. The fixed reason still tells them to check the
 	// hostname.
-	ips, err := lookupRemoteHost(context.Background(), host)
+	ips, err := lookupRemoteHost(ctx, host)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("%w: cannot resolve hostname", ErrInvalidURL)
 	}

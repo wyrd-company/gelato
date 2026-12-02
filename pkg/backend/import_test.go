@@ -727,7 +727,7 @@ func resolveHostsTo(t *testing.T, addr string) {
 // failing the test unless there is at least one.
 func wantPins(t *testing.T, remote string) []ssrf.GitConfigEntry {
 	t.Helper()
-	v, err := ssrf.ValidateGitRemote(remote, ssrf.GitRemotePolicy{})
+	v, err := ssrf.ValidateGitRemote(context.Background(), remote, ssrf.GitRemotePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}

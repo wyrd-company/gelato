@@ -218,12 +218,30 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	remote := remotes[0]
 
+	// remote_push.timeout bounds the whole push: the check of the remote,
+	// which looks its hostname up, the wait for a mirror sync and the push
+	// itself. At the limit the push's whole git process group is stopped,
+	// ssh included, so a remote that accepts the connection and then stalls
+	// cannot keep the push running.
+	pushCtx := ctx
+	if d.cfg.RemotePush.Timeout > 0 {
+		var cancel context.CancelFunc
+		pushCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
+		defer cancel()
+	}
+	stopped := func(err error) error {
+		if errors.Is(pushCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s): %w", d.cfg.RemotePush.Timeout, pushCtx.Err())
+		}
+		return err
+	}
+
 	// The push goes to the remote's stored URLs, which may predate the check
 	// at import, so check them, and push only with the environment the check
 	// depends on.
-	checked, err := ValidateRepositoryRemotes(ctx, r.Path, d.RepositoryRemotePolicy(ctx, repo), true, remote)
+	checked, err := ValidateRepositoryRemotes(pushCtx, r.Path, d.RepositoryRemotePolicy(ctx, repo), true, remote)
 	if err != nil {
-		return fmt.Errorf("remote push: %w", err)
+		return stopped(fmt.Errorf("remote push: %w", err))
 	}
 
 	refspec := arg.RefName + ":" + arg.RefName
@@ -236,35 +254,21 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	// starts with a dash.
 	args := []string{"push", "--", remote, refspec}
 
-	env, err := RemoteGitEnv(ctx, d.cfg, r.Path, checked...)
+	env, err := RemoteGitEnv(pushCtx, d.cfg, r.Path, checked...)
 	if err != nil {
-		return err
-	}
-
-	// remote_push.timeout bounds the whole push, the wait for a mirror sync
-	// included. At the limit the push's whole git process group is stopped,
-	// ssh included, so a remote that accepts the connection and then stalls
-	// cannot keep the push running.
-	pushCtx := ctx
-	if d.cfg.RemotePush.Timeout > 0 {
-		var cancel context.CancelFunc
-		pushCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
-		defer cancel()
+		return stopped(err)
 	}
 
 	// A push updates the remote's tracking refs, so it waits for a mirror
 	// sync of the repository, which may prune them, to finish.
 	release, err := waitForRepository(pushCtx, r.Path)
 	if err != nil {
-		return fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err)
+		return stopped(fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err))
 	}
 	defer release()
 
 	if _, err := runRemoteGit(pushCtx, r.Path, env, args...); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s): %w", d.cfg.RemotePush.Timeout, err)
-		}
-		return fmt.Errorf("remote push: %w", err)
+		return stopped(fmt.Errorf("remote push: %w", err))
 	}
 
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{

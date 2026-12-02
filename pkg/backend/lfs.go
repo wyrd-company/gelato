@@ -19,6 +19,15 @@ import (
 // newLFSClient makes the client for an LFS endpoint. Tests replace it.
 var newLFSClient = lfs.NewClient
 
+// SetLFSClientForTesting makes the backend build its LFS clients with build
+// until the returned function is called. It lets tests in other packages
+// serve LFS objects from a local server.
+func SetLFSClientForTesting(build func(lfs.Endpoint) lfs.Client) (restore func()) {
+	orig := newLFSClient
+	newLFSClient = build
+	return func() { newLFSClient = orig }
+}
+
 // FetchMirrorLFSObjects fetches the LFS objects repo is missing from the LFS
 // endpoint recorded in its configuration. It does nothing when LFS is off or
 // the repository has no endpoint. The endpoint may predate the check at
@@ -41,7 +50,7 @@ func (d *Backend) FetchMirrorLFSObjects(ctx context.Context, repo proto.Reposito
 		return nil
 	}
 
-	if _, err := ssrf.ValidateGitRemote(endpoint, policy); err != nil {
+	if _, err := ssrf.ValidateGitRemote(ctx, endpoint, policy); err != nil {
 		return fmt.Errorf("lfs endpoint not allowed: %w", err)
 	}
 	rules, err := urlRewriteRules(ctx, r.Path)

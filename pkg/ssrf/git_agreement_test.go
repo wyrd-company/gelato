@@ -275,7 +275,7 @@ func TestValidateGitRemoteAgreesWithGit(t *testing.T) {
 
 	for _, remote := range gitRemoteCandidates {
 		t.Run(remote, func(t *testing.T) {
-			v, err := ValidateGitRemote(remote, anySSH)
+			v, err := ValidateGitRemote(context.Background(), remote, anySSH)
 			if err != nil {
 				return
 			}
@@ -318,9 +318,9 @@ func TestGitDaemonPinIsUsedByGit(t *testing.T) {
 			}
 			t.Cleanup(func() { lookupRemoteHost = orig })
 
-			v, err := ValidateGitRemote(tc.remote, GitRemotePolicy{})
+			v, err := ValidateGitRemote(context.Background(), tc.remote, GitRemotePolicy{})
 			if err != nil {
-				t.Fatalf("ValidateGitRemote(%q) = %v", tc.remote, err)
+				t.Fatalf("ValidateGitRemote(context.Background(), %q) = %v", tc.remote, err)
 			}
 			r := probe.target(t, tc.remote, GitEnv(v)...)
 			if r.outcome != probeConnected {
@@ -333,7 +333,7 @@ func TestGitDaemonPinIsUsedByGit(t *testing.T) {
 	}
 
 	// An IP literal is the address that was checked, so it needs no pin.
-	v, err := ValidateGitRemote("git://1.1.1.1/repo.git", GitRemotePolicy{})
+	v, err := ValidateGitRemote(context.Background(), "git://1.1.1.1/repo.git", GitRemotePolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/test"
 )
 
@@ -229,5 +231,77 @@ func TestImportRepositoryLFSFetchStopsAtTheTimeLimit(t *testing.T) {
 				t.Errorf("LFS storage after a stopped import: %d entries, want none", len(entries))
 			}
 		})
+	}
+}
+
+// stallLookups makes remote hostnames resolve, for the rest of the test,
+// with a lookup that never answers: it returns only when its context ends.
+// It returns a function that counts the lookups made.
+func stallLookups(t *testing.T) func() int {
+	t.Helper()
+
+	var mu sync.Mutex
+	n := 0
+	testDone := make(chan struct{})
+	restore := ssrf.SetLookupHostForTesting(func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+		mu.Lock()
+		n++
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-testDone:
+			return nil, errors.New("the test ended")
+		}
+	})
+	t.Cleanup(func() {
+		close(testDone)
+		restore()
+	})
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n
+	}
+}
+
+// TestImportRepositoryTimeLimitCoversRemoteChecks checks that the time limit
+// starts before the import checks its remote and LFS endpoint: an import
+// whose hostname lookup never answers stops at remote_fetch.timeout with the
+// timeout error and leaves nothing behind, for importers of both kinds,
+// admins and not.
+func TestImportRepositoryTimeLimitCoversRemoteChecks(t *testing.T) {
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "1s")
+	be, _ := newImportBackend(t)
+	lookups := stallLookups(t)
+
+	for _, admin := range []bool{true, false} {
+		for kind, user := range importers(t, be, admin) {
+			for _, tc := range []struct {
+				name, remote string
+				opts         proto.RepositoryOptions
+			}{
+				{"remote", "https://stalled.example/x.git", proto.RepositoryOptions{}},
+				{"lfs endpoint", "https://1.1.1.1/x.git", proto.RepositoryOptions{LFSEndpoint: "https://stalled.example/x.git"}},
+			} {
+				t.Run(fmt.Sprintf("%s admin=%t %s", kind, admin, tc.name), func(t *testing.T) {
+					name := strings.NewReplacer(" ", "-", "=", "-").Replace(fmt.Sprintf("lookup-%s-admin=%t-%s", kind, admin, tc.name))
+					before := lookups()
+					_, err := importWithin(t, 30*time.Second, be, name, user, tc.remote, tc.opts)
+					if lookups() == before {
+						t.Fatal("the import did not look the hostname up, so the test proves nothing")
+					}
+					if !errors.Is(err, proto.ErrImportTimedOut) || err.Error() != "import timed out after 1s" {
+						t.Errorf("import error = %v, want %q", err, "import timed out after 1s")
+					}
+					if _, err := be.Repository(context.Background(), name); !errors.Is(err, proto.ErrRepoNotFound) {
+						t.Errorf("repository after a stopped import: %v, want %v", err, proto.ErrRepoNotFound)
+					}
+					if _, err := os.Stat(be.repoPath(name)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("repository directory after a stopped import: %v, want it absent", err)
+					}
+				})
+			}
+		}
 	}
 }
