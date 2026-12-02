@@ -64,11 +64,15 @@ func ValidateUsername(username string) error {
 
 // ValidateRepo returns an error if the given repository name cannot name a
 // new repository. SanitizeRepo must leave the name unchanged, so it is the
-// one form every request for the repository reduces to, and no segment may
-// end in ".git", in any letter case: every repository's directory ends in
-// ".git", so such a name would place the repository inside another one's
-// directory, or reach another repository's on a file system that ignores
-// letter case.
+// one form every request for the repository reduces to: a final ".git",
+// which the cleanup removes, or a name such as "api.git.git" that a second
+// cleanup would change again, is refused. No segment before the last may end
+// in ".git", in any letter case: every repository's directory ends in ".git",
+// so such a name would place the repository inside another one's directory,
+// also on a file system that ignores letter case. The last segment may end
+// in a ".git" spelled in other letters, such as "manual.GIT", which the
+// cleanup leaves alone: its directory, "manual.GIT.git", sits beside every
+// other repository's.
 func ValidateRepo(repo string) error {
 	if repo == "" {
 		return fmt.Errorf("repo cannot be empty")
@@ -84,9 +88,10 @@ func ValidateRepo(repo string) error {
 		return fmt.Errorf("repo cannot have empty, '.' or '..' path segments, a slash at either end, or a .git suffix")
 	}
 
-	for _, segment := range strings.Split(repo, "/") {
+	segments := strings.Split(repo, "/")
+	for _, segment := range segments[:len(segments)-1] {
 		if strings.HasSuffix(strings.ToLower(segment), ".git") {
-			return fmt.Errorf("repo path segments cannot end in .git")
+			return fmt.Errorf("repo path segments before the last cannot end in .git")
 		}
 	}
 

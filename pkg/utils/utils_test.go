@@ -22,6 +22,10 @@ func TestValidateRepo(t *testing.T) {
 			"git",
 			"a/git",
 			"dots..inside",
+			"manual.GIT",
+			"handbook.Git",
+			"team/api.gIT",
+			"api.git.GIT",
 		} {
 			t.Run(repo, func(t *testing.T) {
 				if err := ValidateRepo(repo); err != nil {
@@ -52,8 +56,9 @@ func TestValidateRepo(t *testing.T) {
 			"/leading",
 			"trailing/",
 			"suffix.git",
-			"suffix.GIT",
+			"suffix.GIT/x",
 			"double.git.git",
+			"double.GIT.git",
 			"a/b/..",
 		} {
 			t.Run(repo, func(t *testing.T) {
@@ -88,8 +93,9 @@ func TestSanitizeRepo(t *testing.T) {
 // A name a repository can be created under is the one form every request
 // for it reduces to: SanitizeRepo leaves it unchanged, so cleaning it up
 // again, as each layer a request passes through does, still gives it. A name
-// that cleans up to another valid name is refused. The names are built from
-// the pieces that path cleaning, the .git suffix and escape codes act on.
+// that cleans up to another valid name is refused, and only the last segment
+// can end in .git, and then not in lowercase. The names are built from the
+// pieces that path cleaning, the .git suffix and escape codes act on.
 func TestValidRepoNamesAreStable(t *testing.T) {
 	pieces := []string{"a", "B", "/", "//", ".", "..", ".git", ".GIT", "git", "\x1b[31m", "\x1b[0m", "-", "_"}
 	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec
@@ -105,8 +111,11 @@ func TestValidRepoNamesAreStable(t *testing.T) {
 		if got := SanitizeRepo(in); got != in {
 			t.Fatalf("ValidateRepo accepts %q, which SanitizeRepo changes to %q", in, got)
 		}
-		for _, segment := range strings.Split(in, "/") {
-			if strings.HasSuffix(strings.ToLower(segment), ".git") || segment == "" || segment == "." || segment == ".." {
+		segments := strings.Split(in, "/")
+		for i, segment := range segments {
+			last := i == len(segments)-1
+			if (!last && strings.HasSuffix(strings.ToLower(segment), ".git")) || strings.HasSuffix(segment, ".git") ||
+				segment == "" || segment == "." || segment == ".." {
 				t.Fatalf("ValidateRepo accepts %q, with the segment %q", in, segment)
 			}
 		}

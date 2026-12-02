@@ -25,12 +25,12 @@ var refusedRepositoryNames = []struct {
 	name string
 	err  string
 }{
-	{"shared.git/refs/heads/x", "repo path segments cannot end in .git"},
-	{"shared.git/hooks", "repo path segments cannot end in .git"},
-	{"/shared.git/x.git", "repo path segments cannot end in .git"},
-	{"Shared.GIT/x", "repo path segments cannot end in .git"},
+	{"shared.git/refs/heads/x", "repo path segments before the last cannot end in .git"},
+	{"shared.git/hooks", "repo path segments before the last cannot end in .git"},
+	{"/shared.git/x.git", "repo path segments before the last cannot end in .git"},
+	{"Shared.GIT/x", "repo path segments before the last cannot end in .git"},
 	{"x.git.git", "repo cannot have empty, '.' or '..' path segments, a slash at either end, or a .git suffix"},
-	{"x.GIT", "repo path segments cannot end in .git"},
+	{"x.git.GIT/y", "repo path segments before the last cannot end in .git"},
 	{"..git", "repo cannot have empty, '.' or '..' path segments, a slash at either end, or a .git suffix"},
 	{"x/..git", "repo cannot have empty, '.' or '..' path segments, a slash at either end, or a .git suffix"},
 }
@@ -244,5 +244,50 @@ func TestRepositoryCallsRefuseNamesThatDoNotSettle(t *testing.T) {
 		if desc, err := s.be.Description(s.ctx, name); err != nil || desc != "kept" {
 			t.Errorf("Description(%q) = %q, %v; want kept", name, desc, err)
 		}
+	}
+}
+
+// A last segment that ends in ".git" spelled in other letters, such as
+// "manual.GIT", is a name of its own, which the cleanup leaves alone: it can
+// be created, imported and renamed to, it is found by that name and by its
+// transport form, and its directory, "manual.GIT.git", sits beside that of
+// "manual". Nothing can be stored inside it.
+func TestStableFinalNamesKeepTheirSpelling(t *testing.T) {
+	s := newTestServer(t)
+	user := proto.UserFromContext(s.ctx)
+	plain := s.createTestRepo(t, "manual", proto.RepositoryOptions{Description: "plain"})
+	created := s.createTestRepo(t, "manual.GIT", proto.RepositoryOptions{Description: "mixed"})
+	for _, name := range []string{"manual.GIT", "manual.GIT.git", "/manual.GIT/"} {
+		r, err := s.be.Repository(s.ctx, name)
+		if err != nil || r.ID() != created.ID() || r.Name() != "manual.GIT" {
+			t.Errorf("Repository(%q) = %v, %v; want manual.GIT", name, r, err)
+		}
+	}
+	if r, err := s.be.Repository(s.ctx, "manual"); err != nil || r.ID() != plain.ID() || r.Description() != "plain" {
+		t.Errorf("Repository(manual) = %v, %v; want the other repository", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.DataPath, "repos", "manual.GIT.git", "HEAD")); err != nil {
+		t.Errorf("manual.GIT's directory: %v", err)
+	}
+
+	s.createTestRepo(t, "handbook", proto.RepositoryOptions{})
+	if err := s.be.RenameRepository(s.ctx, "handbook", "team/handbook.Git"); err != nil {
+		t.Fatalf("RenameRepository to team/handbook.Git = %v", err)
+	}
+	if r, err := s.be.Repository(s.ctx, "team/handbook.Git"); err != nil || r.Name() != "team/handbook.Git" {
+		t.Errorf("Repository(team/handbook.Git) = %v, %v", r, err)
+	}
+
+	for _, name := range []string{"manual.GIT/x", "team/handbook.Git/x"} {
+		if _, err := s.be.CreateRepository(s.ctx, name, user, proto.RepositoryOptions{}); err == nil {
+			t.Errorf("CreateRepository(%q) = nil, want it refused", name)
+		}
+	}
+	shared := treeOf(t, filepath.Join(s.cfg.DataPath, "repos", "manual.GIT.git"))
+	if _, err := s.be.ImportRepository(s.ctx, "manual.GIT/y", user, "https://example.invalid/x.git", proto.RepositoryOptions{}); err == nil {
+		t.Error("ImportRepository(manual.GIT/y) = nil, want it refused")
+	}
+	if got := treeOf(t, filepath.Join(s.cfg.DataPath, "repos", "manual.GIT.git")); strings.Join(got, "\n") != strings.Join(shared, "\n") {
+		t.Error("manual.GIT's directory changed")
 	}
 }

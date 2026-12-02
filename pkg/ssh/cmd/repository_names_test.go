@@ -66,7 +66,7 @@ func TestRepositoryCommandsRefuseNamesInsideAnotherRepository(t *testing.T) {
 					{"create", name},
 					{"rename", "mine", name},
 				} {
-					if _, err := runRepo(ctx, args...); err == nil || err.Error() != "repo path segments cannot end in .git" {
+					if _, err := runRepo(ctx, args...); err == nil || err.Error() != "repo path segments before the last cannot end in .git" {
 						t.Errorf("repo %s: %v, want the name refused", strings.Join(args, " "), err)
 					}
 				}
