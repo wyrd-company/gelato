@@ -67,6 +67,11 @@ func tagDeleteCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			release, err := holdRepo(ctx, rr)
+			if err != nil {
+				return err
+			}
+			defer release()
 
 			r, err := rr.Open()
 			if err != nil {

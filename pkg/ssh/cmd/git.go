@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -262,9 +261,13 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		}()
 		// A missing name is created for a caller who may write to it.
 		// Anything else goes through the same check as the other services.
-		created := repo == nil && accessLevel >= access.ReadWriteAccess
-		if created {
-			r, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{Private: false})
+		// Either way the repository's name is held until the push is done,
+		// so it is not renamed, deleted or replaced while the push writes
+		// to it. A repository the push created is removed if the push
+		// fails, also when the session has ended.
+		pushed := false
+		if repo == nil && accessLevel >= access.ReadWriteAccess {
+			r, finish, err := be.CreateRepositoryForPush(ctx, name, user, proto.RepositoryOptions{Private: false})
 			if err != nil {
 				log.Errorf("failed to create repo: %s", err)
 				if errors.Is(err, proto.ErrUnauthorized) {
@@ -272,24 +275,31 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 				}
 				return err
 			}
+			defer func() { finish(pushed) }()
 			createRepoCounter.WithLabelValues(name).Inc()
 			repo = r
 			ctx = proto.WithRepositoryContext(ctx, repo)
-		} else if err := gitAccess(user, repo, accessLevel, access.ReadWriteAccess); err != nil {
-			return err
+		} else {
+			if err := gitAccess(user, repo, accessLevel, access.ReadWriteAccess); err != nil {
+				return err
+			}
+			release, err := be.HoldRepository(ctx, repo)
+			if errors.Is(err, proto.ErrRepoNotFound) {
+				return gitDenyRead(user)
+			}
+			if err != nil {
+				logger.Error("failed to hold the repository for the push", "err", err, "repo", name)
+				return err
+			}
+			defer release()
 		}
 		scmd := serviceCommand(repo)
 
 		if err := service.Handler(ctx, scmd); err != nil {
 			logger.Error("failed to handle git service", "service", service, "err", err, "repo", name)
-			if created {
-				// If the repo was created, but the request failed, delete
-				// it, also when the session has ended.
-				be.DeleteRepository(context.WithoutCancel(ctx), name) //nolint: errcheck
-			}
-
 			return git.ErrSystemMalfunction
 		}
+		pushed = true
 
 		if err := git.EnsureDefaultBranch(ctx, scmd.Dir); err != nil {
 			logger.Error("failed to ensure default branch", "err", err, "repo", name)

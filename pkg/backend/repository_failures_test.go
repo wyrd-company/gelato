@@ -547,3 +547,25 @@ func TestDeleteLeavesACaseVariantsDirectoryAlone(t *testing.T) {
 		t.Error("the leftover directory is still there")
 	}
 }
+
+// On a data path that ignores letter case, deleting a name with no
+// repository row whose directory is another repository's, because its
+// parent's name differs from that repository's parent only in letter case,
+// removes nothing.
+func TestDeleteLeavesARepositoryUnderACaseVariantParentAlone(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "Team/first", proto.RepositoryOptions{})
+	if !pathExists(t, s.be.repoPath("team/FIRST")) {
+		t.Skip("needs a data path that ignores letter case")
+	}
+	r := s.createTestRepo(t, "team/second", proto.RepositoryOptions{})
+	writeMarker(t, s.be.RepositoryPath(r), "original")
+
+	if err := s.be.DeleteRepository(s.ctx, "Team/second"); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Errorf("DeleteRepository(Team/second) = %v, want %v", err, proto.ErrRepoNotFound)
+	}
+	checkMarker(t, s.be.RepositoryPath(r), "original")
+	if got, err := s.be.Repository(s.ctx, "team/second"); err != nil || got.ID() != r.ID() {
+		t.Errorf("team/second after the delete = %v, %v", got, err)
+	}
+}

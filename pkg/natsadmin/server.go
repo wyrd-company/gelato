@@ -299,10 +299,11 @@ func (s *Server) repoBranch(ctx context.Context, data []byte) (interface{}, erro
 		return nil, errors.New("repository is required")
 	}
 
-	repo, r, err := openRepository(ctx, s.be, req.Repository)
+	repo, r, release, err := openRepository(ctx, s.be, req.Repository)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	switch strings.ToLower(req.Operation) {
 	case "list", "":
@@ -366,10 +367,11 @@ func (s *Server) repoTag(ctx context.Context, data []byte) (interface{}, error) 
 		return nil, errors.New("repository is required")
 	}
 
-	repo, r, err := openRepository(ctx, s.be, req.Repository)
+	repo, r, release, err := openRepository(ctx, s.be, req.Repository)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	switch strings.ToLower(req.Operation) {
 	case "list", "":
@@ -412,16 +414,24 @@ func (s *Server) repoTag(ctx context.Context, data []byte) (interface{}, error) 
 	}
 }
 
-func openRepository(ctx context.Context, be *backend.Backend, name string) (proto.Repository, *git.Repository, error) {
+// openRepository opens the repository a branch or tag request names, and
+// holds its name until release is called, so that it is not renamed or
+// deleted while the request changes it (see backend.HoldRepository).
+func openRepository(ctx context.Context, be *backend.Backend, name string) (_ proto.Repository, _ *git.Repository, release func(), _ error) {
 	// The backend cleans the name up once, as it does every name it is
 	// given, so it is passed as the request gives it.
 	repo, err := be.Repository(ctx, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	release, err = be.HoldRepository(ctx, repo)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	r, err := repo.Open()
 	if err != nil {
-		return nil, nil, err
+		release()
+		return nil, nil, nil, err
 	}
-	return repo, r, nil
+	return repo, r, release, nil
 }

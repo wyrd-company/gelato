@@ -76,6 +76,17 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 					syncCtx, cancel := context.WithTimeout(ctx, limit)
 					defer cancel()
 
+					// The repository's name is held while the sync writes
+					// to it, so it is not renamed or deleted in between.
+					// One renamed or deleted since the list was read is
+					// skipped.
+					release, err := b.HoldRepository(syncCtx, repo)
+					if err != nil {
+						logger.Warn("skipping mirror sync: the repository changed", "repo", name, "err", err)
+						return
+					}
+					defer release()
+
 					// Check every remote before syncing, since a stored
 					// remote may predate the check at import, and fetch
 					// from those remotes by name only. A remote that

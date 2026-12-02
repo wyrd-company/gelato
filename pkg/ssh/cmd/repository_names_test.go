@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,6 +234,98 @@ func TestFailedPushToCreateRemovesTheRepository(t *testing.T) {
 				if _, err := runRepo(ctx, "create", name); err != nil {
 					t.Errorf("create %s after the failed push = %v", name, err)
 				}
+			}
+		})
+	}
+}
+
+// receivePackStarted is a writer that is closed once receive-pack has
+// written its first output, the ref advertisement.
+type receivePackStarted struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (w *receivePackStarted) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.done) })
+	return len(p), nil
+}
+
+// A push that creates its repository holds the name until it is done: a
+// rename of the name waits for it, and when the push fails it removes only
+// the repository it created, never one that has taken the name since.
+func TestFailedPushToCreateRemovesOnlyItsOwnRepository(t *testing.T) {
+	for _, caller := range nameCallers() {
+		t.Run(caller.name, func(t *testing.T) {
+			h := newCollabHarness(t, true)
+			ctx, _ := withKey(t, caller.setup(t, h))
+			session, endSession := context.WithCancel(ctx)
+			defer endSession()
+			stdin, stdinWriter := io.Pipe()
+			defer stdinWriter.Close() //nolint:errcheck
+			started := &receivePackStarted{done: make(chan struct{})}
+
+			command := GitReceivePackCommand()
+			command.SilenceUsage, command.SilenceErrors = true, true
+			command.SetIn(stdin)
+			command.SetOut(started)
+			command.SetErr(io.Discard)
+			command.SetArgs([]string{"pushed"})
+			done := make(chan error, 1)
+			go func() { done <- command.ExecuteContext(session) }()
+			select {
+			case <-started.done:
+			case err := <-done:
+				t.Fatalf("receive-pack ended before its ref advertisement: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("receive-pack did not advertise its refs")
+			}
+			created, err := h.be.Repository(h.ctx, "pushed")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Meanwhile the name is renamed away and taken by another
+			// repository, if anything lets that happen.
+			type result struct {
+				rename      error
+				replacement proto.Repository
+				create      error
+			}
+			replaced := make(chan result, 1)
+			go func() {
+				var res result
+				res.rename = h.be.RenameRepository(h.ctx, "pushed", "moved")
+				res.replacement, res.create = h.be.CreateRepository(h.ctx, "pushed", proto.UserFromContext(ctx), proto.RepositoryOptions{})
+				replaced <- res
+			}()
+			var res result
+			select {
+			case res = <-replaced:
+				t.Errorf("rename of the name while the push that created it runs = %v, want it to wait", res.rename)
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			endSession()
+			if err := <-done; err == nil {
+				t.Fatal("receive-pack whose session ended succeeded")
+			}
+			if res.replacement == nil && res.create == nil && res.rename == nil {
+				res = <-replaced
+			}
+
+			if !errors.Is(res.rename, proto.ErrRepoNotFound) {
+				t.Errorf("rename after the failed push = %v, want %v", res.rename, proto.ErrRepoNotFound)
+			}
+			if res.create != nil {
+				t.Fatalf("create of the name after the failed push = %v", res.create)
+			}
+			got, err := h.be.Repository(h.ctx, "pushed")
+			if err != nil || got.ID() != res.replacement.ID() || got.ID() == created.ID() {
+				t.Errorf("pushed after the failed push = %v, %v; want the repository created after it (%d), not the push's (%d)", got, err, res.replacement.ID(), created.ID())
+			}
+			if _, err := h.be.Repository(h.ctx, "moved"); !errors.Is(err, proto.ErrRepoNotFound) {
+				t.Errorf("moved: %v, want %v", err, proto.ErrRepoNotFound)
 			}
 		})
 	}

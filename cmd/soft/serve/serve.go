@@ -86,6 +86,13 @@ var (
 				return fmt.Errorf("migration error: %w", err)
 			}
 
+			// Repository changes an earlier server left unfinished, by
+			// exiting in the middle of one, are finished or undone before
+			// anything is served.
+			if err := be.RecoverRepositoryChanges(ctx); err != nil {
+				return fmt.Errorf("recover unfinished repository changes: %w", err)
+			}
+
 			if cfg.OpenBao.Enabled {
 				cache := certauth.NewAuthorityCache(cfg.OpenBao)
 				if err := cache.Refresh(ctx); err != nil {

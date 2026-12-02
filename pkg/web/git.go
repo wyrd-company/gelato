@@ -467,6 +467,25 @@ func withAccess(next http.Handler) http.HandlerFunc {
 			denyRead(w, r, lfsJSON)
 			return
 		}
+		// A push, or an LFS request that writes, holds the repository's
+		// name until it is done, so that the repository is not renamed or
+		// deleted while the request writes to it (see
+		// backend.HoldRepository).
+		if file == git.ReceivePackService.String() && service == git.ReceivePackService ||
+			lfsJSON && lfsNeedsWrite(file, r.Method) {
+			release, err := be.HoldRepository(ctx, repo)
+			if errors.Is(err, proto.ErrRepoNotFound) {
+				denyRead(w, r, lfsJSON)
+				return
+			}
+			if err != nil {
+				logger.Error("failed to hold the repository for a write", "repo", repo.Name(), "err", err)
+				renderInternalServerError(w, r)
+				return
+			}
+			defer release()
+		}
+
 		vars := mux.Vars(r)
 		vars["repo"] = repo.Name()
 		vars["dir"] = be.RepositoryPath(repo)

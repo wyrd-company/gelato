@@ -8,6 +8,8 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
@@ -19,35 +21,46 @@ var errNameImporting = errors.New("an import holds the repository name")
 type nameClaim int
 
 const (
-	// claimChange is held by a create, delete or rename while it runs. It
-	// takes no longer than the database and filesystem work and the events
-	// that follow, so another operation on the name waits for it.
+	// claimChange is held by a create, delete or rename while it runs,
+	// from before it touches the repository's row or directory until both
+	// agree again. It takes no longer than the database and filesystem work
+	// and the events that follow, so another operation on the name waits for
+	// it.
 	claimChange nameClaim = iota
 	// claimImport is held by an import from the moment it claims the name
 	// until it has finished or removed what it created, which can take as
 	// long as remote_fetch.timeout. Another operation on the name is
 	// refused rather than kept waiting.
 	claimImport
+	// claimUse is held by an operation that writes to an existing
+	// repository without changing which repository its name refers to: a
+	// push, a change to a branch, a tag or a setting, or a collaborator.
+	// Any number of them hold a name at once. They wait for a create,
+	// delete or rename of the name, which waits for them, and an import
+	// refuses them.
+	claimUse
 )
 
 // nameHold is a claim on repository paths. done is closed when it is
-// released.
+// released. users counts the operations sharing a claimUse hold.
 type nameHold struct {
-	kind nameClaim
-	done chan struct{}
+	kind  nameClaim
+	users int
+	done  chan struct{}
 }
 
-// repoNames records the repository paths an operation that changes which
-// repository a name refers to (import, create, delete or rename) is working
-// on, so that such operations on one name do not overlap. In particular,
-// while an import runs nothing else can delete, replace or rename the
-// repository it is creating, so what the import removes when it fails is
-// its own.
+// repoNames records the repository paths an operation is working on, so
+// that an operation that changes which repository a name refers to (import,
+// create, delete or rename) never overlaps another operation on the name.
+// In particular, while an import runs nothing else can delete, replace or
+// rename the repository it is creating, so what the import removes when it
+// fails is its own, and while a rename moves a repository's directory
+// nothing writes to the repository under either name.
 //
 // Paths are the key, so backends on different data paths do not share
 // names, and they are held with their letters folded (see holdKey), so that
 // spellings a file system that ignores letter case maps to one directory
-// share a hold. Only the server process changes repository names.
+// share a hold. Only one server uses a data path (see LockDataPath).
 var repoNames = struct {
 	mu   sync.Mutex
 	held map[string]*nameHold
@@ -55,9 +68,9 @@ var repoNames = struct {
 
 // claimNames claims the repository paths for an operation of the given
 // kind, and returns the function that releases them. While another
-// create, delete or rename holds one of them, it waits, until ctx ends: it
-// then returns ctx's error. While an import holds one, it returns
-// errNameImporting at once.
+// operation holds one of them in a way that excludes this one, it waits,
+// until ctx ends: it then returns ctx's error. While an import holds one,
+// it returns errNameImporting at once.
 func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release func(), err error) {
 	for i, p := range paths {
 		paths[i] = holdKey(p)
@@ -75,24 +88,15 @@ func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release f
 				repoNames.mu.Unlock()
 				return nil, errNameImporting
 			}
+			if kind == claimUse && held.kind == claimUse {
+				continue
+			}
 			wait = held
 		}
 		if wait == nil {
-			hold := &nameHold{kind: kind, done: make(chan struct{})}
-			for _, p := range paths {
-				repoNames.held[p] = hold
-			}
+			release := takeNames(kind, paths)
 			repoNames.mu.Unlock()
-			return func() {
-				repoNames.mu.Lock()
-				defer repoNames.mu.Unlock()
-				for _, p := range paths {
-					if repoNames.held[p] == hold {
-						delete(repoNames.held, p)
-					}
-				}
-				close(hold.done)
-			}, nil
+			return release, nil
 		}
 		repoNames.mu.Unlock()
 
@@ -100,6 +104,52 @@ func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release f
 		case <-wait.done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+	}
+}
+
+// takeNames records the hold on paths, none of which is held in a way that
+// excludes it, and returns the function that releases it. repoNames.mu must
+// be held.
+func takeNames(kind nameClaim, paths []string) (release func()) {
+	holds := make(map[string]*nameHold, len(paths))
+	var exclusive *nameHold
+	if kind != claimUse {
+		exclusive = &nameHold{kind: kind, done: make(chan struct{})}
+	}
+	for _, p := range paths {
+		if _, ok := holds[p]; ok {
+			continue
+		}
+		hold := exclusive
+		if hold == nil {
+			hold = repoNames.held[p]
+			if hold == nil {
+				hold = &nameHold{kind: claimUse, done: make(chan struct{})}
+			}
+			hold.users++
+		}
+		repoNames.held[p] = hold
+		holds[p] = hold
+	}
+	return func() {
+		repoNames.mu.Lock()
+		defer repoNames.mu.Unlock()
+		closed := make(map[*nameHold]bool)
+		for p, hold := range holds {
+			if hold.kind == claimUse {
+				hold.users--
+				if hold.users > 0 {
+					continue
+				}
+			}
+			if repoNames.held[p] == hold {
+				delete(repoNames.held, p)
+			}
+			if !closed[hold] {
+				closed[hold] = true
+				close(hold.done)
+			}
 		}
 	}
 }
@@ -134,4 +184,59 @@ func repoName(name string) (string, error) {
 		return "", err
 	}
 	return name, nil
+}
+
+// HoldRepository holds the name of r, a repository the caller looked up, for
+// an operation that writes to it: a push, a change to a branch or a tag, or
+// a mirror sync. Until release is called, a create, delete or rename of the
+// name waits, and the operation itself waits for one that is under way. It
+// returns proto.ErrRepoNotFound if, once the name is held, the name no
+// longer refers to r, because r was renamed or deleted in between, and
+// proto.ErrRepoImporting while an import holds the name.
+func (d *Backend) HoldRepository(ctx context.Context, r proto.Repository) (release func(), err error) {
+	release, err = d.useName(ctx, r.Name())
+	if err != nil {
+		return nil, err
+	}
+	m, err := d.store.GetRepoByName(ctx, d.db, r.Name())
+	if err != nil || m.ID != r.ID() {
+		release()
+		if err != nil && !errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+			return nil, db.WrapError(err)
+		}
+		return nil, proto.ErrRepoNotFound
+	}
+	return release, nil
+}
+
+// heldRepository holds the repository name (see HoldRepository) and looks
+// it up.
+func (d *Backend) heldRepository(ctx context.Context, name string) (_ proto.Repository, release func(), err error) {
+	name, err = resolveName(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	release, err = d.useName(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	r, err := d.Repository(ctx, name)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return r, release, nil
+}
+
+// useName holds name, the stored name of an existing repository, for an
+// operation that writes to it (see claimUse).
+func (d *Backend) useName(ctx context.Context, name string) (release func(), err error) {
+	release, err = claimNames(ctx, claimUse, d.repoPath(name))
+	if errors.Is(err, errNameImporting) {
+		return nil, proto.ErrRepoImporting
+	}
+	if err != nil {
+		return nil, err
+	}
+	return release, nil
 }

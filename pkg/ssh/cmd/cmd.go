@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -264,6 +265,17 @@ func repoFromContext(ctx context.Context) (proto.Repository, access.AccessLevel,
 		return nil, gate.level, denyRead(ctx)
 	}
 	return gate.repo, gate.level, nil
+}
+
+// holdRepo holds the repository requireRepo looked up for a command that
+// writes to it (see backend.HoldRepository). A repository renamed or deleted
+// since it was looked up is not found.
+func holdRepo(ctx context.Context, repo proto.Repository) (release func(), err error) {
+	release, err = backend.FromContext(ctx).HoldRepository(ctx, repo)
+	if errors.Is(err, proto.ErrRepoNotFound) {
+		return nil, denyRead(ctx)
+	}
+	return release, err
 }
 
 // repoArg returns the repository name a command's first argument gives.

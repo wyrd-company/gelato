@@ -9,6 +9,7 @@ import (
 
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/proto"
 )
 
@@ -215,10 +216,15 @@ func TestImportClaimHoldsTheName(t *testing.T) {
 		t.Errorf("import's directory: %q, %v; want it untouched", got, err)
 	}
 
-	r, err := s.be.registerRepository(s.ctx, "imported", importer, proto.RepositoryOptions{Private: true})
+	change, err := s.be.recordChange(s.ctx, s.be.db, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.be.registerRepository(s.ctx, "imported", importer, proto.RepositoryOptions{Private: true}, change, changeImport)
 	if err != nil {
 		t.Fatalf("registering the import: %v", err)
 	}
+	s.be.clearChange(s.ctx, change)
 	if r.UserID() != importer.ID() || !r.IsPrivate() {
 		t.Errorf("imported repository: owner %d, private %t; want %d, true", r.UserID(), r.IsPrivate(), importer.ID())
 	}

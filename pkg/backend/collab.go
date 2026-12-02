@@ -22,10 +22,11 @@ func (d *Backend) AddCollaborator(ctx context.Context, repo string, username str
 		return err
 	}
 
-	r, err := d.Repository(ctx, repo)
+	r, release, err := d.heldRepository(ctx, repo)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	if err := db.WrapError(
 		d.db.TransactionContext(ctx, func(tx *db.Tx) error {
@@ -106,10 +107,11 @@ func (d *Backend) IsCollaborator(ctx context.Context, repo string, username stri
 //
 // It implements backend.Backend.
 func (d *Backend) RemoveCollaborator(ctx context.Context, repo string, username string) error {
-	r, err := d.Repository(ctx, repo)
+	r, release, err := d.heldRepository(ctx, repo)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	wh, err := webhook.NewCollaboratorEvent(ctx, proto.UserFromContext(ctx), r, username, webhook.CollaboratorEventRemoved)
 	if err != nil {
