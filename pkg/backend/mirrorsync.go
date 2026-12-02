@@ -149,6 +149,9 @@ func PrepareMirrorSync(ctx context.Context, path string, policy ssrf.GitRemotePo
 // ErrMirrorSyncRunning at once for another, which then does nothing. A
 // remote push of the repository waits for a running sync (see
 // waitForRepository).
+//
+// When ctx ends, the running fetch is stopped and no other remote is
+// fetched from; the error then wraps ctx's error.
 func (s *MirrorSync) Run(ctx context.Context, env []string) error {
 	lock := repositoryLock(s.path)
 	select {
@@ -164,18 +167,14 @@ func (s *MirrorSync) Run(ctx context.Context, env []string) error {
 		if s.prune[name] {
 			prune = "--prune"
 		}
-		if _, err := s.git(ctx, env, "fetch", prune, "--", name); err != nil {
+		if _, err := runRemoteGit(ctx, s.path, env, "fetch", prune, "--", name); err != nil {
 			errs = append(errs, fmt.Errorf("fetching from remote %q: %w", name, err))
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// git runs a git command in the repository with env.
-func (s *MirrorSync) git(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	cmd := git.NewCommand(args...).WithContext(ctx)
-	cmd.AddEnvs(env...)
-	return cmd.RunInDir(s.path)
 }
 
 // fullMirrorRefspec is the fetch refspec of a mirror remote, as git clone

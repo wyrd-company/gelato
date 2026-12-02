@@ -66,6 +66,13 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 				wq.Add(name, func() {
 					repo := repo
 
+					// The sync, its LFS objects included, stops at the
+					// time limit, so a remote that accepts the connection
+					// and then stalls does not hold a worker.
+					limit := cfg.RemoteFetch.Limit()
+					syncCtx, cancel := context.WithTimeout(ctx, limit)
+					defer cancel()
+
 					// Check every remote before syncing, since a stored
 					// remote may predate the check at import, and fetch
 					// from those remotes by name only. A remote that
@@ -82,9 +89,13 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						logger.Warn("skipping mirror sync: cannot prepare the git environment", "repo", name, "err", err)
 						return
 					}
-					updateErr := mirrorSync.Run(ctx, syncEnv)
+					updateErr := mirrorSync.Run(syncCtx, syncEnv)
 					if errors.Is(updateErr, backend.ErrMirrorSyncRunning) {
 						logger.Warn("skipping mirror sync: another sync of the repository is running", "repo", name)
+						return
+					}
+					if errors.Is(updateErr, context.DeadlineExceeded) {
+						logger.Error("mirror sync stopped at the time limit", "repo", name, "limit", limit, "err", updateErr)
 						return
 					}
 					if updateErr != nil {
@@ -107,7 +118,11 @@ func (m mirrorPull) Func(ctx context.Context) func() {
 						}
 					}
 
-					if err := b.FetchMirrorLFSObjects(ctx, repo, policy); err != nil {
+					if err := b.FetchMirrorLFSObjects(syncCtx, repo, policy); err != nil {
+						if errors.Is(syncCtx.Err(), context.DeadlineExceeded) {
+							logger.Error("mirror sync stopped at the time limit while fetching lfs objects", "repo", name, "limit", limit, "err", err)
+							return
+						}
 						logger.Error("error fetching lfs objects", "repo", name, "err", err)
 					}
 				})

@@ -231,6 +231,100 @@ func TestMirrorSyncOverSSH(t *testing.T) {
 	}
 }
 
+// TestMirrorSyncStopsAtTheTimeLimit checks that a mirror sync from a remote
+// that accepts the connection and then stalls stops at remote_fetch.timeout
+// and logs why, that no process stays connected to the remote, and that the
+// pass goes on to sync the other mirrors. Mirrors owned by a server admin,
+// by no user (a certificate user's) and by a user whose remote's host is
+// allowed are checked.
+func TestMirrorSyncStopsAtTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	stalled := test.ServeStallingGitOverSSH(t, clientKey)
+	root := t.TempDir()
+	head := test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# Source\n")
+	healthy := test.ServeGitOverSSH(t, root, clientKey)
+
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", stalled.Addr+","+healthy.Addr)
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "2s")
+	h := newMirrorHarness(t)
+	var logs syncBuffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+
+	admin, err := h.be.CreateUser(h.ctx, "mirror-admin", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := h.be.CreateUser(h.ctx, "mirror-user", proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]proto.User{
+		"admin": admin,
+		"none":  certificateUser("user:certwriter", "access-level:read-write"),
+		"user":  user,
+	}
+	var paths []string
+	for kind, owner := range owners {
+		h.mirror(t, "stalled-"+kind, owner, [2]string{"origin", "ssh://git@" + stalled.Addr + "/x.git"})
+		paths = append(paths, h.mirror(t, "healthy-"+kind, owner, [2]string{"origin", "ssh://git@" + healthy.Addr + "/source.git"}))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		h.sync()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("mirror sync pass did not finish within a minute")
+	}
+
+	if n := stalled.Connections(); n != len(owners) {
+		t.Errorf("stalled remote got %d connections, want %d", n, len(owners))
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for stalled.Open() != 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := stalled.Open(); n != 0 {
+		t.Errorf("%d connections to the stalled remote still open, want none", n)
+	}
+	if n := strings.Count(logs.String(), "mirror sync stopped at the time limit"); n != len(owners) {
+		t.Errorf("logged %d stopped syncs, want %d:\n%s", n, len(owners), logs.String())
+	}
+	for _, path := range paths {
+		if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "--format=%(objectname)", "refs/heads/main")); got != head {
+			t.Errorf("%s main after sync = %q, want %s", filepath.Base(path), got, head)
+		}
+	}
+}
+
+// syncBuffer is a bytes.Buffer that the mirror job's workers may write to
+// at once.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // oldGitChild marks the child process of TestMirrorSyncStopsWhenGitIsTooOld.
 const oldGitChild = "GELATO_TEST_MIRROR_OLD_GIT"
 
