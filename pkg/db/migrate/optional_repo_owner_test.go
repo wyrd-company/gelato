@@ -45,6 +45,16 @@ func migrateThrough(ctx context.Context, t *testing.T, dbx *db.DB, version int) 
 	migrations = all
 }
 
+// latestIs makes version the latest migration until the test ends, so that
+// Migrate and Rollback stop at it as they did when it was the latest.
+func latestIs(t *testing.T, version int) {
+	t.Helper()
+
+	all := migrations
+	t.Cleanup(func() { migrations = all })
+	migrations = all[:version]
+}
+
 // populate fills every table with rows that reference each other.
 func populate(ctx context.Context, t *testing.T, dbx *db.DB) {
 	t.Helper()
@@ -134,6 +144,7 @@ func insertUnownedRepo(ctx context.Context, dbx *db.DB, name string) error {
 }
 
 func TestOptionalRepoOwnerUpgrade(t *testing.T) {
+	latestIs(t, optionalRepoOwnerVersion)
 	ctx := config.WithContext(context.Background(), config.DefaultConfig())
 	dbx := openMigrationTestDB(ctx, t)
 
@@ -209,6 +220,7 @@ func TestOptionalRepoOwnerFreshMatchesUpgraded(t *testing.T) {
 }
 
 func TestOptionalRepoOwnerRollback(t *testing.T) {
+	latestIs(t, optionalRepoOwnerVersion)
 	ctx := config.WithContext(context.Background(), config.DefaultConfig())
 	dbx := openMigrationTestDB(ctx, t)
 	if err := Migrate(ctx, dbx); err != nil {
@@ -247,6 +259,7 @@ func TestOptionalRepoOwnerRollback(t *testing.T) {
 // A rollback that has no admin user to give unowned repositories to fails,
 // and the migration's transaction leaves the schema and data as they were.
 func TestOptionalRepoOwnerRollbackWithoutAdmin(t *testing.T) {
+	latestIs(t, optionalRepoOwnerVersion)
 	ctx := config.WithContext(context.Background(), config.DefaultConfig())
 	dbx := openMigrationTestDB(ctx, t)
 	if err := Migrate(ctx, dbx); err != nil {
@@ -288,6 +301,7 @@ func TestOptionalRepoOwnerBusySqlite(t *testing.T) {
 	if driver := migrationTestConfig(t).DB.Driver; driver != "sqlite" {
 		t.Skipf("SQLite only; the environment selects %s", driver)
 	}
+	latestIs(t, optionalRepoOwnerVersion)
 	ctx := config.WithContext(context.Background(), config.DefaultConfig())
 	dsn := filepath.Join(t.TempDir(), "gelato.db") +
 		"?_pragma=busy_timeout(100)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
