@@ -136,9 +136,9 @@ func (d *Backend) clearChange(ctx context.Context, id int64) {
 
 // RecoverRepositoryChanges finishes or undoes every repository change a
 // server left unfinished by exiting in the middle of it, so that each
-// repository is one row with one directory again. It acts on a change only
-// when the repository's row and directories are exactly as one of the
-// change's steps leaves them:
+// repository is one row with one directory again. It acts on a rename or a
+// delete only when the repository's row and directories are exactly as one
+// of the change's steps leaves them:
 //
 //   - A rename whose directory is still at the old path, with nothing at the
 //     new path but the rename's own empty directory, has its directory
@@ -147,20 +147,20 @@ func (d *Backend) clearChange(ctx context.Context, id int64) {
 //   - A delete has what is left of its directory removed, unless a
 //     repository is stored under the name or the directory is a stored
 //     repository's, and the LFS storage of the repository it deleted.
-//   - A create that had not finished has its directory removed while every
-//     file in it is one git init or registering the repository writes.
-//   - An import that had not recorded its repository has its directory
-//     removed while every file in it is one git init, registering the
-//     repository or a clone writes. One that had has its row, directory and
-//     LFS storage removed while the row is under the import's name and the
-//     directory is a Git repository.
+//
+// It never judges or removes what a create or an import left: such a
+// change only gives up its record, and its directory, if any, stays as it
+// is, with the name taken, until a server admin deletes the name (see
+// DeleteRepository). An import that recorded its repository also has that
+// row and its LFS storage removed, while the row is under the import's
+// name. It logs what it does and, as an error, each directory it leaves.
 //
 // In any other state it stops, keeps the change's record, and returns an
 // error that names the repository, the change, and what it found at each
 // path: the server then must not start, and starts once an admin has put
-// the repository's directories in one of those states. It logs what it
-// does. The server calls it once, before it serves anything, while it holds
-// the data path's lock (see LockDataPath).
+// the repository's directories in one of those states. The server calls it
+// once, before it serves anything, while it holds the data path's lock
+// (see LockDataPath).
 func (d *Backend) RecoverRepositoryChanges(ctx context.Context) error {
 	// The records are read again after each change, oldest first: finishing
 	// one can remove the record of another.
@@ -256,48 +256,51 @@ func (d *Backend) recoverRemoval(ctx context.Context, change models.RepositoryCh
 	return nil
 }
 
-// recoverCreation removes what a create or an import that had not finished
-// made: its row, if it recorded one, its directory and its LFS storage.
+// recoverCreation gives up a create or an import that had not finished. It
+// leaves whatever is at the name's path as it is, logging it with what an
+// admin can do about it: a directory with no row keeps the name taken, and
+// only a server admin can reach it. An import that recorded its repository
+// also has that row and the repository's LFS storage removed, while the row
+// is under the import's name.
 func (d *Backend) recoverCreation(ctx context.Context, change models.RepositoryChange) error {
-	if !change.RepoID.Valid {
-		// Nothing was recorded, so only the directory is left.
-		if err := d.removeUnclaimedDir(ctx, change); err != nil {
-			return err
+	dir := d.repoPath(change.Name)
+	if change.RepoID.Valid {
+		m, err := d.store.GetRepoByID(ctx, d.db, change.RepoID.Int64)
+		if errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+			return fmt.Errorf("no repository has the recorded ID %d", change.RepoID.Int64)
 		}
-		d.logger.Info("removed what an interrupted "+change.Kind+" left", "repo", change.Name)
+		if err != nil {
+			return fmt.Errorf("read the repository: %w", db.WrapError(err))
+		}
+		if m.Name != change.Name {
+			return fmt.Errorf("the repository with the recorded ID is stored as %q", m.Name)
+		}
+		// The LFS storage goes first: if the server stops before the row
+		// goes, the next start finds the row and does this again.
+		removeLFSStorage(d, m.ID, m.Name)
+		if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+			if err := d.store.DeleteRepoByID(ctx, tx, m.ID); err != nil {
+				return err
+			}
+			return d.store.DeleteRepositoryChange(ctx, tx, change.ID)
+		}); err != nil {
+			return fmt.Errorf("remove the repository's row: %w", db.WrapError(err))
+		}
+	}
+	if somethingAt(dir) {
+		d.logger.Error("an interrupted "+change.Kind+" left a directory, which keeps the name taken; "+
+			"to free the name, a server admin can delete the repository name, or move the directory out of the data path's repos directory",
+			"repo", change.Name, "path", dir)
 		return nil
 	}
-
-	// The import recorded its repository: the row, under the import's name,
-	// and its directory go, as when an import fails.
-	m, err := d.store.GetRepoByID(ctx, d.db, change.RepoID.Int64)
-	if errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
-		return fmt.Errorf("no repository has the recorded ID %d", change.RepoID.Int64)
-	}
-	if err != nil {
-		return fmt.Errorf("read the repository: %w", db.WrapError(err))
-	}
-	if m.Name != change.Name {
-		return fmt.Errorf("the repository with the recorded ID is stored as %q", m.Name)
-	}
-	if dir := d.repoPath(m.Name); pathState(dir) != stateRepository {
-		return fmt.Errorf("the repository's directory %s is %s", dir, pathState(dir))
-	}
-	if err := d.discardRepository(ctx, &repo{path: d.repoPath(m.Name), repo: m}, change.ID); err != nil {
-		return fmt.Errorf("remove the repository: %w", err)
-	}
-	removeLFSStorage(d, m.ID, m.Name)
-	d.logger.Info("removed what an interrupted import left", "repo", change.Name)
+	d.logger.Info("dropped the record of an interrupted "+change.Kind+", which left nothing at its path", "repo", change.Name, "path", dir)
 	return nil
 }
 
-// removeUnclaimedDir removes the directory that the unfinished change, a
-// delete, or a create or an import that recorded no repository, left at
-// its name, if anything is there. It fails, removing nothing, when a
-// repository is stored under the name, when the directory is a stored
-// repository's, as it can be on a file system that ignores letter case, or
-// when the directory holds anything the change does not write (see
-// leftOnlyBy).
+// removeUnclaimedDir removes what the unfinished delete left at its name, if
+// anything is there. It fails, removing nothing, when a repository is
+// stored under the name, or when the directory is a stored repository's, as
+// it can be on a file system that ignores letter case.
 func (d *Backend) removeUnclaimedDir(ctx context.Context, change models.RepositoryChange) error {
 	name := change.Name
 	if _, err := d.store.GetRepoByName(ctx, d.db, name); err == nil {
@@ -315,9 +318,6 @@ func (d *Backend) removeUnclaimedDir(ctx context.Context, change models.Reposito
 	}
 	if owner != "" {
 		return fmt.Errorf("%s is the directory of repository %q", dir, owner)
-	}
-	if err := leftOnlyBy(change, dir); err != nil {
-		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove %s: %w", dir, err)

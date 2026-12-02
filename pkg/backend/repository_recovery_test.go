@@ -1,9 +1,12 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,10 +14,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wyrd-company/gelato/git"
+	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
@@ -123,6 +128,41 @@ func (s *testServer) restart(t *testing.T) *testServer {
 		t.Fatalf("recovering unfinished changes: %v", err)
 	}
 	return next
+}
+
+// restartLogging is restart with the new backend's log also written to the
+// returned buffer.
+func (s *testServer) restartLogging(t *testing.T) (*testServer, *lockedBuffer) {
+	t.Helper()
+	dbx, err := db.Open(s.ctx, s.cfg.DB.Driver, s.cfg.DB.DataSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dbx.Close() })
+	logged := &lockedBuffer{}
+	next := startLoggingTestServer(t, s.cfg, dbx, io.MultiWriter(logged, t.Output()))
+	if err := next.be.RecoverRepositoryChanges(next.ctx); err != nil {
+		t.Fatalf("recovering unfinished changes: %v", err)
+	}
+	return next, logged
+}
+
+// lockedBuffer is a buffer that is safe to write from several goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // checkWhole checks that name is the repository with ID id, and that its
@@ -237,9 +277,9 @@ func TestDeleteFinishesAfterAnExit(t *testing.T) {
 }
 
 // A server that exits once a create has claimed its directory, before it
-// records the repository, leaves the next server to remove the directory:
-// the name is free.
-func TestCreateLeavesNothingAfterAnExit(t *testing.T) {
+// records the repository, leaves its directory to the next server, which
+// leaves it as it is: the name stays taken until a server admin deletes it.
+func TestCreateLeavesItsDirectoryAfterAnExit(t *testing.T) {
 	s := exitTest(t, func(s *testServer) error {
 		_, err := s.be.CreateRepository(s.ctx, "half", proto.UserFromContext(s.ctx), proto.RepositoryOptions{})
 		return err
@@ -247,7 +287,7 @@ func TestCreateLeavesNothingAfterAnExit(t *testing.T) {
 
 	next := s.exitAt(t, "create:claimed")
 	next.checkNoChanges(t)
-	next.checkFree(t, "half", 0)
+	next.checkTaken(t, "half")
 }
 
 // A server that exits during a push that created its repository, once the
@@ -290,26 +330,29 @@ func importTest(t *testing.T, name string) *testServer {
 }
 
 // A server that exits once an import has claimed its directory, before it
-// has cloned into it, leaves the next server to remove the directory: the
-// name is free.
-func TestImportLeavesNothingAfterAnExitBeforeItsClone(t *testing.T) {
+// has cloned into it, leaves its directory to the next server, which leaves
+// it as it is: the name stays taken until a server admin deletes it.
+func TestImportLeavesItsDirectoryAfterAnExitBeforeItsClone(t *testing.T) {
 	s := importTest(t, "imported")
 
 	next := s.exitAt(t, "import:claimed")
 	next.checkNoChanges(t)
-	next.checkFree(t, "imported", 0)
+	next.checkTaken(t, "imported")
 }
 
 // A server that exits once an import has recorded its repository, before
-// the import has finished, leaves the next server to remove the repository:
-// its row, its directory and its LFS storage. The import did not succeed,
-// so nothing of it is left.
-func TestImportLeavesNothingAfterAnExitBeforeItFinishes(t *testing.T) {
+// the import has finished, leaves the next server to remove the
+// repository's row and LFS storage. Its directory stays as it is, and the
+// name stays taken until a server admin deletes it.
+func TestImportLeavesItsDirectoryAfterAnExitBeforeItFinishes(t *testing.T) {
 	s := importTest(t, "imported")
 
 	next := s.exitAt(t, "import:registered")
 	next.checkNoChanges(t)
-	next.checkFree(t, "imported", 0)
+	if repos, err := next.be.store.GetAllRepos(next.ctx, next.be.db); err != nil || len(repos) != 0 {
+		t.Errorf("rows after recovery = %v, %v; want none", repos, err)
+	}
+	next.checkTaken(t, "imported")
 }
 
 // A description set by its new name while a rename is moving the repository
@@ -454,69 +497,6 @@ var ambiguousStates = []struct {
 		s.addChange(t, models.RepositoryChange{Kind: changeDelete, Name: "team/kept"})
 		return []string{s.be.repoPath("Team/kept")}, []string{`"team/kept"`, `directory of repository "Team/kept"`}
 	}},
-	{"create of a name a repository is stored under", func(t *testing.T, s *testServer) ([]string, []string) {
-		s.createTestRepo(t, "taken", proto.RepositoryOptions{})
-		writeMarker(t, s.be.repoPath("taken"), "kept")
-		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "taken"})
-		return []string{s.be.repoPath("taken")}, []string{`"taken"`, "stored under"}
-	}},
-	{"create whose directory holds more than a new repository", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("half")
-		plantRepository(t, dir)
-		if err := os.MkdirAll(filepath.Join(dir, "objects", "ab"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "objects", "ab", "cdef"), []byte("object"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
-		return []string{dir}, []string{`"half"`, dir}
-	}},
-	{"create whose directory holds only a file a create does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("half")
-		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
-		return []string{dir}, []string{`"half"`, "photo.jpg"}
-	}},
-	{"create whose new repository holds a file a create does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("half")
-		initRepository(t, dir)
-		writeFile(t, filepath.Join(dir, "hooks", "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
-		return []string{dir}, []string{`"half"`, "hooks/photo.jpg"}
-	}},
-	{"import with no repository whose directory holds only a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("imported")
-		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-		return []string{dir}, []string{`"imported"`, "photo.jpg"}
-	}},
-	{"import with no repository whose clone holds a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("imported")
-		plantClone(t, dir)
-		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-		return []string{dir}, []string{`"imported"`, "photo.jpg"}
-	}},
-	{"import with no repository whose objects hold a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("imported")
-		writeFile(t, filepath.Join(dir, "objects", "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-		return []string{dir}, []string{`"imported"`, "objects/photo.jpg"}
-	}},
-	{"import with no repository whose refs hold a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("imported")
-		writeFile(t, filepath.Join(dir, "refs", "photo.jpg"), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-		return []string{dir}, []string{`"imported"`, "refs/photo.jpg"}
-	}},
-	{"import with no repository whose loose object is not one", func(t *testing.T, s *testServer) ([]string, []string) {
-		dir := s.be.repoPath("imported")
-		plantClone(t, dir)
-		writeFile(t, filepath.Join(dir, "objects", "ab", strings.Repeat("c", 38)), "photo")
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-		return []string{dir}, []string{`"imported"`, "objects/ab/" + strings.Repeat("c", 38)}
-	}},
 	{"import whose repository is stored under another name", func(t *testing.T, s *testServer) ([]string, []string) {
 		r := s.createTestRepo(t, "moved", proto.RepositoryOptions{})
 		writeMarker(t, s.be.repoPath("moved"), "kept")
@@ -527,14 +507,6 @@ var ambiguousStates = []struct {
 		plantRepository(t, s.be.repoPath("imported"))
 		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: 9999, Valid: true}})
 		return []string{s.be.repoPath("imported")}, []string{`"imported"`, "9999"}
-	}},
-	{"import whose repository's directory is gone", func(t *testing.T, s *testServer) ([]string, []string) {
-		r := s.createTestRepo(t, "imported", proto.RepositoryOptions{})
-		if err := os.RemoveAll(s.be.repoPath("imported")); err != nil {
-			t.Fatal(err)
-		}
-		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}})
-		return nil, []string{`"imported"`, s.be.repoPath("imported")}
 	}},
 }
 
@@ -663,46 +635,6 @@ func TestALaterChangeRemovesTheRecordAFinishedRenameLeft(t *testing.T) {
 	next.checkWhole(t, "first", other.ID(), "other")
 }
 
-// A create stopped after it initialised its repository leaves no more than a
-// new repository, which the next start removes.
-func TestRecoveryRemovesANewRepositoryACreateLeft(t *testing.T) {
-	s := newTestServer(t)
-	dir := s.be.repoPath("half")
-	if _, err := git.Init(dir, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "description"), []byte("half"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
-
-	next := s.restart(t)
-	next.checkNoChanges(t)
-	next.checkFree(t, "half", 0)
-}
-
-// A create stopped while registering its repository, after the hooks and
-// the description were written, leaves no more than that, which the next
-// start removes; so does an import stopped part way through its clone.
-func TestRecoveryRemovesWhatACreateOrAnImportCanHaveWritten(t *testing.T) {
-	s := newTestServer(t)
-	created := s.be.repoPath("half")
-	initRepository(t, created)
-	writeFile(t, filepath.Join(created, "description"), "half")
-	writeFile(t, filepath.Join(created, "git-daemon-export-ok"), "")
-	if err := hooks.GenerateHooks(s.ctx, s.cfg, "half"); err != nil {
-		t.Fatal(err)
-	}
-	s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
-	plantClone(t, s.be.repoPath("imported"))
-	s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
-
-	next := s.restart(t)
-	next.checkNoChanges(t)
-	next.checkFree(t, "half", 0)
-	next.checkFree(t, "imported", 0)
-}
-
 // A rename whose move failed, and whose row could then not be given its old
 // name back, keeps its record: the row is under the new name and the files
 // are still at the old path. A create of the new name, and a delete of
@@ -746,52 +678,298 @@ func TestAnUnfinishedRenameKeepsItsRecordFromLaterChanges(t *testing.T) {
 	next.checkFree(t, "before", 0)
 }
 
-// A delete of a name with no row takes over an earlier delete's record and
-// finishes it, and a create's or an import's only while their directory
-// holds no more than that create or import writes; otherwise it is refused
+// checkTaken checks that the name has no repository and that something at
+// its path keeps it taken: a create of it finds it taken, and a user who is
+// not a server admin gets no access to it. A delete, which only a server
+// admin can ask for (see the SSH repo delete command), then frees it.
+func (s *testServer) checkTaken(t *testing.T, name string) {
+	t.Helper()
+	if _, err := s.be.Repository(s.ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+		t.Errorf("%s: %v, want %v", name, err, proto.ErrRepoNotFound)
+	}
+	if !pathExists(t, s.be.repoPath(name)) {
+		t.Fatalf("nothing is at %s's path", name)
+	}
+	user, err := s.be.CreateUser(s.ctx, "someone-"+strings.ReplaceAll(name, "/", "-"), proto.UserOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.be.CreateRepository(s.ctx, name, user, proto.RepositoryOptions{}); !errors.Is(err, proto.ErrRepoExist) {
+		t.Errorf("CreateRepository(%s) = %v, want %v", name, err, proto.ErrRepoExist)
+	}
+	if got := s.be.AccessLevelForUser(s.ctx, name, user); got != access.NoAccess {
+		t.Errorf("access to %s for a user who is not a server admin = %s, want %s", name, got, access.NoAccess)
+	}
+	if err := s.be.DeleteRepository(s.ctx, name); err != nil {
+		t.Fatalf("DeleteRepository(%s) = %v", name, err)
+	}
+	s.checkFree(t, name, 0)
+}
+
+// pathEntry is what a path holds: its mode, and a file's content or a
+// symbolic link's target.
+type pathEntry struct {
+	Mode    fs.FileMode
+	Content string
+	Target  string
+}
+
+// snapshot returns what is at root and under it, by path relative to root,
+// without following symbolic links.
+func snapshot(t *testing.T, root string) map[string]pathEntry {
+	t.Helper()
+	entries := make(map[string]pathEntry)
+	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+		return entries
+	}
+	if err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		e := pathEntry{Mode: fi.Mode()}
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			if e.Target, err = os.Readlink(p); err != nil {
+				return err
+			}
+		case fi.Mode().IsRegular():
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			e.Content = string(data)
+		}
+		entries[filepath.ToSlash(rel)] = e
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// leftStates are what a create or an import that did not finish can leave
+// at its path, or anything else that can be there. Each puts its state at
+// dir and returns another path whose content must stay as it is, or "".
+var leftStates = []struct {
+	name    string
+	imports bool // only an import's record is tested with this state
+	setUp   func(t *testing.T, s *testServer, name, dir string) string
+}{
+	{"nothing", false, func(*testing.T, *testServer, string, string) string { return "" }},
+	{"an empty directory", false, func(t *testing.T, _ *testServer, _, dir string) string {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return ""
+	}},
+	{"a new repository", false, func(t *testing.T, s *testServer, name, dir string) string {
+		newRegisteredRepository(t, s, name, dir)
+		return ""
+	}},
+	{"a new repository and a photo", false, func(t *testing.T, s *testServer, name, dir string) string {
+		newRegisteredRepository(t, s, name, dir)
+		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
+		return ""
+	}},
+	{"a file at the path", false, func(t *testing.T, _ *testServer, _, dir string) string {
+		writeFile(t, dir, "photo")
+		return ""
+	}},
+	{"a symbolic link in place of a file git init writes", false, func(t *testing.T, s *testServer, name, dir string) string {
+		newRegisteredRepository(t, s, name, dir)
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		writeFile(t, outside, "outside")
+		if err := os.Remove(filepath.Join(dir, "description")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "description")); err != nil {
+			t.Fatal(err)
+		}
+		return outside
+	}},
+	{"a part-way mirror clone", true, func(t *testing.T, _ *testServer, _, dir string) string {
+		plantClone(t, dir)
+		return ""
+	}},
+	{"a photo under objects", true, func(t *testing.T, _ *testServer, _, dir string) string {
+		writeFile(t, filepath.Join(dir, "objects", "photo.jpg"), "photo")
+		return ""
+	}},
+	{"a config lock with any content", true, func(t *testing.T, _ *testServer, _, dir string) string {
+		writeFile(t, filepath.Join(dir, "config.lock"), "\x00photo")
+		return ""
+	}},
+	{"a temporary object with any content", true, func(t *testing.T, _ *testServer, _, dir string) string {
+		writeFile(t, filepath.Join(dir, "objects", "ab", "tmp_obj_Ab12Cd"), "photo")
+		return ""
+	}},
+}
+
+// newRegisteredRepository makes dir what a create leaves once it has
+// initialised the repository and written what registering it writes.
+func newRegisteredRepository(t *testing.T, s *testServer, name, dir string) {
+	t.Helper()
+	initRepository(t, dir)
+	writeFile(t, filepath.Join(dir, "description"), "half")
+	writeFile(t, filepath.Join(dir, "git-daemon-export-ok"), "")
+	if err := hooks.GenerateHooks(s.ctx, s.cfg, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Recovery of a create, or of an import that recorded no repository, drops
+// the record and leaves whatever is at the path exactly as it is: the
+// server starts, the log names the path, and the name stays taken until a
+// server admin deletes it.
+func TestRecoveryLeavesWhatACreateOrAnImportLeft(t *testing.T) {
+	for _, kind := range []string{changeCreate, changeImport} {
+		for _, state := range leftStates {
+			if state.imports && kind != changeImport {
+				continue
+			}
+			t.Run(kind+" with "+state.name, func(t *testing.T) {
+				s := newTestServer(t)
+				dir := s.be.repoPath("left")
+				outside := state.setUp(t, s, "left", dir)
+				s.addChange(t, models.RepositoryChange{Kind: kind, Name: "left"})
+				before := snapshot(t, dir)
+				var outsideBefore map[string]pathEntry
+				if outside != "" {
+					outsideBefore = snapshot(t, outside)
+				}
+
+				next, logged := s.restartLogging(t)
+				next.checkNoChanges(t)
+				if got := snapshot(t, dir); !reflect.DeepEqual(got, before) {
+					t.Errorf("%s after recovery = %v, want it untouched: %v", dir, got, before)
+				}
+				if outside != "" {
+					if got := snapshot(t, outside); !reflect.DeepEqual(got, outsideBefore) {
+						t.Errorf("%s after recovery = %v, want it untouched", outside, got)
+					}
+				}
+				if !strings.Contains(logged.String(), dir) {
+					t.Errorf("the log does not name %s:\n%s", dir, logged)
+				}
+				if len(before) == 0 {
+					next.checkFree(t, "left", 0)
+					return
+				}
+				next.checkTaken(t, "left")
+			})
+		}
+	}
+}
+
+// Recovery of an import that recorded its repository removes the row, while
+// it is under the import's name, and the repository's LFS storage, and
+// leaves the directory as it is: the name stays taken until a server admin
+// deletes it.
+func TestRecoveryRemovesAnImportsRowAndLeavesItsDirectory(t *testing.T) {
+	s := newTestServer(t)
+	r := s.createTestRepo(t, "imported", proto.RepositoryOptions{})
+	writeMarker(t, s.be.RepositoryPath(r), "imported")
+	writeFile(t, filepath.Join(s.be.RepositoryPath(r), "objects", "photo.jpg"), "photo")
+	s.writeLFSObject(t, r)
+	s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}})
+	dir := s.be.repoPath("imported")
+	before := snapshot(t, dir)
+
+	next, logged := s.restartLogging(t)
+	next.checkNoChanges(t)
+	if _, err := next.be.store.GetRepoByID(next.ctx, next.be.db, r.ID()); !errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+		t.Errorf("the import's row after recovery: %v, want it gone", err)
+	}
+	if pathExists(t, filepath.Join(s.cfg.DataPath, "lfs", strconv.FormatInt(r.ID(), 10))) {
+		t.Error("the import's LFS storage is still there")
+	}
+	if got := snapshot(t, dir); !reflect.DeepEqual(got, before) {
+		t.Errorf("%s after recovery = %v, want it untouched", dir, got)
+	}
+	if !strings.Contains(logged.String(), dir) {
+		t.Errorf("the log does not name %s:\n%s", dir, logged)
+	}
+	next.checkTaken(t, "imported")
+}
+
+// A delete of a name with no row removes whatever is at its path, and in
+// the same transaction the record of an earlier delete, create or import
+// of the name that recorded no repository. A rename's record, or that of an
+// import that recorded its repository, is not over: the delete is refused,
 // and the record and the directory are kept.
-func TestDeleteTakesOverAnUnfinishedChangeOnlyInItsExactState(t *testing.T) {
+func TestDeleteOfANameWithNoRowTakesOverItsRecords(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		kind     string
-		setUp    func(t *testing.T, dir string)
-		finishes bool
+		name    string
+		record  func(t *testing.T, s *testServer) models.RepositoryChange
+		removes bool
 	}{
-		{"delete whose directory is left", changeDelete, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "photo.jpg"), "photo") }, true},
-		{"create with a new repository", changeCreate, func(t *testing.T, dir string) { initRepository(t, dir) }, true},
-		{"create with a file it does not write", changeCreate, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "photo.jpg"), "photo") }, false},
-		{"import with a clone", changeImport, func(t *testing.T, dir string) { plantClone(t, dir) }, true},
-		{"import with a file a clone does not write", changeImport, func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, "objects", "photo.jpg"), "photo") }, false},
+		{"an earlier delete", func(*testing.T, *testServer) models.RepositoryChange {
+			return models.RepositoryChange{Kind: changeDelete, Name: "left", RepoID: sql.NullInt64{Int64: 77, Valid: true}}
+		}, true},
+		{"a create", func(*testing.T, *testServer) models.RepositoryChange {
+			return models.RepositoryChange{Kind: changeCreate, Name: "left"}
+		}, true},
+		{"an import that recorded no repository", func(*testing.T, *testServer) models.RepositoryChange {
+			return models.RepositoryChange{Kind: changeImport, Name: "left"}
+		}, true},
+		{"a rename", func(t *testing.T, s *testServer) models.RepositoryChange {
+			r := s.createTestRepo(t, "moved", proto.RepositoryOptions{})
+			return models.RepositoryChange{Kind: changeRename, Name: "left", NewName: sql.NullString{String: "moved", Valid: true}, RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}}
+		}, false},
+		{"an import that recorded its repository", func(t *testing.T, s *testServer) models.RepositoryChange {
+			r := s.createTestRepo(t, "elsewhere", proto.RepositoryOptions{})
+			return models.RepositoryChange{Kind: changeImport, Name: "left", RepoID: sql.NullInt64{Int64: r.ID(), Valid: true}}
+		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newTestServer(t)
 			dir := s.be.repoPath("left")
-			tt.setUp(t, dir)
-			s.addChange(t, models.RepositoryChange{Kind: tt.kind, Name: "left"})
-			tree := treeOf(t, dir)
+			newRegisteredRepository(t, s, "left", dir)
+			writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
+			if err := os.Symlink(t.TempDir(), filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			record := tt.record(t, s)
+			s.addChange(t, record)
+			if record.Kind == changeDelete {
+				s.writeLFSObject(t, &repo{repo: models.Repo{ID: 77, Name: "left"}})
+			}
+			before := snapshot(t, dir)
 
 			err := s.be.DeleteRepository(s.ctx, "left")
 			changes, cerr := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
 			if cerr != nil {
 				t.Fatal(cerr)
 			}
-			if tt.finishes {
+			if tt.removes {
 				if err != nil {
 					t.Fatalf("DeleteRepository = %v", err)
 				}
 				if pathExists(t, dir) || len(changes) != 0 {
 					t.Errorf("after the delete: directory there %t, records %+v; want neither", pathExists(t, dir), changes)
 				}
+				if pathExists(t, filepath.Join(s.cfg.DataPath, "lfs", "77")) {
+					t.Error("the earlier delete's LFS storage is still there")
+				}
+				s.checkFree(t, "left", 0)
 				return
 			}
 			if !errors.Is(err, proto.ErrRepoChangeUnfinished) {
 				t.Errorf("DeleteRepository = %v, want %v", err, proto.ErrRepoChangeUnfinished)
 			}
-			if len(changes) != 1 || changes[0].Kind != tt.kind {
-				t.Errorf("records after the refusal = %+v, want the %s's", changes, tt.kind)
+			if len(changes) != 1 || changes[0].Kind != record.Kind {
+				t.Errorf("records after the refusal = %+v, want the %s's", changes, record.Kind)
 			}
-			if got := treeOf(t, dir); !reflect.DeepEqual(got, tree) {
-				t.Errorf("directory after the refusal = %v, want %v", got, tree)
+			if got := snapshot(t, dir); !reflect.DeepEqual(got, before) {
+				t.Errorf("%s after the refusal = %v, want it untouched", dir, got)
 			}
 		})
 	}

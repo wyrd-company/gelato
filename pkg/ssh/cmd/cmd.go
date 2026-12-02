@@ -238,6 +238,29 @@ func requireRepoChange(cmd *cobra.Command, args []string) error {
 	return requireIdentified(cmd.Context())
 }
 
+// requireRepoDelete is requireRepoChange for repo delete, except that a
+// server admin may also delete a name with no repository: whatever is at
+// its path, such as what a create or an import that did not finish left
+// there, keeps the name taken, and nobody else can reach it (see
+// backend.AccessLevelForUser). A repository that exists but cannot be read
+// gives no access, so it is still not found. The backend finds no
+// repository when nothing is at the path.
+func requireRepoDelete(cmd *cobra.Command, args []string) error {
+	err := requireRepoChange(cmd, args)
+	if !errors.Is(err, proto.ErrRepoNotFound) {
+		return err
+	}
+	ctx := cmd.Context()
+	user := commandUser(ctx)
+	if user == nil || !user.IsAdmin() {
+		return err
+	}
+	if repo, level := backend.FromContext(ctx).Readable(ctx, repoArg(args), user); repo != nil || level < access.AdminAccess {
+		return err
+	}
+	return nil
+}
+
 // requireChange is the check for a change made by a command whose gate let
 // it read the setting it changes: as requireRepoChange, the caller needs
 // read-write access and must not be anonymous.

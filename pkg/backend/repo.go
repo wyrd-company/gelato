@@ -723,32 +723,35 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 				return proto.ErrRepoNotFound
 			}
 		}
-		// A directory with no row that an earlier delete, create or import
-		// of the name failed to remove is what that change has left to do.
-		// This delete takes over its record, and its repository's LFS
-		// storage, and finishes it, when the directory holds only what that
-		// change writes (see leftOnlyBy); otherwise the change stays
-		// unfinished and this delete is refused.
-		var replaces, lfsID int64
+		// A directory with no row is what an earlier delete could not
+		// remove, or what a create or an import that did not finish left,
+		// or something else; only a server admin can ask to delete it (see
+		// AccessLevelForUser). This delete removes it whatever it holds,
+		// and the records of such changes to the name go in this
+		// transaction, with the deleted repository's LFS storage. A rename
+		// or an import that recorded its repository is not over: the
+		// delete is refused (see recordChange).
+		var lfsID int64
 		if repoID == 0 {
 			earlier, err := d.store.GetRepositoryChangesAbout(ctx, tx, 0, name)
 			if err != nil {
 				return err
 			}
 			for _, e := range earlier {
-				if e.Name != name || e.Kind == changeRename || e.Kind != changeDelete && e.RepoID.Valid {
+				if e.Name != name || e.Kind != changeDelete && (e.RepoID.Valid || e.Kind != changeCreate && e.Kind != changeImport) {
 					continue
 				}
-				if err := leftOnlyBy(e, rp); err != nil {
-					d.logger.Error("refusing to delete a directory an unfinished change left", "repo", name, "change", e.Kind, "err", err)
-					return proto.ErrRepoChangeUnfinished
+				if err := d.store.DeleteRepositoryChange(ctx, tx, e.ID); err != nil {
+					return err
 				}
-				replaces, lfsID = e.ID, e.RepoID.Int64
-				record.RepoID = e.RepoID
+				if e.Kind == changeDelete && e.RepoID.Valid {
+					lfsID = e.RepoID.Int64
+					record.RepoID = e.RepoID
+				}
 			}
 		}
 		var err error
-		if change, err = d.recordChange(ctx, tx, record, replaces); err != nil {
+		if change, err = d.recordChange(ctx, tx, record, 0); err != nil {
 			return err
 		}
 		if repoID == 0 {

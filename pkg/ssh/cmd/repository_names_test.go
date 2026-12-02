@@ -330,3 +330,52 @@ func TestFailedPushToCreateRemovesOnlyItsOwnRepository(t *testing.T) {
 		})
 	}
 }
+
+// A name with no repository whose path something occupies, as an
+// unfinished create or import leaves it, can be deleted only by a server
+// admin. Anyone else is refused as for a missing repository and the
+// directory stays; a server admin's repo delete removes it and frees the
+// name.
+func TestOnlyAServerAdminDeletesANameWithNoRepository(t *testing.T) {
+	callers := nameCallers()
+	admins := []struct {
+		name  string
+		setup func(*testing.T, *collabHarness) context.Context
+	}{
+		{"server admin account", func(t *testing.T, h *collabHarness) context.Context { return h.userCtx(t, "root", true) }},
+		{"server admin certificate", certificateCaller("role:admin")},
+	}
+	for _, admin := range admins {
+		t.Run(admin.name, func(t *testing.T) {
+			h := newCollabHarness(t, true)
+			left := filepath.Join(config.FromContext(h.ctx).DataPath, "repos", "left.git")
+			if err := os.MkdirAll(left, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(left, "photo.jpg"), []byte("photo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, caller := range callers {
+				ctx, _ := withKey(t, caller.setup(t, h))
+				if _, err := runRepo(ctx, "delete", "left"); err == nil {
+					t.Errorf("%s: repo delete left succeeded, want it refused", caller.name)
+				}
+				if _, err := os.Stat(filepath.Join(left, "photo.jpg")); err != nil {
+					t.Fatalf("%s: the directory after a refused delete: %v", caller.name, err)
+				}
+			}
+
+			ctx, _ := withKey(t, admin.setup(t, h))
+			if _, err := runRepo(ctx, "delete", "left"); err != nil {
+				t.Fatalf("repo delete left as a server admin = %v", err)
+			}
+			if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the directory after the delete: %v, want it gone", err)
+			}
+			if _, err := runRepo(ctx, "create", "left"); err != nil {
+				t.Errorf("repo create left after the delete = %v", err)
+			}
+		})
+	}
+}

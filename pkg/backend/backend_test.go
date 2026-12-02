@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	"charm.land/log/v2"
@@ -56,8 +57,15 @@ func (s *testServer) another(t *testing.T) *testServer {
 
 func startTestServer(t *testing.T, cfg *config.Config, dbx *db.DB) *testServer {
 	t.Helper()
+	return startLoggingTestServer(t, cfg, dbx, t.Output())
+}
 
-	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(t.Output()))
+// startLoggingTestServer is startTestServer with the backend's log written
+// to w.
+func startLoggingTestServer(t *testing.T, cfg *config.Config, dbx *db.DB, w io.Writer) *testServer {
+	t.Helper()
+
+	ctx := log.WithContext(config.WithContext(context.Background(), cfg), log.New(w))
 	ds := database.New(ctx, dbx)
 	ctx = db.WithContext(store.WithContext(ctx, ds), dbx)
 	be := New(ctx, cfg, dbx, ds)
