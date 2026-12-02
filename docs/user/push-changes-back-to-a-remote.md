@@ -49,6 +49,6 @@ git push
 git ls-remote ssh://git@git.example.com/example/api.git refs/heads/main
 ```
 
-The remote's `main` shows the commit you pushed. Gelato pushes in the background, so the remote catches up a moment after your push ends, and Gelato publishes a `repository.remote.pushed` [repository event](reference/nats-message-reference.md#repository-events) when the push succeeds. A refused or failed push leaves the change in Gelato, and the server log says why.
+The remote's `main` shows the commit you pushed. Gelato pushes in the background, so the remote catches up a moment after your push ends, and Gelato publishes a `repository.remote.pushed` [repository event](reference/nats-message-reference.md#repository-events) when the push succeeds. A refused or failed push leaves the change in Gelato. Each push must finish within [`remote_push.timeout`](reference/configuration-reference.md#remote_pushtimeout), five minutes by default, counted from checking the remote, through waiting for a mirror pull of the repository that is running, to the push itself; Gelato stops one that takes longer.
 
 Gelato checks the remote again before every push, with the access of the repository's owner, as [How Gelato checks remotes](remote-checks.md) explains.

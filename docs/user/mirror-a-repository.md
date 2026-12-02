@@ -56,6 +56,21 @@ Gelato pulls every mirror on the schedule in [`jobs.mirror_pull`](reference/conf
 
 Each pull makes the mirror match its remote: it adds and moves refs, and removes the refs the remote no longer has. Gelato does not refuse pushes to a mirror, but the next pull removes a ref that exists only in the mirror, so make changes at the remote. A pull that changed the mirror publishes a `repository.remote.pulled` [repository event](reference/nats-message-reference.md#repository-events).
 
+## Allow time for large repositories
+
+An import must finish within [`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, counted from checking the remote, hostname lookups included, through the clone and any Git LFS fetch. An import that takes longer stops and answers with the limit:
+
+```text
+Error: import timed out after 10m0s
+```
+
+It leaves no repository or Git LFS objects behind, so you can run it again under the same name. While it runs, its name is taken: Gelato refuses to create, delete or rename a repository by that name until the import ends. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
+
+```bash
+  --env GELATO_REMOTE_FETCH_TIMEOUT=30m ```
+
+Each mirror pull of one repository has the same limit. A pull that reaches it stops, the server log says so, and the next scheduled pull tries again.
+
 ## Know which remotes Gelato accepts
 
 Gelato refuses remotes that would reach into its own network, such as `http` remotes on private addresses, local paths and `file://` URLs, for every user. [How Gelato checks remotes](remote-checks.md) lists the rules.
