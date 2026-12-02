@@ -96,8 +96,9 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 	}()
 
 	// The create is recorded before it makes the directory, so that a
-	// server that exits before the repository is registered leaves a record
-	// for the next one to remove what it made (see
+	// server that exits before the repository is registered leaves a record.
+	// The next one to start drops that record and leaves whatever is at the
+	// path as it is, logged, for a server admin to delete (see
 	// RecoverRepositoryChanges). A directory that is already there is
 	// refused first: it was not made by this create.
 	rp := d.repoPath(name)
@@ -314,10 +315,12 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	defer release()
 
 	// The import is recorded before it makes the directory, so that a
-	// server that exits before the import has finished leaves a record for
-	// the next one to remove what it made (see RecoverRepositoryChanges). A
-	// directory that is already there is refused first: it was not made by
-	// this import.
+	// server that exits before the import has finished leaves a record. The
+	// next one to start drops that record, with the repository's row and
+	// LFS storage if the import had recorded them, and leaves whatever is at
+	// the path as it is, logged, for a server admin to delete (see
+	// RecoverRepositoryChanges). A directory that is already there is
+	// refused first: it was not made by this import.
 	if somethingAt(imp.path) {
 		return nil, proto.ErrRepoExist
 	}
@@ -548,8 +551,10 @@ type importSpec struct {
 // importRepository clones the remote into the claimed directory, records the
 // repository, and fetches LFS objects if asked to. On failure it removes
 // what it created. The import's record is removed once it has finished or
-// removed what it created; until then a server that starts after this one
-// exits removes it (see RecoverRepositoryChanges).
+// removed what it created. If the server exits before then, the next one to
+// start drops the record, removes the repository's row and LFS storage if
+// the import had recorded them, and leaves the directory as it is, logged,
+// for a server admin to delete (see RecoverRepositoryChanges).
 //
 // The clone and the LFS fetch, which reach the remote, run on fetchCtx and
 // stop when it ends. Recording the repository runs on ctx, and removing
@@ -596,8 +601,10 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 	}()
 
 	// The import is done when its record is removed: if that fails, the
-	// import fails, and what it made is removed now or, by the next server,
-	// at its start.
+	// import fails, and this call removes what it made (see the deferred
+	// removal above). If the server exits first, the next one to start
+	// drops the record and the repository's row and LFS storage, and leaves
+	// the directory as it is.
 	done := func() (proto.Repository, error) {
 		if err := d.store.DeleteRepositoryChange(ctx, d.db, imp.change); err != nil {
 			d.logger.Error("failed to remove the record of the import", "name", imp.name, "err", err)
