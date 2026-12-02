@@ -318,7 +318,8 @@ The TypeScript package exports message types, MessagePack encode/decode helpers,
 ## Build And Test
 
 ```bash
-go test ./...
+task check                                  # everything CI runs, with the Go tests in containers
+task test                                   # the Go tests in containers and the TypeScript tests
 npm ci --prefix packages/gelato-messages
 npm test --prefix packages/gelato-messages
 docker build -t gelato:local .
@@ -328,14 +329,16 @@ In this devcontainer, Go commands may need `GOSUMDB=off` if the shared `/go/pkg/
 
 ### Run the Go tests in a container
 
-In a shared workspace, run the Go tests with `task test:container`, not `go test` on the host. The suites start many Git, SSH and database processes and can exhaust a shared machine's process limit. The task needs only Docker and Python 3.
+In a shared workspace, never run `go test` on the host. The suites start many Git, SSH and database processes and can exhaust a shared machine's process limit. `task test` and `task check` therefore run the Go tests through `task test:container`, which needs only Docker and Python 3. Hosted CI is a disposable machine: its workflow sets `GELATO_TEST_HOST=1`, which makes `task test` run `go test ./...` there directly, on SQLite. Set it yourself only on a machine you may load that way.
+
+Runner options (`--suite`, `--timeout`, `--pids-limit`) come first, and a second `--` ends them. Everything else goes to `go test` unchanged and in order, so give the packages there. With no `go test` arguments, the packages are `./...`.
 
 ```bash
 task test:container                                   # both full suites
 task test:container -- ./pkg/git                      # one package
 task test:container -- ./pkg/git/... -run TestLFS -count=5
-task test:container -- --suite postgres ./pkg/db/...
-task test:container -- --timeout 10m -v ./pkg/backend
+task test:container -- --suite postgres -- ./pkg/db/...
+task test:container -- --timeout 10m -- -v ./pkg/backend
 ```
 
 A run does the following:
@@ -344,10 +347,11 @@ A run does the following:
 - Creates a private Docker network and starts PostgreSQL 17 on it with `max_connections=1000` and its data in memory. Nothing is published to the host.
 - Runs `go test` in a Go container on that network, first on SQLite and then on PostgreSQL (`GELATO_DB_DRIVER=postgres` and `GELATO_DB_DATA_SOURCE`, which the test fixtures read). The network allows outbound connections, so Go modules download.
 - Mounts the repository read-only and runs as your user, so the Go module and build cache it writes, in `~/.cache/gelato-test-container` (set `GELATO_TEST_CACHE` to move it), belongs to you.
-- Ends each suite after `--timeout` (default 30 minutes), and caps each container at 4096 processes (`--pids-limit`).
+- Stops each Go container `--timeout` after it starts (default 30 minutes): the tests get `TERM` then, and `KILL` 10 seconds later, so a suite ends at most 10 seconds after the limit. Building the images and starting PostgreSQL are outside the limit. Use `--timeout` rather than `go test -timeout`, which the runner refuses.
+- Caps each container, the Go one and PostgreSQL, at 4096 processes (`--pids-limit`).
 - On exit, including a failure, a timeout, Ctrl-C or a `TERM` signal, removes its containers, network and volumes. Everything it creates carries the label `dev.wyrd.gelato.test-container=<run id>`. After a `kill -9`, the first line of output gives the commands that remove a run's resources.
 
-Packages, `-run`, `-count` and the other `go test` flags go after `--`. `-count` defaults to 1 so results are never cached. `--suite sqlite` or `--suite postgres` runs one suite. The command exits non-zero when a suite fails, and prints each suite's result at the end.
+`-count=1` is the default, so results are never cached; an explicit `-count` overrides it. `--suite sqlite` or `--suite postgres` runs one suite. The command exits non-zero when a suite fails, and prints each suite's result at the end.
 
 ## Release
 
