@@ -77,6 +77,14 @@ func TestImportHoldsItsNameUntilItEnds(t *testing.T) {
 					time.Sleep(10 * time.Millisecond)
 				}
 
+				// The name is reserved while the import clones, and
+				// nobody, a server admin included, can read a repository
+				// there yet; the clone is readable once it is recorded,
+				// also while its LFS objects are fetched.
+				if repo, _ := be.Readable(ctx, name, user); (repo != nil) != (stage.name == "while fetching LFS objects") {
+					t.Errorf("Readable %s = %v", stage.name, repo)
+				}
+
 				if err := be.DeleteRepository(ctx, name); !errors.Is(err, proto.ErrRepoImporting) {
 					t.Errorf("delete during the import: %v, want %v", err, proto.ErrRepoImporting)
 				}
