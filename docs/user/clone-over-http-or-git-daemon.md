@@ -30,7 +30,7 @@ Anonymous clones work when all of these hold, as they do by default:
 - the server's [`anon-access`](reference/ssh-command-reference.md#settings-anon-access) is `read-only` or higher;
 - the server's [`allow-keyless`](reference/ssh-command-reference.md#settings-allow-keyless) is `true`.
 
-A private repository answers an anonymous clone with an error: over HTTP, Git asks for a username, and the Git daemon answers `you are not authorized to do this`. A server administrator changes the two settings with `settings`, as [Run Gelato with OpenBao certificates](run-gelato-with-openbao.md#decide-what-anonymous-users-may-do) shows.
+Anonymous users reach only Git over HTTP and the Git daemon: SSH lets in only certificates, so they cannot run SSH commands, such as creating a repository, whatever `anon-access` says. A private repository answers an anonymous clone with an error: over HTTP, Git asks for a username, and the Git daemon answers `you are not authorized to do this`. A server administrator changes the two settings with `settings`, as [Run Gelato with OpenBao certificates](run-gelato-with-openbao.md#decide-what-anonymous-users-may-do) shows.
 
 ## Push over SSH
 

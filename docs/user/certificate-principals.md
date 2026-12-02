@@ -60,7 +60,7 @@ Creating a repository, by `repo create`, `repo import` or a push to a path that 
 
 ## Anonymous access still applies
 
-The principals govern what a person may do once signed in over SSH. Gelato also serves Git without sign-in, as the server settings [`anon-access`](reference/ssh-command-reference.md#settings-anon-access) and [`allow-keyless`](reference/ssh-command-reference.md#settings-allow-keyless) allow: by default, anyone who can reach the HTTP server or the Git daemon may clone a public repository. A `none` principal does not stop that. To keep a repository from people without a certificate, make it private with [`repo private`](reference/ssh-command-reference.md#repo-private), or lower `anon-access` for the whole server. [Clone over HTTP or the Git daemon](clone-over-http-or-git-daemon.md) shows what anonymous users can do.
+The principals govern what a person may do once signed in over SSH. Gelato also serves Git without sign-in, as the server settings [`anon-access`](reference/ssh-command-reference.md#settings-anon-access) and [`allow-keyless`](reference/ssh-command-reference.md#settings-allow-keyless) allow: by default, anyone who can reach the HTTP server or the Git daemon may clone a public repository. A `none` principal does not stop that. Over SSH, Gelato lets in only certificates, so anonymous users never run SSH commands: creating a repository, or changing one or its settings, always needs a certificate. To keep a repository from people without a certificate, make it private with [`repo private`](reference/ssh-command-reference.md#repo-private), or lower `anon-access` for the whole server. [Clone over HTTP or the Git daemon](clone-over-http-or-git-daemon.md) shows what anonymous users can do.
 
 ## Where to go next
 

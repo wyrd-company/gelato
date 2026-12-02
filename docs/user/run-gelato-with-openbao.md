@@ -97,7 +97,7 @@ read-only
 
 ## Decide what anonymous users may do
 
-By default, anyone who reaches the HTTP server or the Git daemon may clone public repositories without signing in. To allow only people with a certificate, turn anonymous access off:
+By default, anyone who reaches the HTTP server or the Git daemon may clone public repositories without signing in. SSH lets in only certificates, so creating a repository, or changing one or its settings, always needs one. To keep reading to people with a certificate too, turn anonymous access off:
 
 ```bash
 ssh -i ~/.ssh/gelato -p 23231 <host> settings anon-access no-access

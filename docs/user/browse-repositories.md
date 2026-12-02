@@ -33,7 +33,7 @@ Open a repository with `enter`: it opens on its README. Press `tab` to reach **F
 
 ## Read a repository with commands
 
-The same information comes from SSH commands, for scripts and for terminals that cannot show the interface. Each prints its result and exits:
+The same information comes from SSH commands, for scripts and for terminals that cannot show the interface. Each prints its result and exits with status 0; when it fails, it prints `Error:` and the reason, such as `Error: repository not found`, and exits with status 1:
 
 | To | Run |
 | --- | --- |
