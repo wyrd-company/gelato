@@ -28,7 +28,7 @@ Each Gelato server remembers the request IDs it has handled itself.
 
 Gelato servers receive admin commands as a NATS queue group, named by [`nats.admin_queue`](reference/configuration-reference.md#natsadmin_queue). When several servers share the group, NATS hands each command to one of them, which acts on it and sends the admin response to the command's reply subject. A command sent without a reply subject is still carried out, and a failure reaches only the server log.
 
-The command's subject names its action, and Gelato runs the action the signed payload names: send each command to its own action's subject, so that NATS permissions on subjects mean what they say.
+Gelato listens on every subject under `gelato.admin.repo.`, and runs the action that the signed payload names, whichever of those subjects carried it. One subject per action is a routing convention, which the packages' `AdminSubject` helpers follow; Gelato does not check that the subject and the action agree. NATS permissions on the action subjects therefore do not limit which actions a service may run: an administrator certificate allows every action, on any of the subjects. The certificate is where Gelato decides, so limit which services hold one.
 
 ## Repository events are published twice
 
