@@ -18,7 +18,7 @@ Every command accepts `-h` or `--help`, which prints its help. `help <command>` 
 
 ## `info`
 
-Show your info.
+Show your info. The output gives your username and whether you are a server admin. With certificate sign-in it lists your certificate's principals. With a public-key account it lists your registered public keys.
 
 ```text
 info
