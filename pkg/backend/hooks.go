@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -240,24 +241,30 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 		return err
 	}
 
-	// A push updates the remote's tracking refs, so it waits for a mirror
-	// sync of the repository, which may prune them, to finish.
-	waitCtx := ctx
+	// remote_push.timeout bounds the whole push, the wait for a mirror sync
+	// included. At the limit the push's whole git process group is stopped,
+	// ssh included, so a remote that accepts the connection and then stalls
+	// cannot keep the push running.
+	pushCtx := ctx
 	if d.cfg.RemotePush.Timeout > 0 {
 		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
+		pushCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
 		defer cancel()
 	}
-	release, err := waitForRepository(waitCtx, r.Path)
+
+	// A push updates the remote's tracking refs, so it waits for a mirror
+	// sync of the repository, which may prune them, to finish.
+	release, err := waitForRepository(pushCtx, r.Path)
 	if err != nil {
 		return fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err)
 	}
 	defer release()
 
-	cmd := git.NewCommand(args...).WithContext(ctx).WithTimeout(d.cfg.RemotePush.Timeout)
-	cmd.AddEnvs(env...)
-	if _, err := cmd.RunInDir(r.Path); err != nil {
-		return err
+	if _, err := runRemoteGit(pushCtx, r.Path, env, args...); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s): %w", d.cfg.RemotePush.Timeout, err)
+		}
+		return fmt.Errorf("remote push: %w", err)
 	}
 
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{

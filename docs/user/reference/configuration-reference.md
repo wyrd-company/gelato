@@ -462,7 +462,7 @@ Pushes each ref update to an imported repository back to the repository's first 
 
 ### `remote_push.timeout`
 
-The longest each remote push may take. It must be greater than zero while `remote_push.enabled` is true.
+The longest each remote push may take, waiting for a running mirror sync of the repository included. Gelato stops a push that takes longer. It must be greater than zero while `remote_push.enabled` is true.
 
 - Type: duration, such as `90s`, `5m` or `1h30m`
 - Default: `5m`

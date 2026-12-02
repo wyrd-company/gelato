@@ -325,8 +325,10 @@ type RemotePushConfig struct {
 	// it there, and forces the push for a mirror.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// Timeout is the longest each remote push may take. It must be greater
-	// than zero while `remote_push.enabled` is true.
+	// Timeout is the longest each remote push may take, waiting for a
+	// running mirror sync of the repository included. Gelato stops a push
+	// that takes longer. It must be greater than zero while
+	// `remote_push.enabled` is true.
 	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
 }
 

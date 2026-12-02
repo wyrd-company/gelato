@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/hooks"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/test"
@@ -113,6 +115,67 @@ func TestPushUpdatedRefOverSSH(t *testing.T) {
 				t.Errorf("remote main = %s, want %s", got, head)
 			}
 		})
+	}
+}
+
+// TestPushUpdatedRefStopsAtTheTimeLimit checks that a remote push to a
+// remote that accepts the connection and then stalls stops at
+// remote_push.timeout with an error saying so, and that no process stays
+// connected to the remote. Repositories owned by a database admin, a
+// certificate admin, no user, and users who are not admins with the
+// remote's host allowed are checked.
+func TestPushUpdatedRefStopsAtTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	remotes := stalledRemotes(t, &config.Config{SSH: config.SSHConfig{ClientKeyPath: keyPath}})
+	var hosts []string
+	for _, r := range remotes {
+		hosts = append(hosts, strings.TrimSuffix(strings.TrimPrefix(r.url, "ssh://git@"), "/x.git"))
+	}
+	t.Setenv("GELATO_SSH_CLIENT_ALLOWED_HOSTS", strings.Join(hosts, ","))
+	t.Setenv("GELATO_REMOTE_PUSH_ENABLED", "true")
+	t.Setenv("GELATO_REMOTE_PUSH_TIMEOUT", "2s")
+	be, _ := newImportBackend(t)
+
+	owners := map[string]proto.User{}
+	for kind, u := range importers(t, be, true) {
+		owners[kind+" admin"] = u
+	}
+	for kind, u := range importers(t, be, false) {
+		owners[kind] = u
+	}
+	i := 0
+	for kind, owner := range owners {
+		for remoteKind, remote := range remotes {
+			t.Run(kind+" "+remoteKind, func(t *testing.T) {
+				i++
+				name := fmt.Sprintf("stalled-push-%d", i)
+				head := repositoryWithRemote(t, be, name, owner, remote.url)
+
+				done := make(chan error, 1)
+				start := time.Now()
+				go func() {
+					done <- be.PushUpdatedRef(context.Background(), name, hooks.HookArg{RefName: "refs/heads/main", OldSha: zeroHash, NewSha: head})
+				}()
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatal("push to a stalled remote did not return within 30s")
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (2s)") {
+					t.Errorf("push error = %v, want it stopped at remote_push.timeout (2s)", err)
+				}
+				if elapsed := time.Since(start); elapsed < 2*time.Second {
+					t.Errorf("push stopped after %s, before the 2s limit", elapsed)
+				}
+				waitClosed(t, remote)
+			})
+		}
 	}
 }
 
