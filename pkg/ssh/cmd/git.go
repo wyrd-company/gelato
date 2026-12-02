@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -282,8 +283,9 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 		if err := service.Handler(ctx, scmd); err != nil {
 			logger.Error("failed to handle git service", "service", service, "err", err, "repo", name)
 			if created {
-				// If the repo was created, but the request failed, delete it.
-				be.DeleteRepository(ctx, name) //nolint: errcheck
+				// If the repo was created, but the request failed, delete
+				// it, also when the session has ended.
+				be.DeleteRepository(context.WithoutCancel(ctx), name) //nolint: errcheck
 			}
 
 			return git.ErrSystemMalfunction
