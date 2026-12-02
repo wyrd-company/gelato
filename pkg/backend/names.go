@@ -4,6 +4,8 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 // errNameImporting is returned by claimNames when an import holds one of the
@@ -84,4 +86,24 @@ func claimNames(kind nameClaim, paths ...string) (release func(), err error) {
 		}
 		repoNames.cond.Broadcast()
 	}, nil
+}
+
+// repoName returns the name a repository given as name is stored under, and
+// an error if that name is not a valid one. The store and repoPath clean a
+// name again (see utils.SanitizeRepo), and cleaning can change a name more
+// than once: "a.git.git" becomes "a.git" and then "a". So the name is
+// cleaned until it no longer changes, and that is the name checked,
+// claimed, stored and given a directory.
+func repoName(name string) (string, error) {
+	for {
+		clean := utils.SanitizeRepo(name)
+		if clean == name {
+			break
+		}
+		name = clean
+	}
+	if err := utils.ValidateRepo(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }

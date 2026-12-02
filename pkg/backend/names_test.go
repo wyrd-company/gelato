@@ -120,3 +120,61 @@ func TestImportHoldsItsNameUntilItEnds(t *testing.T) {
 		}
 	}
 }
+
+// TestImportRefusesNamesThatCleanToNothing checks that an import checks the
+// name it will store, not a half-cleaned one: a name that cleaning reduces
+// to nothing, such as ".git.git", is refused before anything is claimed or
+// created, and a name cleaning changes more than once is stored, and given
+// its directory, under its fully cleaned form. Database and certificate
+// admins are checked.
+func TestImportRefusesNamesThatCleanToNothing(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	be, cfg := newImportBackend(t)
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitToBareRepository(t, filepath.Join(root, "source.git"), "README.md", "# source\n")
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+	remote := "ssh://git@" + srv.Addr + "/source.git"
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			ctx := proto.WithUserContext(be.ctx, user)
+			for _, name := range []string{".git.git", ".git/.git", "/.git.git/"} {
+				if repo, err := be.ImportRepository(ctx, name, user, remote, proto.RepositoryOptions{}); err == nil {
+					t.Errorf("import as %q succeeded as %q, want it refused", name, repo.Name())
+				}
+			}
+			repos, err := be.Repositories(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range repos {
+				if r.Name() == "" {
+					t.Errorf("a repository with an empty name was stored (ID %d)", r.ID())
+				}
+			}
+
+			cleaned := "twice-" + strings.ReplaceAll(kind, " ", "-")
+			repo, err := be.ImportRepository(ctx, cleaned+".git.git", user, remote, proto.RepositoryOptions{})
+			if err != nil {
+				t.Fatalf("import as %q: %v", cleaned+".git.git", err)
+			}
+			if repo.Name() != cleaned {
+				t.Errorf("import as %q stored as %q, want %q", cleaned+".git.git", repo.Name(), cleaned)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.DataPath, "repos", cleaned+".git", "HEAD")); err != nil {
+				t.Errorf("directory of %q: %v", cleaned, err)
+			}
+		})
+	}
+	if entries, err := os.ReadDir(filepath.Join(cfg.DataPath, "repos")); err == nil {
+		for _, e := range entries {
+			if name := e.Name(); name == ".git" || name == ".git.git" || name == "" {
+				t.Errorf("directory %q left in repos", name)
+			}
+		}
+	}
+}

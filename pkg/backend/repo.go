@@ -139,8 +139,10 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, proto.ErrUnauthorized
 	}
 
-	name = utils.SanitizeRepo(name)
-	if err := utils.ValidateRepo(name); err != nil {
+	// The name is checked as it will be stored, before anything is claimed
+	// or created.
+	name, err := repoName(name)
+	if err != nil {
 		return nil, err
 	}
 
