@@ -168,6 +168,48 @@ func TestEnabledNATSAndRemotePushRequirePositiveDurations(t *testing.T) {
 	is.NoErr(cfg.Validate())
 }
 
+func TestRemoteFetchTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != 10*time.Minute {
+		t.Errorf("default remote_fetch.timeout = %s, want 10m", got)
+	}
+
+	// A configuration without the setting gets the default.
+	cfg.RemoteFetch.Timeout = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != DefaultRemoteFetchTimeout {
+		t.Errorf("remote_fetch.timeout from zero = %s, want %s", got, DefaultRemoteFetchTimeout)
+	}
+
+	cfg.RemoteFetch.Timeout = -time.Second
+	if err := cfg.Validate(); err == nil {
+		t.Error("Validate() with a negative remote_fetch.timeout: expected error")
+	}
+	// A configuration that was not validated still has a limit.
+	if got := (RemoteFetchConfig{}).Limit(); got != DefaultRemoteFetchTimeout {
+		t.Errorf("Limit() of an unset timeout = %s, want %s", got, DefaultRemoteFetchTimeout)
+	}
+	if got := (RemoteFetchConfig{Timeout: time.Second}).Limit(); got != time.Second {
+		t.Errorf("Limit() of 1s = %s, want 1s", got)
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "90s")
+	cfg = DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RemoteFetch.Timeout; got != 90*time.Second {
+		t.Errorf("remote_fetch.timeout from GELATO_REMOTE_FETCH_TIMEOUT = %s, want 1m30s", got)
+	}
+}
+
 func TestValidateClientStrictHostKeyChecking(t *testing.T) {
 	for _, tt := range []struct {
 		in      string

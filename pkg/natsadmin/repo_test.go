@@ -330,6 +330,62 @@ func TestRepoImportFailureReturnsError(t *testing.T) {
 	}
 }
 
+// TestRepoImportStopsAtTheTimeLimit checks that an import over NATS from a
+// remote that accepts the connection and then stalls stops at
+// remote_fetch.timeout with an error response saying so, leaves nothing
+// behind, and lets the admin subscriber go on to the next request.
+func TestRepoImportStopsAtTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "2s")
+	h := newAdminHarness(t)
+	admin, adminCert := h.certificate(t, "user:certadmin", "role:admin")
+	clientKey := test.WriteClientKey(t, h.server.cfg.SSH.ClientKeyPath)
+	srv := test.ServeStallingGitOverSSH(t, clientKey)
+
+	start := time.Now()
+	resp := h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
+		"repository": "stalled",
+		"remote":     "ssh://git@" + srv.Addr + "/x.git",
+		"mirror":     true,
+	})
+	if resp.OK {
+		t.Fatal("repo.create from a stalled remote succeeded, want an error")
+	}
+	if want := "import timed out after 2s"; resp.Error != want {
+		t.Errorf("error = %q, want %q", resp.Error, want)
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Second {
+		t.Errorf("import stopped after %s, before the 2s limit", elapsed)
+	}
+	if srv.Connections() == 0 {
+		t.Fatal("the import did not reach the remote, so the test proves nothing")
+	}
+	if _, err := h.be.Repository(h.ctx, "stalled"); err == nil {
+		t.Error("stopped import left a repository behind")
+	}
+	if _, err := os.Stat(filepath.Join(h.server.cfg.DataPath, "repos", "stalled.git")); !os.IsNotExist(err) {
+		t.Errorf("repository directory after a stopped import: %v, want it absent", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for srv.Open() != 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := srv.Open(); n != 0 {
+		t.Errorf("%d connections to the stalled remote still open, want none", n)
+	}
+
+	// The subscriber still serves the next request.
+	resp = h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
+		"repository": "after",
+	})
+	if !resp.OK {
+		t.Fatalf("repo.create after a stopped import returned error %q, want success", resp.Error)
+	}
+}
+
 // TestRepoImportRefusesInternalAddress checks that an import over NATS from
 // a remote on a loopback address is refused before anything connects to it,
 // although the request comes from a server admin.

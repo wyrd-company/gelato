@@ -179,6 +179,7 @@ func TestScript(t *testing.T) {
 			"readfile":               cmdReadfile,
 			"dos2unix":               cmdDos2Unix,
 			"new-webhook":            cmdNewWebhook,
+			"stallserver":            cmdStallServer,
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
 			"renamerepo":             cmdRenameRepo,
@@ -553,6 +554,39 @@ func cmdNewWebhook(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Defer(server.Close)
 	ts.Setenv("GELATO_TEST_WEBHOOK_PORT", strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
 	ts.Setenv(args[0], server.URL+"/webhook")
+}
+
+// cmdStallServer starts a server on the loopback address that stands for a
+// remote that accepts the connection and then stalls: it accepts TCP
+// connections and never sends anything on them. It sets the environment
+// variable to the server's host:port. The server stops, closing what is
+// still open, when the script ends.
+// Usage: stallserver ENV
+func cmdStallServer(ts *testscript.TestScript, neg bool, args []string) {
+	if neg || len(args) != 1 {
+		ts.Fatalf("usage: stallserver <env-name>")
+	}
+
+	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx
+	ts.Check(err)
+	conns := make(chan net.Conn, 100)
+	ts.Defer(func() {
+		_ = l.Close()
+		close(conns)
+		for conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns <- conn
+		}
+	}()
+	ts.Setenv(args[0], l.Addr().String())
 }
 
 // cmdRenameRepo renames a repository in the server's database and data

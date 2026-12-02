@@ -202,6 +202,12 @@ remote_push:
   # Maximum duration for each remote push worker.
   timeout: "{{ .RemotePush.Timeout }}"
 
+# Fetches from other Git servers for repository imports and mirror syncs.
+remote_fetch:
+  # The longest an import, or a mirror sync of one repository, may take,
+  # Git LFS objects included.
+  timeout: "{{ .RemoteFetch.Timeout }}"
+
 # Additional admin keys.
 #initial_admin_keys:
 #  - "ssh-rsa AAAAB3NzaC1yc2..."

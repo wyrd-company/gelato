@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -50,8 +51,12 @@ type GitSSHServer struct {
 	// Addr is the server's host:port.
 	Addr string
 
+	// stall makes the server accept git commands and never answer them.
+	stall bool
+
 	mu          sync.Mutex
 	connections int
+	open        map[net.Conn]bool
 }
 
 // Connections returns how many SSH connections the server has accepted.
@@ -61,9 +66,32 @@ func (s *GitSSHServer) Connections() int {
 	return s.connections
 }
 
+// Open returns how many of the server's SSH connections are still open: the
+// client has not closed them.
+func (s *GitSSHServer) Open() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.open)
+}
+
 // ServeGitOverSSH starts a GitSSHServer for the repositories under root that
 // accepts clients presenting clientKey. It stops when the test ends.
 func ServeGitOverSSH(t testing.TB, root string, clientKey ssh.PublicKey) *GitSSHServer {
+	t.Helper()
+	return serveGitOverSSH(t, root, clientKey, false)
+}
+
+// ServeStallingGitOverSSH starts a GitSSHServer that stands for a remote
+// that accepts a connection and then stalls: it completes the SSH handshake
+// with clients presenting clientKey and accepts their git command, and then
+// sends nothing more. It holds each connection open until the client closes
+// it or the test ends.
+func ServeStallingGitOverSSH(t testing.TB, clientKey ssh.PublicKey) *GitSSHServer {
+	t.Helper()
+	return serveGitOverSSH(t, t.TempDir(), clientKey, true)
+}
+
+func serveGitOverSSH(t testing.TB, root string, clientKey ssh.PublicKey, stall bool) *GitSSHServer {
 	t.Helper()
 
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
@@ -89,9 +117,15 @@ func ServeGitOverSSH(t testing.TB, root string, clientKey ssh.PublicKey) *GitSSH
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
-
-	s := &GitSSHServer{Addr: l.Addr().String()}
+	s := &GitSSHServer{Addr: l.Addr().String(), stall: stall, open: make(map[net.Conn]bool)}
+	t.Cleanup(func() {
+		_ = l.Close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for conn := range s.open {
+			_ = conn.Close()
+		}
+	})
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -100,14 +134,20 @@ func ServeGitOverSSH(t testing.TB, root string, clientKey ssh.PublicKey) *GitSSH
 			}
 			s.mu.Lock()
 			s.connections++
+			s.open[conn] = true
 			s.mu.Unlock()
-			go serveGitSSHConn(conn, cfg, root)
+			go func() {
+				s.serveConn(conn, cfg, root)
+				s.mu.Lock()
+				delete(s.open, conn)
+				s.mu.Unlock()
+			}()
 		}
 	}()
 	return s
 }
 
-func serveGitSSHConn(conn net.Conn, cfg *ssh.ServerConfig, root string) {
+func (s *GitSSHServer) serveConn(conn net.Conn, cfg *ssh.ServerConfig, root string) {
 	defer conn.Close() //nolint:errcheck
 	_, chans, reqs, err := ssh.NewServerConn(conn, cfg)
 	if err != nil {
@@ -123,11 +163,11 @@ func serveGitSSHConn(conn net.Conn, cfg *ssh.ServerConfig, root string) {
 		if err != nil {
 			return
 		}
-		go serveGitSSHSession(ch, chReqs, root)
+		go s.serveSession(ch, chReqs, root)
 	}
 }
 
-func serveGitSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, root string) {
+func (s *GitSSHServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request, root string) {
 	defer ch.Close() //nolint:errcheck
 	for req := range reqs {
 		if req.Type != "exec" {
@@ -153,6 +193,10 @@ func serveGitSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, root string) {
 		}
 		path = strings.Trim(path, "'")
 		_ = req.Reply(true, nil)
+		if s.stall {
+			// Send nothing, and wait for the client to go.
+			continue
+		}
 
 		cmd := exec.Command(service, filepath.Join(root, filepath.Clean("/"+path))) //nolint:gosec,noctx
 		cmd.Stdin = ch
@@ -170,6 +214,73 @@ func serveGitSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, root string) {
 		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
 	}
+}
+
+// StallingServer accepts TCP connections and never sends anything on them.
+// It stands for a remote that accepts a connection and then stalls.
+type StallingServer struct {
+	// Addr is the server's host:port.
+	Addr string
+
+	mu       sync.Mutex
+	accepted int
+	open     map[net.Conn]bool
+}
+
+// Accepted returns how many connections the server has accepted.
+func (s *StallingServer) Accepted() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepted
+}
+
+// Open returns how many of the server's connections are still open: the
+// client has not closed them.
+func (s *StallingServer) Open() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.open)
+}
+
+// ServeStalling starts a StallingServer on the loopback address. It holds
+// each connection open, reading and discarding what the client sends, until
+// the client closes it or the test ends.
+func ServeStalling(t testing.TB) *StallingServer {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &StallingServer{Addr: l.Addr().String(), open: make(map[net.Conn]bool)}
+	t.Cleanup(func() {
+		_ = l.Close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for conn := range s.open {
+			_ = conn.Close()
+		}
+	})
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			s.mu.Lock()
+			s.accepted++
+			s.open[conn] = true
+			s.mu.Unlock()
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				_ = conn.Close()
+				s.mu.Lock()
+				delete(s.open, conn)
+				s.mu.Unlock()
+			}()
+		}
+	}()
+	return s
 }
 
 // CountConnections listens on the loopback address and counts the TCP

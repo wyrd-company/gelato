@@ -13,6 +13,10 @@ var (
 	// remote was accepted. It carries no detail: the cause is in the server
 	// log.
 	ErrImportFailed = errors.New("import failed")
+	// ErrImportTimedOut is returned when a repository import does not
+	// finish within the server's time limit (remote_fetch.timeout). Nothing
+	// of the import is left behind.
+	ErrImportTimedOut = errors.New("import timed out")
 	// ErrImportsDisabled is returned when the server has turned imports off,
 	// which it does when the installed git is too old to apply the checks on
 	// remotes. The reason is in the server log.

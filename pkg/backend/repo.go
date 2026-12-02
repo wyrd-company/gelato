@@ -119,7 +119,9 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 // Like CreateRepository, it refuses a request with no user, before cloning.
 // It returns once the import has finished or failed. A failed import returns
 // proto.ErrImportFailed and leaves nothing behind; the reason is in the
-// server log.
+// server log. An import that does not finish within remote_fetch.timeout is
+// stopped, and returns an error wrapping proto.ErrImportTimedOut that gives
+// the limit; it too leaves nothing behind.
 func (d *Backend) ImportRepository(_ context.Context, name string, user proto.User, remote string, opts proto.RepositoryOptions) (proto.Repository, error) {
 	if user == nil {
 		return nil, proto.ErrUnauthorized
@@ -180,8 +182,19 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 	// a dropped session does not leave a half-cloned repository behind.
 	ctx := proto.WithUserContext(d.ctx, user)
 	ctx = events.WithRepositorySource(ctx, events.RepositorySource{Remote: remote, Mirror: opts.Mirror})
-	r, err := d.importRepository(ctx, user, imp)
+
+	// The time limit holds a remote that accepts the connection and then
+	// stalls from holding the caller's SSH session, or the NATS admin
+	// subscriber, which handles one request at a time.
+	limit := d.cfg.RemoteFetch.Limit()
+	fetchCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	r, err := d.importRepository(ctx, fetchCtx, user, imp)
 	if err != nil {
+		if errors.Is(fetchCtx.Err(), context.DeadlineExceeded) {
+			d.logger.Error("import stopped at the time limit", "name", name, "remote", imp.logRemote, "limit", limit)
+			return nil, fmt.Errorf("%w after %s", proto.ErrImportTimedOut, limit)
+		}
 		// The cause is logged where it happened. The caller gets a fixed
 		// message: the git error would say whether a host and port answered
 		// and what answered.
@@ -327,19 +340,17 @@ type importSpec struct {
 // importRepository clones the remote into the claimed directory, records the
 // repository, and fetches LFS objects if asked to. On failure it removes
 // what it created.
-func (d *Backend) importRepository(ctx context.Context, user proto.User, imp importSpec) (_ proto.Repository, err error) {
-	copts := git.CloneOptions{
-		Bare:   true,
-		Mirror: imp.opts.Mirror,
-		Quiet:  true,
-		CommandOptions: git.CommandOptions{
-			Timeout: -1,
-			Context: ctx,
-			Envs:    imp.env,
-		},
+//
+// The clone and the LFS fetch, which reach the remote, run on fetchCtx and
+// stop when it ends. Recording the repository, and removing what the import
+// created, run on ctx, so they still run once fetchCtx has ended.
+func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.User, imp importSpec) (_ proto.Repository, err error) {
+	args := []string{"clone"}
+	if imp.opts.Mirror {
+		args = append(args, "--mirror")
 	}
-
-	if err := git.Clone(imp.remote, imp.path, copts); err != nil {
+	args = append(args, "--bare", "--quiet", "--end-of-options", imp.remote, imp.path)
+	if _, err := runRemoteGit(fetchCtx, "", imp.env, args...); err != nil {
 		d.logger.Error("failed to clone repository", "err", err, "mirror", imp.opts.Mirror, "remote", imp.logRemote, "path", imp.path)
 		if rerr := os.RemoveAll(imp.path); rerr != nil {
 			err = errors.Join(err, rerr)
@@ -406,7 +417,7 @@ func (d *Backend) importRepository(ctx context.Context, user proto.User, imp imp
 		return r, nil
 	}
 
-	if err := StoreRepoMissingLFSObjects(ctx, r, d.db, d.store, client); err != nil {
+	if err := StoreRepoMissingLFSObjects(fetchCtx, r, d.db, d.store, client); err != nil {
 		d.logger.Error("failed to store missing lfs objects", "err", err, "path", imp.path)
 		return nil, err
 	}

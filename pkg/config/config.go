@@ -330,6 +330,28 @@ type RemotePushConfig struct {
 	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
 }
 
+// DefaultRemoteFetchTimeout is the default remote_fetch.timeout.
+const DefaultRemoteFetchTimeout = 10 * time.Minute
+
+// RemoteFetchConfig configures how Gelato fetches from other Git servers for
+// repository imports and mirror syncs.
+type RemoteFetchConfig struct {
+	// Timeout is the longest a repository import, or a mirror sync of one
+	// repository, may take, Git LFS objects included. Gelato stops one that
+	// takes longer and removes what a stopped import created. Zero means
+	// the default, 10 minutes.
+	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
+}
+
+// Limit returns the longest an import or a mirror sync of one repository
+// may take: Timeout, or DefaultRemoteFetchTimeout when it is not above zero.
+func (c RemoteFetchConfig) Limit() time.Duration {
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return DefaultRemoteFetchTimeout
+}
+
 // Config is the configuration for Gelato.
 type Config struct {
 	// Name is the name of the server, which its interfaces show.
@@ -367,6 +389,10 @@ type Config struct {
 
 	// RemotePush configures push-on-update behavior for imported repositories.
 	RemotePush RemotePushConfig `envPrefix:"REMOTE_PUSH_" yaml:"remote_push"`
+
+	// RemoteFetch configures fetches from other Git servers for imports and
+	// mirror syncs.
+	RemoteFetch RemoteFetchConfig `envPrefix:"REMOTE_FETCH_" yaml:"remote_fetch"`
 
 	// InitialAdminKeys are the public keys of the server's administrators.
 	// Each entry is an SSH public key in authorized_keys format, or the path
@@ -438,6 +464,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_NATS_REQUEST_MAX_SKEW=%s", c.NATS.RequestMaxSkew),
 		fmt.Sprintf("SOFT_SERVE_REMOTE_PUSH_ENABLED=%t", c.RemotePush.Enabled),
 		fmt.Sprintf("SOFT_SERVE_REMOTE_PUSH_TIMEOUT=%s", c.RemotePush.Timeout),
+		fmt.Sprintf("SOFT_SERVE_REMOTE_FETCH_TIMEOUT=%s", c.RemoteFetch.Timeout),
 	}...)
 
 	return envs
@@ -639,6 +666,9 @@ func DefaultConfig() *Config {
 			Enabled: false,
 			Timeout: 5 * time.Minute,
 		},
+		RemoteFetch: RemoteFetchConfig{
+			Timeout: DefaultRemoteFetchTimeout,
+		},
 	}
 }
 
@@ -740,6 +770,14 @@ func (c *Config) Validate() error {
 	}
 	if c.RemotePush.Enabled && c.RemotePush.Timeout <= 0 {
 		return fmt.Errorf("remote_push timeout must be greater than zero")
+	}
+	// Imports and mirror syncs always have a time limit; a configuration
+	// file from before this setting leaves it at zero.
+	if c.RemoteFetch.Timeout == 0 {
+		c.RemoteFetch.Timeout = DefaultRemoteFetchTimeout
+	}
+	if c.RemoteFetch.Timeout < 0 {
+		return fmt.Errorf("remote_fetch.timeout must be greater than zero")
 	}
 
 	// Validate keys

@@ -468,6 +468,18 @@ The longest each remote push may take. It must be greater than zero while `remot
 - Default: `5m`
 - Environment variable: `GELATO_REMOTE_PUSH_TIMEOUT`, or `SOFT_SERVE_REMOTE_PUSH_TIMEOUT` for compatibility
 
+## `remote_fetch`
+
+Configures fetches from other Git servers for imports and mirror syncs.
+
+### `remote_fetch.timeout`
+
+The longest a repository import, or a mirror sync of one repository, may take, Git LFS objects included. Gelato stops one that takes longer and removes what a stopped import created. Zero means the default, 10 minutes.
+
+- Type: duration, such as `90s`, `5m` or `1h30m`
+- Default: `10m`
+- Environment variable: `GELATO_REMOTE_FETCH_TIMEOUT`, or `SOFT_SERVE_REMOTE_FETCH_TIMEOUT` for compatibility
+
 ## `initial_admin_keys`
 
 The public keys of the server's administrators. Each entry is an SSH public key in authorized_keys format, or the path of a file that holds one. Gelato ignores entries it cannot read as a key.
