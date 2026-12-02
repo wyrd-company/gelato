@@ -18,7 +18,9 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
+	"github.com/wyrd-company/gelato/pkg/hooks"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/test"
 )
 
@@ -470,6 +472,32 @@ var ambiguousStates = []struct {
 		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
 		return []string{dir}, []string{`"half"`, dir}
 	}},
+	{"create whose directory holds only a file a create does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("half")
+		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
+		return []string{dir}, []string{`"half"`, "photo.jpg"}
+	}},
+	{"create whose new repository holds a file a create does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("half")
+		initRepository(t, dir)
+		writeFile(t, filepath.Join(dir, "hooks", "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
+		return []string{dir}, []string{`"half"`, "hooks/photo.jpg"}
+	}},
+	{"import with no repository whose directory holds only a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("imported")
+		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+		return []string{dir}, []string{`"imported"`, "photo.jpg"}
+	}},
+	{"import with no repository whose clone holds a file a clone does not write", func(t *testing.T, s *testServer) ([]string, []string) {
+		dir := s.be.repoPath("imported")
+		plantClone(t, dir)
+		writeFile(t, filepath.Join(dir, "photo.jpg"), "photo")
+		s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+		return []string{dir}, []string{`"imported"`, "photo.jpg"}
+	}},
 	{"import whose repository is stored under another name", func(t *testing.T, s *testServer) ([]string, []string) {
 		r := s.createTestRepo(t, "moved", proto.RepositoryOptions{})
 		writeMarker(t, s.be.repoPath("moved"), "kept")
@@ -632,6 +660,105 @@ func TestRecoveryRemovesANewRepositoryACreateLeft(t *testing.T) {
 	next := s.restart(t)
 	next.checkNoChanges(t)
 	next.checkFree(t, "half", 0)
+}
+
+// A create stopped while registering its repository, after the hooks and
+// the description were written, leaves no more than that, which the next
+// start removes; so does an import stopped part way through its clone.
+func TestRecoveryRemovesWhatACreateOrAnImportCanHaveWritten(t *testing.T) {
+	s := newTestServer(t)
+	created := s.be.repoPath("half")
+	initRepository(t, created)
+	writeFile(t, filepath.Join(created, "description"), "half")
+	writeFile(t, filepath.Join(created, "git-daemon-export-ok"), "")
+	if err := hooks.GenerateHooks(s.ctx, s.cfg, "half"); err != nil {
+		t.Fatal(err)
+	}
+	s.addChange(t, models.RepositoryChange{Kind: changeCreate, Name: "half"})
+	plantClone(t, s.be.repoPath("imported"))
+	s.addChange(t, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+
+	next := s.restart(t)
+	next.checkNoChanges(t)
+	next.checkFree(t, "half", 0)
+	next.checkFree(t, "imported", 0)
+}
+
+// A rename whose move failed, and whose row could then not be given its old
+// name back, keeps its record: the row is under the new name and the files
+// are still at the old path. A create of the new name, and a delete of
+// either name, is refused while it is so and leaves the record, so the
+// next start finishes the move.
+func TestAnUnfinishedRenameKeepsItsRecordFromLaterChanges(t *testing.T) {
+	s := newTestServer(t)
+	r := s.createTestRepo(t, "before", proto.RepositoryOptions{})
+	writeMarker(t, s.be.repoPath("before"), "original")
+	base := s.be.store
+	s.be.store = failRestore{Store: base, from: "after", to: "before"}
+	existing := renameDir
+	renameDir = func(string, string) error { return errors.New("injected move failure") }
+	if err := s.be.RenameRepository(s.ctx, "before", "after"); err == nil {
+		t.Fatal("RenameRepository with a failed move = nil, want an error")
+	}
+	renameDir = existing
+	s.be.store = base
+
+	user := proto.UserFromContext(s.ctx)
+	if _, err := s.be.CreateRepository(s.ctx, "after", user, proto.RepositoryOptions{}); !errors.Is(err, proto.ErrRepoChangeUnfinished) {
+		t.Errorf("CreateRepository(after) = %v, want %v", err, proto.ErrRepoChangeUnfinished)
+	}
+	for _, name := range []string{"after", "before"} {
+		if err := s.be.DeleteRepository(s.ctx, name); !errors.Is(err, proto.ErrRepoChangeUnfinished) {
+			t.Errorf("DeleteRepository(%s) = %v, want %v", name, err, proto.ErrRepoChangeUnfinished)
+		}
+	}
+	changes, err := s.be.store.GetRepositoryChanges(s.ctx, s.be.db)
+	if err != nil || len(changes) != 1 || changes[0].Kind != changeRename {
+		t.Fatalf("records = %+v, %v; want the rename's", changes, err)
+	}
+	if m, err := s.be.store.GetRepoByID(s.ctx, s.be.db, r.ID()); err != nil || m.Name != "after" {
+		t.Errorf("row = %q, %v; want it under the new name", m.Name, err)
+	}
+	checkMarker(t, s.be.repoPath("before"), "original")
+
+	next := s.restart(t)
+	next.checkNoChanges(t)
+	next.checkWhole(t, "after", r.ID(), "original")
+	next.checkFree(t, "before", 0)
+}
+
+// failRestore is a store that fails to rename the row from from to to, as
+// the restore after a failed move does.
+type failRestore struct {
+	store.Store
+	from, to string
+}
+
+func (s failRestore) SetRepoNameByName(ctx context.Context, tx db.Handler, oldName string, newName string) error {
+	if oldName == s.from && newName == s.to {
+		return errors.New("injected failure giving the row its old name back")
+	}
+	return s.Store.SetRepoNameByName(ctx, tx, oldName, newName)
+}
+
+// initRepository makes a new, empty bare repository at dir, as a create
+// does.
+func initRepository(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := git.Init(dir, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// plantClone makes dir look like a bare clone part way through: a new
+// repository with an object, a ref, packed refs and a lock file.
+func plantClone(t *testing.T, dir string) {
+	t.Helper()
+	initRepository(t, dir)
+	writeFile(t, filepath.Join(dir, "objects", "pack", "tmp_pack_abc"), "pack")
+	writeFile(t, filepath.Join(dir, "refs", "heads", "main"), "0123456789012345678901234567890123456789\n")
+	writeFile(t, filepath.Join(dir, "packed-refs"), "# pack-refs with: peeled\n")
+	writeFile(t, filepath.Join(dir, "config.lock"), "")
 }
 
 // addChange records change as an interrupted change would have.

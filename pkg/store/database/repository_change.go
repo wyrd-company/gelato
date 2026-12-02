@@ -35,10 +35,10 @@ func (*repositoryChangeStore) DeleteRepositoryChange(ctx context.Context, h db.H
 	return db.WrapError(err)
 }
 
-// DeleteRepositoryChangesAbout implements store.RepositoryChangeStore.
-func (*repositoryChangeStore) DeleteRepositoryChangesAbout(ctx context.Context, h db.Handler, except int64, repoID int64, names ...string) error {
-	query := "DELETE FROM repository_changes WHERE id <> ? AND (repo_id = ?"
-	args := []any{except, repoID}
+// GetRepositoryChangesAbout implements store.RepositoryChangeStore.
+func (*repositoryChangeStore) GetRepositoryChangesAbout(ctx context.Context, h db.Handler, repoID int64, names ...string) ([]models.RepositoryChange, error) {
+	query := "SELECT * FROM repository_changes WHERE repo_id = ?"
+	args := []any{repoID}
 	if len(names) > 0 {
 		marks := strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ")
 		query += " OR name IN (" + marks + ") OR new_name IN (" + marks + ")"
@@ -48,8 +48,9 @@ func (*repositoryChangeStore) DeleteRepositoryChangesAbout(ctx context.Context, 
 			}
 		}
 	}
-	_, err := h.ExecContext(ctx, h.Rebind(query+");"), args...)
-	return db.WrapError(err)
+	var changes []models.RepositoryChange
+	err := h.SelectContext(ctx, &changes, h.Rebind(query+" ORDER BY id;"), args...)
+	return changes, db.WrapError(err)
 }
 
 // GetRepositoryChanges implements store.RepositoryChangeStore.

@@ -16,10 +16,10 @@ type RepositoryChangeStore interface {
 	SetRepositoryChangeRepoID(ctx context.Context, h db.Handler, id int64, repoID int64) error
 	// DeleteRepositoryChange removes a change's record.
 	DeleteRepositoryChange(ctx context.Context, h db.Handler, id int64) error
-	// DeleteRepositoryChangesAbout removes the records, other than the one
-	// with ID except, of changes to the repository with ID repoID or to
-	// any of names, as old or new name.
-	DeleteRepositoryChangesAbout(ctx context.Context, h db.Handler, except int64, repoID int64, names ...string) error
+	// GetRepositoryChangesAbout returns the records of changes to the
+	// repository with ID repoID or to any of names, as old or new name,
+	// oldest first.
+	GetRepositoryChangesAbout(ctx context.Context, h db.Handler, repoID int64, names ...string) ([]models.RepositoryChange, error)
 	// GetRepositoryChanges returns every change recorded, oldest first.
 	GetRepositoryChanges(ctx context.Context, h db.Handler) ([]models.RepositoryChange, error)
 }

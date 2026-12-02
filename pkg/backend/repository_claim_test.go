@@ -216,7 +216,7 @@ func TestImportClaimHoldsTheName(t *testing.T) {
 		t.Errorf("import's directory: %q, %v; want it untouched", got, err)
 	}
 
-	change, err := s.be.recordChange(s.ctx, s.be.db, models.RepositoryChange{Kind: changeImport, Name: "imported"})
+	change, err := s.be.recordChange(s.ctx, s.be.db, models.RepositoryChange{Kind: changeImport, Name: "imported"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

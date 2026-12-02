@@ -32,6 +32,11 @@ var (
 	// ErrRepoImporting is returned when a repository cannot be deleted or
 	// renamed because it is being imported.
 	ErrRepoImporting = errors.New("repository is being imported")
+	// ErrRepoChangeUnfinished is returned when a create, import, rename or
+	// delete cannot start because an earlier change to the same repository
+	// or name has not finished. The server finishes it, or says why it
+	// cannot, when it starts again.
+	ErrRepoChangeUnfinished = errors.New("an earlier change to this repository has not finished; restart the server to finish it")
 	// ErrRepoExist is returned when a repository already exists.
 	ErrRepoExist = errors.New("repository already exists")
 	// ErrUserNotFound is returned when a user is not found.

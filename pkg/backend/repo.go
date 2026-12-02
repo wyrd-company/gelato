@@ -63,7 +63,7 @@ func (d *Backend) CreateRepositoryForPush(ctx context.Context, name string, user
 		if pushed {
 			return
 		}
-		if err := d.discardRepository(context.WithoutCancel(ctx), r); err != nil {
+		if err := d.discardRepository(context.WithoutCancel(ctx), r, 0); err != nil {
 			d.logger.Error("failed to remove the repository a failed push created", "repo", r.Name(), "err", err)
 		}
 	}, nil
@@ -322,6 +322,9 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, proto.ErrRepoExist
 	}
 	imp.change, err = d.recordNewChange(ctx, models.RepositoryChange{Kind: changeImport, Name: name})
+	if errors.Is(err, proto.ErrRepoChangeUnfinished) {
+		return nil, err
+	}
 	if err != nil {
 		d.logger.Error("failed to record the import", "name", name, "err", err)
 		return nil, stopped(proto.ErrImportFailed)
@@ -583,7 +586,7 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 			// The removal runs even when the backend's context has been
 			// cancelled, as it is when the server shuts down during the
 			// import: a stopped import leaves nothing behind.
-			if rerr := d.discardRepository(context.WithoutCancel(ctx), r); rerr != nil {
+			if rerr := d.discardRepository(context.WithoutCancel(ctx), r, imp.change); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it
@@ -701,6 +704,7 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 	// again removes it.
 	var repoID int64
 	var change int64
+	var found bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		record := models.RepositoryChange{Kind: changeDelete, Name: name}
 		repom, dberr := d.store.GetRepoByName(ctx, tx, name)
@@ -708,9 +712,6 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 		case dberr == nil:
 			repoID = repom.ID
 			record.RepoID = sql.NullInt64{Int64: repom.ID, Valid: true}
-			if err := d.store.DeleteRepoByName(ctx, tx, name); err != nil {
-				return err
-			}
 		case !errors.Is(db.WrapError(dberr), db.ErrRecordNotFound):
 			return dberr
 		default:
@@ -722,9 +723,33 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 				return proto.ErrRepoNotFound
 			}
 		}
+		// A directory with no row that an earlier delete, create or import
+		// of the name failed to remove is what that change has left to do:
+		// this delete takes over its record, and its repository's LFS
+		// storage, and finishes it.
+		var replaces, lfsID int64
+		if repoID == 0 {
+			earlier, err := d.store.GetRepositoryChangesAbout(ctx, tx, 0, name)
+			if err != nil {
+				return err
+			}
+			for _, e := range earlier {
+				if e.Name == name && (e.Kind == changeDelete || !e.RepoID.Valid && (e.Kind == changeCreate || e.Kind == changeImport)) {
+					replaces, lfsID = e.ID, e.RepoID.Int64
+					record.RepoID = e.RepoID
+				}
+			}
+		}
 		var err error
-		change, err = d.recordChange(ctx, tx, record)
-		return err
+		if change, err = d.recordChange(ctx, tx, record, replaces); err != nil {
+			return err
+		}
+		if repoID == 0 {
+			repoID = lfsID
+			return nil
+		}
+		found = true
+		return d.store.DeleteRepoByName(ctx, tx, name)
 	}); err != nil {
 		if errors.Is(err, db.ErrRecordNotFound) || errors.Is(err, proto.ErrRepoNotFound) {
 			return proto.ErrRepoNotFound
@@ -743,7 +768,6 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 		removeLFSStorage(d, repoID, name)
 	}
 	d.clearChange(ctx, change)
-	found := repoID != 0
 
 	if found && send {
 		if err := webhook.SendEvent(ctx, wh); err != nil {
@@ -815,16 +839,16 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		if err != nil {
 			return err
 		}
-		if err := d.store.SetRepoNameByName(ctx, tx, oldName, newName); err != nil {
-			return err
-		}
 		change, err = d.recordChange(ctx, tx, models.RepositoryChange{
 			Kind:    changeRename,
 			Name:    oldName,
 			NewName: sql.NullString{String: newName, Valid: true},
 			RepoID:  sql.NullInt64{Int64: m.ID, Valid: true},
-		})
-		return err
+		}, 0)
+		if err != nil {
+			return err
+		}
+		return d.store.SetRepoNameByName(ctx, tx, oldName, newName)
 	}); err != nil {
 		if errors.Is(db.WrapError(err), db.ErrDuplicateKey) {
 			return proto.ErrRepoExist

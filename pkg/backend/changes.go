@@ -9,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/models"
+	"github.com/wyrd-company/gelato/pkg/hooks"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/webhook"
 )
@@ -31,26 +34,96 @@ const (
 var reachedStep = func(string) {}
 
 // recordChange records a change under way, in the transaction tx, and
-// returns its ID. A record of an earlier change to the same repository or
-// names goes: that change is over, since this one holds the names (see
-// claimNames) and the server finished or undid every unfinished change when
-// it started, and its record is only left because removing it failed.
-// Recovery would otherwise find the repository changed since, and stop.
-func (d *Backend) recordChange(ctx context.Context, tx db.Handler, change models.RepositoryChange) (int64, error) {
+// returns its ID. replaces is the ID of the caller's own record that this
+// change takes over, as the removal of a failed import takes over the
+// import's, or 0; it goes in the same transaction.
+//
+// Any other record of a change to the same repository or names must be of
+// a change that has finished, left only because removing its record
+// failed: that record goes too, so it cannot stop a later start. A change
+// that has not finished, such as a rename whose move and restore both
+// failed, keeps its record, and this change is refused with
+// proto.ErrRepoChangeUnfinished: the next start finishes that change, or
+// says why it cannot. The caller records its change before it changes the
+// row, so that the rows are as the earlier change left them.
+func (d *Backend) recordChange(ctx context.Context, tx db.Handler, change models.RepositoryChange, replaces int64) (int64, error) {
+	if replaces != 0 {
+		if err := d.store.DeleteRepositoryChange(ctx, tx, replaces); err != nil {
+			return 0, err
+		}
+	}
 	names := []string{change.Name}
 	if change.NewName.Valid {
 		names = append(names, change.NewName.String)
 	}
-	if err := d.store.DeleteRepositoryChangesAbout(ctx, tx, 0, change.RepoID.Int64, names...); err != nil {
+	earlier, err := d.store.GetRepositoryChangesAbout(ctx, tx, change.RepoID.Int64, names...)
+	if err != nil {
 		return 0, err
 	}
+	for _, e := range earlier {
+		finished, err := d.changeFinished(ctx, tx, e)
+		if err != nil {
+			return 0, err
+		}
+		if !finished {
+			d.logger.Error("refusing a repository change while an earlier one has not finished",
+				"kind", change.Kind, "repo", change.Name, "earlier", e.Kind, "earlier_repo", e.Name, "earlier_id", e.ID)
+			return 0, proto.ErrRepoChangeUnfinished
+		}
+		if err := d.store.DeleteRepositoryChange(ctx, tx, e.ID); err != nil {
+			return 0, err
+		}
+	}
 	return d.store.AddRepositoryChange(ctx, tx, change)
+}
+
+// changeFinished reports whether the recorded change has finished: the
+// repository's row and directories are as recovery finds them when it only
+// drops the record. A rename's row is under the new name, its directory is
+// at the new path and nothing is at the old one. A delete's repository has
+// no row and nothing is at its path. A create or an import left nothing:
+// no row under its name, or with its recorded ID, and nothing at its path.
+func (d *Backend) changeFinished(ctx context.Context, h db.Handler, change models.RepositoryChange) (bool, error) {
+	rowWithID := func() (models.Repo, bool, error) {
+		if !change.RepoID.Valid {
+			return models.Repo{}, false, nil
+		}
+		m, err := d.store.GetRepoByID(ctx, h, change.RepoID.Int64)
+		if errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+			return models.Repo{}, false, nil
+		}
+		return m, err == nil, err
+	}
+	m, found, err := rowWithID()
+	if err != nil {
+		return false, err
+	}
+	switch change.Kind {
+	case changeRename:
+		return found && change.NewName.Valid && m.Name == change.NewName.String &&
+			pathState(d.repoPath(change.NewName.String)) == stateRepository &&
+			pathState(d.repoPath(change.Name)) == stateAbsent, nil
+	case changeDelete:
+		return !found && pathState(d.repoPath(change.Name)) == stateAbsent, nil
+	case changeCreate, changeImport:
+		if found {
+			return false, nil
+		}
+		if _, err := d.store.GetRepoByName(ctx, h, change.Name); err == nil {
+			return false, nil
+		} else if !errors.Is(db.WrapError(err), db.ErrRecordNotFound) {
+			return false, err
+		}
+		return pathState(d.repoPath(change.Name)) == stateAbsent, nil
+	default:
+		return false, nil
+	}
 }
 
 // recordNewChange records a change under way in a transaction of its own.
 func (d *Backend) recordNewChange(ctx context.Context, change models.RepositoryChange) (id int64, err error) {
 	err = d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		id, err = d.recordChange(ctx, tx, change)
+		id, err = d.recordChange(ctx, tx, change, 0)
 		return err
 	})
 	return id, db.WrapError(err)
@@ -75,13 +148,16 @@ func (d *Backend) clearChange(ctx context.Context, id int64) {
 //     new path but the rename's own empty directory, has its directory
 //     moved. One whose directory is at the new path, with nothing at the old
 //     path, is done.
-//   - A delete has what is left of its directory removed, unless that is a
-//     stored repository's directory, and the LFS storage of the repository
-//     it deleted.
-//   - A create, or an import, that had not finished has its row, if it had
-//     recorded one, its directory and its LFS storage removed. A create's
-//     directory is removed only while it holds no more than a new, empty
-//     repository.
+//   - A delete has what is left of its directory removed, unless a
+//     repository is stored under the name or the directory is a stored
+//     repository's, and the LFS storage of the repository it deleted.
+//   - A create that had not finished has its directory removed while every
+//     file in it is one git init or registering the repository writes.
+//   - An import that had not recorded its repository has its directory
+//     removed while every file in it is one git init, registering the
+//     repository or a clone writes. One that had has its row, directory and
+//     LFS storage removed while the row is under the import's name and the
+//     directory is a Git repository.
 //
 // In any other state it stops, keeps the change's record, and returns an
 // error that names the repository, the change, and what it found at each
@@ -188,17 +264,27 @@ func (d *Backend) recoverRemoval(ctx context.Context, change models.RepositoryCh
 // made: its row, if it recorded one, its directory and its LFS storage.
 func (d *Backend) recoverCreation(ctx context.Context, change models.RepositoryChange) error {
 	if !change.RepoID.Valid {
-		// Nothing was recorded, so only the directory is left. A create's
-		// directory holds no more than a new repository; an import's holds
-		// whatever its clone wrote.
-		var check func(string) error
-		if change.Kind == changeCreate {
-			check = func(dir string) error {
-				if !newRepository(dir) {
-					return fmt.Errorf("%s holds more than a new, empty repository", dir)
-				}
-				return nil
+		// Nothing was recorded, so only the directory is left, holding no
+		// more than the step that stopped can have written: for a create,
+		// git init and the files registering the repository writes; for an
+		// import, also what its clone can have written.
+		written, err := initPaths()
+		if err != nil {
+			return fmt.Errorf("list what git init writes: %w", err)
+		}
+		allowed := createWrites(written)
+		if change.Kind == changeImport {
+			allowed = importWrites(written)
+		}
+		check := func(dir string) error {
+			stray, err := firstStray(dir, allowed)
+			if err != nil {
+				return err
 			}
+			if stray != "" {
+				return fmt.Errorf("%s holds %s, which the %s does not write", dir, stray, change.Kind)
+			}
+			return nil
 		}
 		if err := d.removeUnclaimedDir(ctx, change.Name, check); err != nil {
 			return err
@@ -222,7 +308,7 @@ func (d *Backend) recoverCreation(ctx context.Context, change models.RepositoryC
 	if dir := d.repoPath(m.Name); pathState(dir) != stateRepository {
 		return fmt.Errorf("the repository's directory %s is %s", dir, pathState(dir))
 	}
-	if err := d.discardRepository(ctx, &repo{path: d.repoPath(m.Name), repo: m}); err != nil {
+	if err := d.discardRepository(ctx, &repo{path: d.repoPath(m.Name), repo: m}, change.ID); err != nil {
 		return fmt.Errorf("remove the repository: %w", err)
 	}
 	removeLFSStorage(d, m.ID, m.Name)
@@ -328,32 +414,105 @@ func pathState(path string) dirState {
 	return stateOther
 }
 
-// newRepository reports whether dir holds no more than a create leaves
-// before it records the repository: it is empty, or a bare repository, or
-// part of one, with no objects and no refs.
-func newRepository(dir string) bool {
-	empty := true
-	for _, sub := range []string{"objects", "refs"} {
-		if err := filepath.WalkDir(filepath.Join(dir, sub), func(_ string, e fs.DirEntry, err error) error {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if !e.IsDir() {
-				empty = false
-				return filepath.SkipAll
-			}
-			return nil
-		}); err != nil {
+// initPaths returns what git init --bare writes with this server's git and
+// its configuration, templates included: each path, relative to the
+// repository and separated by slashes, with whether it is a directory. It
+// runs git init in a temporary directory to find out.
+func initPaths() (map[string]bool, error) {
+	tmp, err := os.MkdirTemp("", "gelato-init-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp) //nolint:errcheck
+	dir := filepath.Join(tmp, "new.git")
+	if _, err := git.Init(dir, true); err != nil {
+		return nil, err
+	}
+	paths := make(map[string]bool)
+	err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		paths[filepath.ToSlash(rel)] = e.IsDir()
+		return nil
+	})
+	return paths, err
+}
+
+// createWrites returns the test for what a create can have written to its
+// directory before it recorded the repository: what git init writes
+// (written, see initPaths), and the description, the git daemon's export
+// file and the hooks that registering the repository writes.
+func createWrites(written map[string]bool) func(rel string, isDir bool) bool {
+	registered := map[string]bool{
+		"description":          false,
+		"git-daemon-export-ok": false,
+		"hooks":                true,
+	}
+	for _, hook := range []string{hooks.PreReceiveHook, hooks.UpdateHook, hooks.PostReceiveHook, hooks.PostUpdateHook} {
+		registered["hooks/"+hook] = false
+		registered["hooks/"+hook+".d"] = true
+		registered["hooks/"+hook+".d/soft-serve"] = false
+	}
+	return func(rel string, isDir bool) bool {
+		if dir, ok := written[rel]; ok && dir == isDir {
+			return true
+		}
+		dir, ok := registered[rel]
+		return ok && dir == isDir
+	}
+}
+
+// importWrites returns the test for what an import can have written to its
+// directory before it recorded the repository: what a create can (see
+// createWrites), and what a clone adds: objects, refs, ref logs, packed
+// refs, the fetch head, the shallow file and git's lock files for them.
+func importWrites(written map[string]bool) func(rel string, isDir bool) bool {
+	created := createWrites(written)
+	return func(rel string, isDir bool) bool {
+		if created(rel, isDir) {
+			return true
+		}
+		top, _, nested := strings.Cut(rel, "/")
+		switch top {
+		case "objects", "refs", "logs":
+			return true
+		}
+		if nested {
 			return false
 		}
-	}
-	if fi, err := os.Stat(filepath.Join(dir, "packed-refs")); err == nil && fi.Size() > 0 {
+		switch strings.TrimSuffix(rel, ".lock") {
+		case "packed-refs", "FETCH_HEAD", "shallow", "config", "HEAD":
+			return !isDir
+		}
 		return false
 	}
-	return empty
+}
+
+// firstStray returns the first path in dir, relative to it, that allowed
+// does not accept, or "" if it accepts every one. A symbolic link counts as
+// a file.
+func firstStray(dir string, allowed func(rel string, isDir bool) bool) (string, error) {
+	var stray string
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if !allowed(filepath.ToSlash(rel), e.IsDir()) {
+			stray = filepath.ToSlash(rel)
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return stray, err
 }
 
 // isGitDir reports whether path is a Git repository's directory.
@@ -372,11 +531,12 @@ func somethingAt(path string) bool {
 // ID and the directory of the name that row has. A failed import, or a
 // push that created a repository and failed, removes its repository this
 // way, so it never removes another repository that has come to hold the
-// name. The removal is recorded as a delete until the directory is gone,
-// and replaces the record of the import (see recordChange). The delete webhook is
+// name. The removal is recorded as a delete until the directory is gone.
+// replaces is the record of the import whose repository it removes, or 0;
+// the delete's record takes its place (see recordChange). The delete webhook is
 // prepared and sent if it can be: removing the repository never waits on
 // it.
-func (d *Backend) discardRepository(ctx context.Context, r proto.Repository) error {
+func (d *Backend) discardRepository(ctx context.Context, r proto.Repository, replaces int64) error {
 	wh, whErr := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
 	if whErr != nil {
 		d.logger.Error("failed to prepare the delete webhook", "repo", r.Name(), "err", whErr)
@@ -392,15 +552,15 @@ func (d *Backend) discardRepository(ctx context.Context, r proto.Repository) err
 			return err
 		}
 		dir = d.repoPath(m.Name)
-		if err := d.store.DeleteRepoByID(ctx, tx, r.ID()); err != nil {
-			return err
-		}
 		removal, err = d.recordChange(ctx, tx, models.RepositoryChange{
 			Kind:   changeDelete,
 			Name:   m.Name,
 			RepoID: sql.NullInt64{Int64: m.ID, Valid: true},
-		})
-		return err
+		}, replaces)
+		if err != nil {
+			return err
+		}
+		return d.store.DeleteRepoByID(ctx, tx, r.ID())
 	}); err != nil {
 		return wrapRepoError(err)
 	}
