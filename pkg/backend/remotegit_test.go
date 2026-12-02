@@ -128,7 +128,7 @@ func TestImportRepositoryStopsAtTheTimeLimit(t *testing.T) {
 		for kind, user := range importers(t, be, admin) {
 			for remoteKind, remote := range remotes {
 				t.Run(fmt.Sprintf("%s admin=%t %s", kind, admin, remoteKind), func(t *testing.T) {
-					name := "stalled"
+					name := strings.NewReplacer(" ", "-", "=", "-").Replace(fmt.Sprintf("stalled-%s-admin=%t-%s", kind, admin, remoteKind))
 					start := time.Now()
 					repo, err := importWithin(t, 30*time.Second, be, name, user, remote.url, proto.RepositoryOptions{Mirror: true})
 					if repo != nil {
