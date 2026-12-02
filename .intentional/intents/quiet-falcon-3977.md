@@ -1,7 +1,0 @@
----
-gelato: minor
----
-
-Repository imports, mirror syncs and remote pushes stop after a time limit, so a remote that accepts the connection and then stops answering cannot hold them. The new `remote_fetch.timeout` setting (10 minutes by default; zero means the default) is the longest an import may take over SSH or NATS, from checking its remote and LFS endpoint (hostname lookups included) through the clone and any LFS fetch, and the longest a mirror sync of one repository may take, from checking its remotes to fetching its LFS objects. An import that reaches the limit answers `import timed out after <limit>` and leaves no repository, directory, LFS objects or LFS records behind. While an import runs, the repository it creates cannot be deleted or renamed (`repository is being imported`) and no other repository can take its name, so a failed import removes only what it created. A mirror sync that reaches it is logged as stopped and runs again at the next scheduled sync. `remote_push.timeout` now covers the whole remote push, from checking its remote through waiting for a running mirror sync to the push. A remote push, which runs in a process of its own, now waits for a mirror sync running in the server, and a mirror sync is skipped while a push of the repository runs. At a limit, Gelato stops git together with the ssh or HTTP helper processes git started, which before kept running while the remote held the connection.
-
-What to change: to import or mirror repositories that take longer than 10 minutes to fetch, raise `remote_fetch.timeout`.
