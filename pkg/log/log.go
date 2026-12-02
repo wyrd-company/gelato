@@ -47,10 +47,12 @@ func NewLogger(cfg *config.Config) (*log.Logger, *os.File, error) {
 		var err error
 		f, err = os.OpenFile(cfg.Log.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if errors.Is(err, fs.ErrNotExist) {
-			if mkErr := os.MkdirAll(filepath.Dir(cfg.Log.Path), os.ModePerm); mkErr != nil {
-				return nil, nil, fmt.Errorf("create log directory: %w", mkErr)
+			if dir, file := filepath.Split(cfg.Log.Path); dir != "" && file != "" && file != "." && file != ".." {
+				if mkErr := os.MkdirAll(dir, os.ModePerm); mkErr != nil {
+					return nil, nil, fmt.Errorf("create log directory: %w", mkErr)
+				}
+				f, err = os.OpenFile(cfg.Log.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			}
-			f, err = os.OpenFile(cfg.Log.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		}
 		if err != nil {
 			return nil, nil, err

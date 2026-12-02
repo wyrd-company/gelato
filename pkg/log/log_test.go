@@ -1,6 +1,8 @@
 package log
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +138,46 @@ func TestNewLoggerSymlinkDotDot(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "via symlink") {
 		t.Fatalf("expected log entry in actual/logs/gelato.log, got %q", string(data))
+	}
+}
+
+func TestNewLoggerSymlinkDotDotCreatesMissingDir(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	actualCurrent := filepath.Join(base, "actual", "current")
+	actualLogs := filepath.Join(base, "actual", "logs")
+	if err := os.MkdirAll(actualCurrent, 0o755); err != nil {
+		t.Fatalf("mkdir actual/current: %v", err)
+	}
+	if err := os.Symlink(actualCurrent, filepath.Join(base, "current")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	// actual/logs does not exist yet: NewLogger must create actual/logs via
+	// the uncleaned parent path rather than an unrelated sibling base/logs.
+	logPath := strings.Join([]string{base, "current", "..", "logs", "gelato.log"}, string(os.PathSeparator))
+	logger, f, err := NewLogger(&config.Config{
+		Log: config.LogConfig{Path: logPath},
+	})
+	if err != nil {
+		t.Fatalf("expected nil error creating missing dir via symlink/.., got %v", err)
+	}
+	logger.Info("created via symlink")
+	if err := f.Close(); err != nil {
+		t.Fatalf("close log file: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(actualLogs, "gelato.log"))
+	if err != nil {
+		t.Fatalf("read actual/logs/gelato.log: %v", err)
+	}
+	if !strings.Contains(string(data), "created via symlink") {
+		t.Fatalf("expected log entry in actual/logs/gelato.log, got %q", string(data))
+	}
+
+	if _, err := os.Stat(filepath.Join(base, "logs")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected sibling %s not to be created, stat err = %v", filepath.Join(base, "logs"), err)
 	}
 }
 
