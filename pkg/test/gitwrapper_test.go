@@ -15,7 +15,12 @@ func TestRecordGitWithShimOnPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the git stand-in is a shell script")
 	}
+	// Register restoration, then remove the variable so the shell cannot
+	// inherit its export status.
 	t.Setenv("WYRD_REAL_GIT", "")
+	if err := os.Unsetenv("WYRD_REAL_GIT"); err != nil {
+		t.Fatal(err)
+	}
 	want := realGit(t)
 
 	shimDir := t.TempDir()
