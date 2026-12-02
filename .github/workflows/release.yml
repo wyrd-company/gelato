@@ -1,0 +1,213 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "gelato@[0-9]*.[0-9]*.[0-9]*"
+      - "gelato-messages@[0-9]*.[0-9]*.[0-9]*"
+      - "gelato-docs@[0-9]*.[0-9]*.[0-9]*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/release-source.sh"
+      - ".intentional/config.yml"
+      - ".intentional/release-model.json"
+      - "Dockerfile"
+      - "packages/gelato-messages/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Verify release source
+    runs-on: ubuntu-latest
+    outputs:
+      unit: ${{ steps.source.outputs.unit }}
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_type == 'tag' && github.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Intentional
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/wyrd-company/intentional/releases/download/0.5.1/intentional-linux-x86_64.tar.gz \
+            -o intentional-linux-x86_64.tar.gz
+          echo 'b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2  intentional-linux-x86_64.tar.gz' |
+            sha256sum --check
+          tar -xzf intentional-linux-x86_64.tar.gz intentional-linux-x86_64/intentional
+          echo "$RUNNER_TEMP/intentional-linux-x86_64" >> "$GITHUB_PATH"
+
+      - id: source
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            bash scripts/release-source.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            # The PR builds exercise the image and npm package without a release tag.
+            intentional check
+            version="$(intentional status --json | jq -er '.release_units[] | select(.id == "gelato").current')"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+  record:
+    name: Create GitHub Release
+    if: github.event_name == 'push'
+    needs: source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Publish the Intentional changelog section
+        shell: bash
+        env:
+          UNIT: ${{ needs.source.outputs.unit }}
+          VERSION: ${{ needs.source.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changelog="$(jq -er --arg unit "$UNIT" \
+            '.release_units[$unit] | select(.release_record == "required").changelog' \
+            .intentional/release-model.json)"
+          notes="$(awk -v heading="## $VERSION" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' "$changelog")"
+          if [[ -z "${notes//[[:space:]]/}" ]]; then
+            echo "$changelog has no release notes for $VERSION" >&2
+            exit 1
+          fi
+          latest=false
+          if [[ "$UNIT" == gelato ]]; then
+            latest=true
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --latest="$latest" --notes-file - <<< "$notes"
+
+  image:
+    name: Build Gelato image
+    needs: [source, record]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      (github.event_name == 'pull_request' ||
+       (needs.source.outputs.unit == 'gelato' && needs.record.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}
+          load: ${{ github.event_name == 'pull_request' }}
+          tags: |
+            ghcr.io/wyrd-company/gelato:${{ needs.source.outputs.version }}
+            ghcr.io/wyrd-company/gelato:latest
+          build-args: VERSION=${{ needs.source.outputs.version }}
+
+      - name: Check the image reports its version
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          actual="$(docker run --rm --entrypoint gelato "ghcr.io/wyrd-company/gelato:$VERSION" --version)"
+          test "$actual" = "gelato version $VERSION"
+
+  npm-package:
+    name: Pack Gelato messages
+    needs: source
+    if: github.event_name == 'pull_request' || needs.source.outputs.unit == 'gelato-messages'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/gelato-messages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+          cache: npm
+          cache-dependency-path: packages/gelato-messages/package-lock.json
+
+      - name: Check the committed npm version
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: jq -e --arg version "$VERSION" '.version == $version' package.json
+
+      - name: Build and check package contents
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" --json > "$RUNNER_TEMP/pack.json"
+          cat "$RUNNER_TEMP/pack.json"
+          jq -e '
+            .[0].files | map(.path) |
+            (index("dist/index.js") and index("dist/index.d.ts") and index("LICENSE") and index("README.md")) and
+            all(.[]; . == "package.json" or . == "LICENSE" or . == "README.md" or startswith("dist/"))
+          ' "$RUNNER_TEMP/pack.json"
+
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gelato-messages
+          path: ${{ runner.temp }}/wyrd-company-gelato-messages-*.tgz
+          if-no-files-found: error
+
+  npm:
+    name: Publish Gelato messages to npmjs
+    needs: [source, record, npm-package]
+    if: github.event_name == 'push' && needs.source.outputs.unit == 'gelato-messages'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gelato-messages
+          path: package
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+          package-manager-cache: false
+
+      - name: Publish with npm trusted publishing
+        shell: bash
+        run: npm publish ./package/wyrd-company-gelato-messages-*.tgz --access public --ignore-scripts --registry=https://registry.npmjs.org/

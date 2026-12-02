@@ -77,7 +77,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^\\.github/workflows/ci\\.yml$/"
+        "/^\\.github/workflows/(ci|release)\\.yml$/"
       ],
       "matchStrings": [
         "https://github.com/(?<depName>wyrd-company/intentional)/releases/download/(?<currentValue>[^/]+)/intentional-linux-x86_64\\.tar\\.gz[^\\n]*\\n\\s+-o [^\\n]*\\n\\s+echo '(?<currentDigest>[a-f0-9]{64})  intentional-linux-x86_64\\.tar\\.gz'"

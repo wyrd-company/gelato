@@ -1,0 +1,64 @@
+name: Publish to wyrd.foo
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  pull_request:
+    paths:
+      - ".github/workflows/publish-docs.yml"
+      - ".github/workflows/release.yml"
+      - ".intentional/config.yml"
+      - "docs/user/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate docs with the wyrd.foo publisher
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wyrd-company/wyrd.foo
+          # Keep this at the same publisher commit as the reusable workflow.
+          ref: 1415f84341b1119357fd744ff8fa9abcce2740c0 # v2
+          path: publisher
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: publisher/package.json
+
+      - name: Validate without requiring a published GitHub Release
+        working-directory: publisher
+        run: |
+          pnpm install --frozen-lockfile
+          node publisher/cli.ts validate ../source --ref "$GITHUB_SHA" --owner "$GITHUB_REPOSITORY" --offline
+
+  publish:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (startsWith(github.event.workflow_run.head_branch, 'gelato@') ||
+       startsWith(github.event.workflow_run.head_branch, 'gelato-docs@'))
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@1415f84341b1119357fd744ff8fa9abcce2740c0 # v2
+    with:
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
