@@ -45,3 +45,7 @@ node_modules/
 data/
 completions/
 manpages/
+
+# Python bytecode
+__pycache__/
+*.pyc
