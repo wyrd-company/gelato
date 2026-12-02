@@ -462,7 +462,7 @@ Pushes each ref update to an imported repository back to the repository's first 
 
 ### `remote_push.timeout`
 
-The longest each remote push may take, waiting for a running mirror sync of the repository included. Gelato stops a push that takes longer. It must be greater than zero while `remote_push.enabled` is true.
+The longest each remote push may take, from checking the remote through waiting for a running mirror sync of the repository to the push itself. Gelato stops a push that takes longer. It must be greater than zero while `remote_push.enabled` is true.
 
 - Type: duration, such as `90s`, `5m` or `1h30m`
 - Default: `5m`
@@ -474,7 +474,7 @@ Configures fetches from other Git servers for imports and mirror syncs.
 
 ### `remote_fetch.timeout`
 
-The longest a repository import, or a mirror sync of one repository, may take, Git LFS objects included. Gelato stops one that takes longer and removes what a stopped import created. Zero means the default, 10 minutes.
+The longest a repository import, or a mirror sync of one repository, may take, from checking the remotes, hostname lookups included, to fetching Git LFS objects. Gelato stops one that takes longer and removes what a stopped import created. Zero means the default, 10 minutes.
 
 - Type: duration, such as `90s`, `5m` or `1h30m`
 - Default: `10m`

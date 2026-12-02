@@ -325,9 +325,9 @@ type RemotePushConfig struct {
 	// it there, and forces the push for a mirror.
 	Enabled bool `env:"ENABLED" yaml:"enabled"`
 
-	// Timeout is the longest each remote push may take, waiting for a
-	// running mirror sync of the repository included. Gelato stops a push
-	// that takes longer. It must be greater than zero while
+	// Timeout is the longest each remote push may take, from checking the
+	// remote through waiting for a running mirror sync of the repository to
+	// the push itself. Gelato stops a push that takes longer. It must be greater than zero while
 	// `remote_push.enabled` is true.
 	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
 }
@@ -339,8 +339,9 @@ const DefaultRemoteFetchTimeout = 10 * time.Minute
 // repository imports and mirror syncs.
 type RemoteFetchConfig struct {
 	// Timeout is the longest a repository import, or a mirror sync of one
-	// repository, may take, Git LFS objects included. Gelato stops one that
-	// takes longer and removes what a stopped import created. Zero means
+	// repository, may take, from checking the remotes, hostname lookups
+	// included, to fetching Git LFS objects. Gelato stops one that takes
+	// longer and removes what a stopped import created. Zero means
 	// the default, 10 minutes.
 	Timeout time.Duration `env:"TIMEOUT" yaml:"timeout"`
 }
