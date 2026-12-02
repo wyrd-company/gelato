@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -548,23 +549,36 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 // ID, so it never removes another repository that has come to hold the
 // import's name. Like DeleteRepository, it sends the delete webhook.
 func (d *Backend) discardImport(ctx context.Context, r proto.Repository) error {
-	wh, err := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
-	if err != nil {
-		return err
+	// The delete webhook is prepared while the repository can still be
+	// read, if it can be: removing the repository never waits on it.
+	wh, whErr := webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
+	if whErr != nil {
+		d.logger.Error("failed to prepare the delete webhook", "repo", r.Name(), "err", whErr)
 	}
+
+	// The row goes first, by its ID, and the directory of the name it had
+	// once that is committed.
+	dir := d.RepositoryPath(r)
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		m, err := d.store.GetRepoByID(ctx, tx, r.ID())
 		if err != nil {
 			return err
 		}
-		if err := d.store.DeleteRepoByID(ctx, tx, r.ID()); err != nil {
-			return err
-		}
-		return os.RemoveAll(d.repoPath(m.Name))
+		dir = d.repoPath(m.Name)
+		return d.store.DeleteRepoByID(ctx, tx, r.ID())
 	}); err != nil {
 		return wrapRepoError(err)
 	}
-	return webhook.SendEvent(ctx, wh)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+
+	if whErr == nil {
+		if err := webhook.SendEvent(ctx, wh); err != nil {
+			d.logger.Error("failed to send the delete webhook", "repo", r.Name(), "err", err)
+		}
+	}
+	return nil
 }
 
 // DeleteRepository deletes a repository.
@@ -592,48 +606,53 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 	rp := filepath.Join(d.repoPath(name))
 
 	r, err := d.Repository(ctx, name)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, proto.ErrRepoNotFound) {
 		return err
 	}
 
-	// A repository whose directory is missing still has a row to delete.
-	// Capture the webhook event only when the repository can be read.
+	// The delete webhook is prepared while the repository can still be
+	// read, if it can be: deleting never waits on it. A repository whose
+	// directory is missing has no event, but its row is still deleted.
 	var wh webhook.RepositoryEvent
+	var send bool
 	if r != nil {
-		wh, err = webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete)
-		if err != nil {
-			return err
+		if wh, err = webhook.NewRepositoryEvent(ctx, proto.UserFromContext(ctx), r, webhook.RepositoryEventActionDelete); err != nil {
+			d.logger.Error("failed to prepare the delete webhook", "repo", name, "err", err)
+		} else {
+			send = true
 		}
 	}
 
-	// lfsRoot is the repository's LFS storage, once its row is found.
+	// The row goes first and the directory once that is committed, so a
+	// failed or cancelled transaction leaves the repository whole. A
+	// directory with no row is a leftover, and goes too. If removing the
+	// directory fails, the name stays taken by what is left, and deleting
+	// the name again removes it.
 	var lfsRoot string
+	var found bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		repom, dberr := d.store.GetRepoByName(ctx, tx, name)
-		_, ferr := os.Stat(rp)
-		if dberr != nil && ferr != nil {
+		switch {
+		case dberr == nil:
+		case !errors.Is(db.WrapError(dberr), db.ErrRecordNotFound):
+			return dberr
+		case d.leftoverDir(name):
+			return nil
+		default:
 			return proto.ErrRepoNotFound
 		}
-
-		// If the repo is not in the database but the directory exists, remove it
-		if dberr != nil && ferr == nil {
-			return os.RemoveAll(rp)
-		} else if dberr != nil {
-			return db.WrapError(dberr)
-		}
-
+		found = true
 		lfsRoot = filepath.Join(d.cfg.DataPath, "lfs", strconv.FormatInt(repom.ID, 10))
-		if err := d.store.DeleteRepoByName(ctx, tx, name); err != nil {
-			return db.WrapError(err)
-		}
-
-		return os.RemoveAll(rp)
+		return d.store.DeleteRepoByName(ctx, tx, name)
 	}); err != nil {
-		if errors.Is(err, db.ErrRecordNotFound) {
+		if errors.Is(err, db.ErrRecordNotFound) || errors.Is(err, proto.ErrRepoNotFound) {
 			return proto.ErrRepoNotFound
 		}
-
 		return db.WrapError(err)
+	}
+	if err := os.RemoveAll(rp); err != nil {
+		d.logger.Error("failed to remove the repository directory", "repo", name, "err", err)
+		return errRepoUpdate
 	}
 
 	// The LFS storage goes whole once the records are gone: recorded
@@ -644,10 +663,12 @@ func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 		}
 	}
 
-	if r == nil {
-		return nil
+	if found && send {
+		if err := webhook.SendEvent(ctx, wh); err != nil {
+			d.logger.Error("failed to send the delete webhook", "repo", name, "err", err)
+		}
 	}
-	return webhook.SendEvent(ctx, wh)
+	return nil
 }
 
 // RenameRepository renames a repository.
@@ -704,36 +725,20 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return errRepoUpdate
 	}
 
-	moved, claimHeld := false, true
+	// The row is renamed first, and the directory moved once that is
+	// committed. Until then the repository's directory stays where it is,
+	// so its name stays taken, and a failed or cancelled transaction leaves
+	// the repository exactly as it was: only the new name's claim is given
+	// up.
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		// A directory with no repository row is not a repository to move.
 		if _, err := d.store.GetRepoByName(ctx, tx, oldName); err != nil {
 			return err
 		}
-		if err := d.store.SetRepoNameByName(ctx, tx, oldName, newName); err != nil {
-			return err
-		}
-
-		held, err := moveOntoClaim(op, np)
-		if err != nil {
-			claimHeld = held
-			d.logger.Error("failed to move repository", "repo", oldName, "err", err)
-			return errRepoUpdate
-		}
-		moved = true
-
-		return nil
+		return d.store.SetRepoNameByName(ctx, tx, oldName, newName)
 	}); err != nil {
-		// The row keeps the old name, so the directory goes back, or the
-		// claim, still empty, is given up if it is still this rename's.
-		if moved {
-			if rerr := os.Rename(np, op); rerr != nil {
-				d.logger.Error("failed to move repository back", "repo", oldName, "err", rerr)
-			}
-		} else if claimHeld {
-			if rerr := os.Remove(np); rerr != nil {
-				d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
-			}
+		if rerr := os.Remove(np); rerr != nil {
+			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
 		}
 		if errors.Is(db.WrapError(err), db.ErrDuplicateKey) {
 			return proto.ErrRepoExist
@@ -741,19 +746,33 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return wrapRepoError(err)
 	}
 
+	// The move no longer depends on the request. If it fails, nothing has
+	// moved, and the row gets its old name back.
+	if held, err := moveOntoClaim(op, np); err != nil {
+		d.logger.Error("failed to move repository", "repo", oldName, "err", err)
+		if held {
+			if rerr := os.Remove(np); rerr != nil {
+				d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
+			}
+		}
+		restore := context.WithoutCancel(ctx)
+		if rerr := d.db.TransactionContext(restore, func(tx *db.Tx) error {
+			return d.store.SetRepoNameByName(restore, tx, newName, oldName)
+		}); rerr != nil {
+			d.logger.Error("failed to give the repository its old name back after a failed move", "repo", oldName, "err", rerr)
+		}
+		return errRepoUpdate
+	}
+
+	// The rename is done. Its webhook and event are sent if they can be;
+	// a failure to send them is logged, not returned.
 	user := proto.UserFromContext(ctx)
-	repo, err := d.Repository(ctx, newName)
-	if err != nil {
-		return err
-	}
-
-	wh, err := webhook.NewRepositoryEvent(ctx, user, repo, webhook.RepositoryEventActionRename)
-	if err != nil {
-		return err
-	}
-
-	if err := webhook.SendEvent(ctx, wh); err != nil {
-		return err
+	if repo, err := d.Repository(ctx, newName); err != nil {
+		d.logger.Error("failed to read the renamed repository for its webhook", "repo", newName, "err", err)
+	} else if wh, err := webhook.NewRepositoryEvent(ctx, user, repo, webhook.RepositoryEventActionRename); err != nil {
+		d.logger.Error("failed to prepare the rename webhook", "repo", newName, "err", err)
+	} else if err := webhook.SendEvent(ctx, wh); err != nil {
+		d.logger.Error("failed to send the rename webhook", "repo", newName, "err", err)
 	}
 
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{
@@ -1185,6 +1204,31 @@ func (d *Backend) RepositoryPath(r proto.Repository) string {
 		return rr.path
 	}
 	return d.repoPath(r.Name())
+}
+
+// leftoverDir reports whether the directory of name, which has no
+// repository row, is there under exactly that spelling, every segment of
+// it, so that it is a leftover to remove. On a file system that ignores
+// letter case the directory of another repository answers to name too, and
+// that is not a leftover.
+func (d *Backend) leftoverDir(name string) bool {
+	root := filepath.Join(d.cfg.DataPath, "repos")
+	rel, err := filepath.Rel(root, d.repoPath(name))
+	if err != nil {
+		return false
+	}
+	dir := root
+	for _, segment := range strings.Split(rel, string(filepath.Separator)) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return false
+		}
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == segment }) {
+			return false
+		}
+		dir = filepath.Join(dir, segment)
+	}
+	return true
 }
 
 // repoPathExists reports whether anything occupies a repository's directory,
