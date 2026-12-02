@@ -13,16 +13,26 @@ tasks:
     silent: true
 
   test:
-    desc: Run the Go and TypeScript tests
+    desc: Run the Go tests in containers (GELATO_TEST_HOST=1 runs them on this machine) and the TypeScript tests
+    cmds:
+      - task: test:go:{{if eq (env "GELATO_TEST_HOST") "1"}}host{{else}}container{{end}}
+      - task: gelato-messages:test
+
+  test:go:host:
+    internal: true
     env:
       GELATO_OPENBAO_ENABLED: "false"
       GELATO_NATS_ENABLED: "false"
     cmds:
       - go test ./...
-      - task: gelato-messages:test
+
+  test:go:container:
+    internal: true
+    cmds:
+      - task: test:container
 
   test:container:
-    desc: Run the Go suites (SQLite and PostgreSQL 17) in containers; add -- [package] [-run X] [-count N]
+    desc: 'Run the Go suites (SQLite and PostgreSQL 17) in containers; task test:container -- [options] [--] [go test arguments]'
     cmds:
       - python3 scripts/test-container.py {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 

@@ -59,4 +59,8 @@ jobs:
           tar -xzf intentional-linux-x86_64.tar.gz intentional-linux-x86_64/intentional
           echo "$RUNNER_TEMP/intentional-linux-x86_64" >> "$GITHUB_PATH"
 
+      # The hosted runner is the disposable machine, so the Go tests run on it
+      # directly; elsewhere task check runs them in containers.
       - run: task check
+        env:
+          GELATO_TEST_HOST: "1"
