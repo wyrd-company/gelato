@@ -77,8 +77,11 @@ def die(message):
 def seconds(duration):
     match = re.fullmatch(r"([0-9]+)([smh])", duration)
     if not match:
-        die(f"invalid timeout {duration!r}: use a number and s, m or h")
-    return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+        die(f"invalid timeout {duration!r}: use a positive number and s, m or h")
+    total = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    if total < 1:
+        die(f"invalid timeout {duration!r}: the limit must be positive, or the tests would have none")
+    return total
 
 
 def parse(args):
@@ -107,7 +110,7 @@ def parse(args):
     if options["suite"] not in ("all", "sqlite", "postgres"):
         die(f"--suite must be sqlite, postgres or all, not {options['suite']!r}")
     if not options["pids_limit"].isdigit() or int(options["pids_limit"]) < 1:
-        die(f"invalid --pids-limit {options['pids_limit']!r}")
+        die(f"invalid --pids-limit {options['pids_limit']!r}: use a positive whole number")
     for arg in args:
         if re.fullmatch(r"-{1,2}(test\.)?timeout(=.*)?", arg):
             die("use the runner's --timeout, not go test's -timeout")
