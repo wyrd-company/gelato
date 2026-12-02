@@ -35,6 +35,6 @@ Gelato also refuses a remote that the server's Git configuration would send else
 
 ## When the checks run
 
-Gelato checks the remote when a repository is imported, with the access of the person importing it. It checks the stored remotes again before every mirror pull and every remote push, with the current access of the repository's owner, because a stored URL can predate the rules in force. A repository created by someone signed in with a certificate has no owning user, and Gelato treats it as a server administrator's. A pull or push whose remote fails the check is skipped, and the server log says why.
+Gelato checks the remote when a repository is imported, with the access of the person importing it. It checks the stored remotes again before every mirror pull and every remote push, with the current access of the repository's owner, because a stored URL can predate the rules in force. A repository created by someone signed in with a certificate has no owning user, and Gelato treats it as a server administrator's. A pull or push whose remote fails the check is skipped. The server log says why for a pull, and for a push when [`log.path`](reference/configuration-reference.md#logpath) names a log file, since a push runs in a process of its own.
 
 The checks need Git 2.37 or newer on the server, the first release that can make Git connect to a checked address. With an older Git, imports answer `imports are disabled on this server`, mirror pulls and remote pushes do not run, and the server log says why at startup. The container image ships a newer Git.
