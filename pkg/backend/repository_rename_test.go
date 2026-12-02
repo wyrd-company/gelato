@@ -11,7 +11,8 @@ import (
 )
 
 // strictRename moves a directory only to a destination that does not
-// exist, as MoveFileW, which os.Rename calls on Windows, does.
+// exist, as os.Rename does on Windows, where MoveFileExW refuses an existing
+// destination directory.
 func strictRename(op, np string) error {
 	if _, err := os.Lstat(np); err == nil {
 		return &os.LinkError{Op: "rename", Old: op, New: np, Err: fs.ErrExist}

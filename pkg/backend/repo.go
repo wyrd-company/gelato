@@ -288,8 +288,8 @@ func claimRepoPath(rp string) error {
 
 // renameReplacesEmptyDir says whether renameDir replaces an empty
 // destination directory in one step, as the POSIX rename system call does.
-// On Windows the rename needs the destination to be absent, as MoveFileW,
-// which os.Rename calls there, does. Tests replace both.
+// On Windows the destination must be absent: os.Rename calls MoveFileExW,
+// which refuses an existing destination directory. Tests replace both.
 var (
 	renameReplacesEmptyDir = runtime.GOOS != "windows"
 	renameDir              = platformRenameDir
