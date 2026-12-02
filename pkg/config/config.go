@@ -213,8 +213,9 @@ type LogConfig struct {
 	// such as `2006-01-02 15:04:05`.
 	TimeFormat string `env:"TIME_FORMAT" yaml:"time_format"`
 
-	// Path is the file Gelato appends its logs to. When it is empty, Gelato
-	// writes its logs to standard error.
+	// Path is the file Gelato appends its logs to, creating any missing
+	// parent directories. When it is empty, Gelato writes its logs to
+	// standard error.
 	Path string `env:"PATH" yaml:"path"`
 }
 
