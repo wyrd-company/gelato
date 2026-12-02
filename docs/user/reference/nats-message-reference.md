@@ -52,6 +52,7 @@ Gelato checks a command in this order, and replies with `ok` false and the reaso
 5. A principal of the certificate grants admin access, such as `role:admin`.
 6. The signature verifies against the payload with the certificate's key.
 7. No earlier command used the same `requestId` within `nats.request_max_skew`.
+8. The command arrived on the subject of the action its payload names.
 
 It is encoded as a MessagePack map:
 
@@ -82,7 +83,7 @@ Subject: `gelato.admin.repo.branch`. The signed payload is a JSON object:
 | Field | Type | Description |
 | --- | --- | --- |
 | `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
-| `action` | string | The action to run, such as `repo.create`. It is required. Gelato runs the action the payload names, so send the command to the same action's subject. |
+| `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
 | `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
 | `repository` | string | The path of the repository. It is required. |
@@ -101,7 +102,7 @@ Subject: `gelato.admin.repo.create`. The signed payload is a JSON object:
 | Field | Type | Description |
 | --- | --- | --- |
 | `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
-| `action` | string | The action to run, such as `repo.create`. It is required. Gelato runs the action the payload names, so send the command to the same action's subject. |
+| `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
 | `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
 | `repository` | string | The path of the repository to create. It is required. |
@@ -125,7 +126,7 @@ Subject: `gelato.admin.repo.rename`. The signed payload is a JSON object:
 | Field | Type | Description |
 | --- | --- | --- |
 | `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
-| `action` | string | The action to run, such as `repo.create`. It is required. Gelato runs the action the payload names, so send the command to the same action's subject. |
+| `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
 | `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
 | `repository` | string | The path of the repository to rename. It is required. |
@@ -142,7 +143,7 @@ Subject: `gelato.admin.repo.tag`. The signed payload is a JSON object:
 | Field | Type | Description |
 | --- | --- | --- |
 | `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
-| `action` | string | The action to run, such as `repo.create`. It is required. Gelato runs the action the payload names, so send the command to the same action's subject. |
+| `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
 | `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
 | `repository` | string | The path of the repository. It is required. |

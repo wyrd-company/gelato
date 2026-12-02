@@ -110,6 +110,7 @@ type SSHSignature struct {
 //  6. The signature verifies against the payload with the certificate's key.
 //  7. No earlier command used the same `requestId` within
 //     `nats.request_max_skew`.
+//  8. The command arrived on the subject of the action its payload names.
 type AdminEnvelope struct {
 	// Payload is the action's request as UTF-8 JSON. The signature covers
 	// exactly these bytes.
@@ -131,8 +132,8 @@ type AdminRequestBase struct {
 	RequestID string `json:"requestId,omitempty"`
 
 	// Action is the action to run, such as `repo.create`. It is required.
-	// Gelato runs the action the payload names, so send the command to the
-	// same action's subject.
+	// Send the command to this action's subject: Gelato refuses it on any
+	// other.
 	Action string `json:"action"`
 
 	// Target is reserved. Gelato ignores it.
