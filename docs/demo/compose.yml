@@ -25,6 +25,7 @@ services:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: root
       GELATO_DEMO_OWNER: ${GELATO_DEMO_OWNER:?the user and group that own the recording}
+      GELATO_DEMO_TAPE: ${GELATO_DEMO_TAPE:-demo}
     volumes:
       - ./docs/demo:/demo:ro
       - ./docs/user/assets:/recording/docs/user/assets

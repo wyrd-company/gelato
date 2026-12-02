@@ -1,12 +1,19 @@
-# Demo recording
+# Demo recordings
 
-`task demo` records [`docs/user/assets/demo.gif`](../user/assets/demo.gif),
-the recording for the README. Commit the new GIF with the change that made it
-stale.
+Two recordings in `docs/user/assets/` come from tapes in this folder. Commit a
+new GIF with the change that made it stale.
 
-The recording shows Gelato refusing a plain SSH key, OpenBao signing the key
-with read access, and the certificate opening Gelato's terminal UI. The user
-then browses a repository's README, a file and its commit history.
+- `task demo` records [`demo.gif`](../user/assets/demo.gif) from
+  [`demo.tape`](demo.tape): the recording for the README, the product page and
+  the guide to the terminal interface. It shows Gelato refusing a plain SSH
+  key, OpenBao signing the key with read access, and the certificate opening
+  Gelato's terminal UI. The user then browses a repository's README, a file
+  and its commit history.
+- `task demo:tutorial` records [`tutorial.gif`](../user/assets/tutorial.gif)
+  from [`tutorial.tape`](tutorial.tape): the steps of the tutorial in
+  `docs/user/push-your-first-repository.md`, from making a key to the refused
+  read-only push, typed as the tutorial writes them. Change the tape with the
+  tutorial.
 
 ## What it runs
 
@@ -20,9 +27,16 @@ then browses a repository's README, a file and its commit history.
    [`run.sh`](run.sh) in it. The recorder shares Gelato's network namespace,
    so `localhost:23231` is Gelato, as in the README.
 3. `run.sh` makes a throwaway admin key and has OpenBao sign it for
-   `role:admin`. [`seed.sh`](seed.sh) creates three synthetic repositories
-   with it and pushes their history.
-4. VHS plays [`demo.tape`](demo.tape) and writes the GIF, owned by you.
+   `role:admin`, which it uses to wait until Gelato is ready. For `demo.tape`,
+   [`seed.sh`](seed.sh) creates three synthetic repositories with it and
+   pushes their history. For `tutorial.tape`, `run.sh` instead leaves the
+   state the tutorial's first steps leave: the folder `~/gelato-tutorial` and
+   the tutorial's `ssh_config` in it. It also sets Git's user name and email,
+   which the tutorial sets in the clone, so the recording leaves them out.
+4. VHS plays the tape and writes the GIF, owned by you. The recorder has no
+   Docker, so `tutorial.tape` defines a hidden `docker` function that runs the
+   `bao` part of the tutorial's `docker compose exec -T openbao bao ...` with
+   the recorder's OpenBao CLI, against the stack's OpenBao.
 5. It removes the stack and its volumes, on success or failure. The keys only
    ever exist inside the recorder, which is removed too. The images it built,
    `gelato-demo-gelato` and `gelato-demo-recorder`, stay as build cache.
@@ -62,3 +76,5 @@ the snapshot has them.
 
 Change what the user does in `demo.tape`, and the repositories they see in
 `seed.sh`. Run `task demo`, then watch the whole GIF before committing it.
+When the tutorial's commands change, change `tutorial.tape` to match and run
+`task demo:tutorial`.

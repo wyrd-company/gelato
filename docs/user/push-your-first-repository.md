@@ -8,7 +8,7 @@ In this tutorial we run Gelato on our own machine, have OpenBao sign an SSH cert
 
 We need Docker with Compose, Git, and the OpenSSH client (`ssh` and `ssh-keygen`). Everything we make lives in `~/gelato-tutorial`, and the last step removes it.
 
-![A terminal session in which Gelato refuses a plain SSH key, OpenBao signs the key, and the certificate opens Gelato's terminal interface on a repository.](assets/demo.gif)
+![A terminal session that follows this tutorial: Gelato refuses Ada's plain key, OpenBao signs it with write access, and Ada creates the repository hello, clones it, pushes a commit and reads the file back; signed again with read access only, the next push is refused.](assets/tutorial.gif)
 
 ## Start the demo stack
 

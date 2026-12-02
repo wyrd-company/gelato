@@ -129,6 +129,11 @@ tasks:
     cmds:
       - bash docs/demo/record.sh
 
+  demo:tutorial:
+    desc: Record docs/user/assets/tutorial.gif, the tutorial's steps, with the demo stack (see docs/demo/README.md)
+    cmds:
+      - bash docs/demo/record.sh tutorial
+
   dev:
     desc: Run the server locally, rebuilding on change
     watch: true

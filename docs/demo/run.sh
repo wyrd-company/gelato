@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Runs in the recorder container of docs/demo/compose.yml, started by
 # docs/demo/record.sh. The container shares Gelato's network namespace, so
-# localhost:23231 is Gelato. It makes throwaway keys, seeds the server with
-# seed.sh, records demo.tape into docs/user/assets/demo.gif, and gives the GIF
-# to GELATO_DEMO_OWNER.
+# localhost:23231 is Gelato. It records the tape GELATO_DEMO_TAPE names into
+# docs/user/assets/<tape>.gif and gives the GIF to GELATO_DEMO_OWNER:
+#
+# - demo: makes throwaway keys, seeds the server with seed.sh, and records
+#   demo.tape;
+# - tutorial: prepares the tutorial's folder and SSH configuration, as the
+#   tutorial's first steps leave them, and Git's user name and email, and
+#   records tutorial.tape.
 set -euo pipefail
 
 work=$(mktemp -d)
@@ -63,15 +68,44 @@ export GELATO_DEMO_ADMIN_SSH_CONFIG=$work/admin/ssh_config
 retry "Gelato to accept the admin certificate" \
 	ssh -F "$GELATO_DEMO_ADMIN_SSH_CONFIG" -o BatchMode=yes -p 23231 localhost repo list
 
-echo "Seeding synthetic repositories"
-sh /demo/seed.sh
+case ${GELATO_DEMO_TAPE:-demo} in
+demo)
+	echo "Seeding synthetic repositories"
+	sh /demo/seed.sh
 
-# The recorded user's key. demo.tape has OpenBao sign it on camera.
-ssh-keygen -q -t ed25519 -N '' -C ada -f "$work/ada/id_ed25519"
-ssh_config ada "$work/ada"
-export GELATO_DEMO_HOME=$work/ada
+	# The recorded user's key. demo.tape has OpenBao sign it on camera.
+	ssh-keygen -q -t ed25519 -N '' -C ada -f "$work/ada/id_ed25519"
+	ssh_config ada "$work/ada"
+	export GELATO_DEMO_HOME=$work/ada
+	;;
+tutorial)
+	# The state after the tutorial's "Start the demo stack" step, and the SSH
+	# configuration its "Make a key" step writes, word for word. The tape
+	# starts at that step's ssh-keygen. The recorder runs as root, so ~ is
+	# /root for the shell and for ssh alike.
+	mkdir -p ~/gelato-tutorial/gelato
+	# The tutorial sets these in the clone; the recording leaves them out.
+	git config --global user.name "Ada Example"
+	git config --global user.email ada@example.com
+	cat >~/gelato-tutorial/ssh_config <<'EOF'
+Host gelato
+  HostName localhost
+  Port 23231
+  User ada
+  IdentityFile ~/gelato-tutorial/ada
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile ~/gelato-tutorial/known_hosts
+EOF
+	;;
+*)
+	echo "unknown tape: $GELATO_DEMO_TAPE" >&2
+	exit 2
+	;;
+esac
 
-echo "Recording docs/user/assets/demo.gif"
+gif=docs/user/assets/$GELATO_DEMO_TAPE.gif
+echo "Recording $gif"
 cd /recording
-vhs /demo/demo.tape
-chown "$GELATO_DEMO_OWNER" docs/user/assets/demo.gif
+vhs "/demo/$GELATO_DEMO_TAPE.tape"
+chown "$GELATO_DEMO_OWNER" "$gif"

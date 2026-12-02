@@ -6,6 +6,7 @@ assets:
   - assets/logo-dark.svg
   - assets/logo.svg
   - assets/social-image.png
+  - assets/tutorial.gif
   - reference/definitions/gelato-messages.ts
   - reference/definitions/messages.go
 products:
