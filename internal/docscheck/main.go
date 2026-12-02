@@ -18,7 +18,9 @@
 //   - a file in docs/user/ is neither a page, docs.yml, the changelog nor a
 //     listed asset;
 //   - a page names no product of docs.yml, or the product's nav does not list
-//     each of its pages exactly once.
+//     each of its pages exactly once;
+//   - a line of a page holds a code fence (```) after other text, which leaves
+//     the block open, so that the rest of the page renders as code.
 package main
 
 import (
@@ -197,6 +199,9 @@ func check(dir string) ([]string, string, error) {
 		if _, ok := m.Products[pg.product]; !ok {
 			report("%s: front matter names product %q, which docs.yml does not have", rel, pg.product)
 		}
+		for _, line := range pg.strayFences() {
+			report("%s:%d: a code fence follows other text on the line; put it on a line of its own", rel, pg.line+line)
+		}
 		for _, l := range pg.links() {
 			links++
 			if msg := resolve(pg, l.dest, pages, listed, used); msg != "" {
@@ -350,6 +355,21 @@ func (pg *page) links() []link {
 		return ast.WalkContinue, nil
 	})
 	return links
+}
+
+// fenceLine matches a line that opens or closes a fenced code block.
+var fenceLine = regexp.MustCompile("^ {0,3}(```|~~~)")
+
+// strayFences returns the zero-based lines of the body that hold a code
+// fence after other text, such as a command followed by the closing ```.
+func (pg *page) strayFences() []int {
+	var lines []int
+	for i, line := range strings.Split(string(pg.body), "\n") {
+		if strings.Contains(line, "```") && !fenceLine.MatchString(line) {
+			lines = append(lines, i)
+		}
+	}
+	return lines
 }
 
 // firstOffset returns the offset of the first text inside n, or 0.

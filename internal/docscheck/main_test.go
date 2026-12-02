@@ -186,6 +186,11 @@ func TestCheckFindsEachProblem(t *testing.T) {
 			want:   `start.md: front matter names product "sorbet", which docs.yml does not have`,
 		},
 		{
+			name:   "code fence after other text",
+			change: map[string]string{"start.md": start + "\n```bash\n  --flag \\\n  --env X=1 ```\n\n## Later\n"},
+			want:   "start.md:19: a code fence follows other text on the line",
+		},
+		{
 			name:   "page without front matter",
 			change: map[string]string{"start.md": "# Start\n"},
 			want:   "start.md: no front matter",
