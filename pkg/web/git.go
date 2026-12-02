@@ -241,6 +241,10 @@ func badCredentials(err error) bool {
 	return errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword)
 }
 
+func authServiceError(err error) bool {
+	return err != nil && !badCredentials(err) && !errors.Is(err, proto.ErrUserNotFound)
+}
+
 // requireCaller refuses an anonymous request when keyless access is off.
 func requireCaller(w http.ResponseWriter, r *http.Request) bool {
 	ctx := r.Context()
@@ -260,6 +264,10 @@ func withCaller(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, audience, scoped, err := authenticateCaller(r)
 		r = identified(r, user, err)
+		if authServiceError(err) {
+			renderInternalServerError(w, r)
+			return
+		}
 		if scoped {
 			r = r.WithContext(context.WithValue(r.Context(), tokenScopeKey{}, audience))
 		}
@@ -389,6 +397,18 @@ func denyRead(w http.ResponseWriter, r *http.Request, lfsJSON bool) {
 func withAccess(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, authErr := identify(r)
+		file := mux.Vars(r)["file"]
+		lfsJSON := strings.HasPrefix(file, "info/lfs")
+		if authServiceError(authErr) {
+			if lfsJSON {
+				renderJSON(w, http.StatusInternalServerError, lfs.ErrorResponse{
+					Message: "internal server error",
+				})
+			} else {
+				renderInternalServerError(w, r)
+			}
+			return
+		}
 		if !requireCaller(w, r) {
 			return
 		}
@@ -398,10 +418,8 @@ func withAccess(next http.Handler) http.HandlerFunc {
 		logger := log.FromContext(ctx)
 		be := backend.FromContext(ctx)
 		repoName := mux.Vars(r)["repo"]
-		file := mux.Vars(r)["file"]
 		service := git.Service(mux.Vars(r)["service"])
 		user := proto.UserFromContext(ctx)
-		lfsJSON := strings.HasPrefix(file, "info/lfs")
 
 		if lfsJSON && !cfg.LFS.Enabled {
 			logger.Debug("LFS is not enabled, skipping")

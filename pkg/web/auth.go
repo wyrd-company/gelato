@@ -13,6 +13,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/utils"
 )
 
 // authenticate authenticates the user from the request. repo is the
@@ -38,50 +39,51 @@ func authenticateCaller(r *http.Request) (user proto.User, audience []string, sc
 func authenticateFor(r *http.Request, repo *string) (proto.User, []string, error) {
 	// Prefer the Authorization header
 	user, audience, err := parseAuthHdr(r, repo)
-	if err != nil || user == nil {
-		if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidPassword) {
-			return nil, nil, err
-		}
+	if errors.Is(err, ErrInvalidHeader) || noAccountForToken(err) || (err == nil && user == nil) {
 		return nil, audience, proto.ErrUserNotFound
 	}
 
-	return user, audience, nil
+	return user, audience, err
 }
 
 // ErrInvalidPassword is returned when the password is invalid.
 var ErrInvalidPassword = errors.New("invalid password")
 
 func parseUsernamePassword(ctx context.Context, username, password string) (proto.User, error) {
-	logger := log.FromContext(ctx)
-	be := backend.FromContext(ctx)
-
-	if username != "" && password != "" {
-		user, err := be.User(ctx, username)
-		if err == nil && user != nil && backend.VerifyPassword(password, user.Password()) {
-			return user, nil
-		}
-
-		// Try to authenticate using access token as the password
-		user, err = be.UserByAccessToken(ctx, password)
-		if err == nil {
-			return user, nil
-		}
-
-		logger.Error("invalid password or token", "username", username, "err", err)
-		return nil, ErrInvalidPassword
-	} else if username != "" {
-		// Try to authenticate using access token as the username
-		logger.Debug("trying to authenticate using access token as username", "username", username)
-		user, err := be.UserByAccessToken(ctx, username)
-		if err == nil {
-			return user, nil
-		}
-
-		logger.Error("failed to get user", "err", err)
-		return nil, ErrInvalidToken
+	if username == "" {
+		return nil, proto.ErrUserNotFound
 	}
+	be := backend.FromContext(ctx)
+	token, invalid := username, ErrInvalidToken
+	if password != "" {
+		user, err := lookupAuthUser(ctx, be, username)
+		if err != nil && !errors.Is(err, proto.ErrUserNotFound) {
+			return nil, err
+		}
+		if user != nil && backend.VerifyPassword(password, user.Password()) {
+			return user, nil
+		}
+		// Try to authenticate using access token as the password
+		token, invalid = password, ErrInvalidPassword
+	}
+	user, err := be.UserByAccessToken(ctx, token)
+	if noAccountForToken(err) {
+		return nil, invalid
+	}
+	return user, err
+}
 
-	return nil, proto.ErrUserNotFound
+func noAccountForToken(err error) bool {
+	return errors.Is(err, proto.ErrUserNotFound) || errors.Is(err, proto.ErrTokenExpired)
+}
+
+func lookupAuthUser(ctx context.Context, be *backend.Backend, username string) (proto.User, error) {
+	// A malformed username cannot name an account, but Basic authentication
+	// can still use a token as its password.
+	if utils.ValidateUsername(strings.ToLower(username)) != nil {
+		return nil, proto.ErrUserNotFound
+	}
+	return be.User(ctx, username)
 }
 
 // ErrInvalidHeader is returned when the authorization header is invalid.
@@ -106,7 +108,7 @@ func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 
 	parts := strings.SplitN(header, " ", 2)
 	if len(parts) != 2 {
-		return nil, nil, errors.New("invalid authorization header")
+		return nil, nil, ErrInvalidHeader
 	}
 
 	switch strings.ToLower(parts[0]) {
@@ -141,10 +143,10 @@ func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 		parts := strings.SplitN(claims.Subject, "#", 2)
 		if len(parts) != 2 {
 			logger.Error("invalid jwt subject", "subject", claims.Subject)
-			return nil, audience, errors.New("invalid jwt subject")
+			return nil, audience, proto.ErrUserNotFound
 		}
 
-		user, err := be.User(ctx, parts[0])
+		user, err := lookupAuthUser(ctx, be, parts[0])
 		if err != nil {
 			logger.Error("failed to get user", "err", err)
 			return nil, audience, err
@@ -153,7 +155,7 @@ func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 		expectedSubject := fmt.Sprintf("%s#%d", user.Username(), user.ID())
 		if expectedSubject != claims.Subject {
 			logger.Error("invalid jwt subject", "subject", claims.Subject, "expected", expectedSubject)
-			return nil, audience, errors.New("invalid jwt subject")
+			return nil, audience, proto.ErrUserNotFound
 		}
 
 		return user, audience, nil

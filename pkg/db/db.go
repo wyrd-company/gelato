@@ -16,7 +16,8 @@ import (
 // DB is the interface for a Gelato database.
 type DB struct {
 	*sqlx.DB
-	logger *log.Logger
+	logger           *log.Logger
+	sqliteWriteQueue chan struct{}
 }
 
 // Open opens a database connection.
@@ -28,6 +29,9 @@ func Open(ctx context.Context, driverName string, dsn string) (*DB, error) {
 
 	d := &DB{
 		DB: db,
+	}
+	if driverName == "sqlite" {
+		d.sqliteWriteQueue = make(chan struct{}, 1)
 	}
 
 	if config.IsVerbose() {
@@ -52,6 +56,21 @@ type Tx struct {
 // Transaction implements db.DB.
 func (d *DB) Transaction(fn func(tx *Tx) error) error {
 	return d.TransactionContext(context.Background(), fn)
+}
+
+// WriteTransactionContext runs a write transaction. It queues concurrent calls
+// on the same SQLite pool before taking a connection, so they do not contend
+// for SQLite's single writer lock. Reads can continue on other connections.
+func (d *DB) WriteTransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
+	if d.sqliteWriteQueue != nil {
+		select {
+		case d.sqliteWriteQueue <- struct{}{}:
+			defer func() { <-d.sqliteWriteQueue }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return d.TransactionContext(ctx, fn)
 }
 
 // TransactionContext implements db.DB.

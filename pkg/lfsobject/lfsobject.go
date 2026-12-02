@@ -138,37 +138,22 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 		return 0, fmt.Errorf("%w: %s", ErrMismatch, oid)
 	}
 
-	// The record is written first, so on SQLite the transaction holds the
-	// write lock from its first statement and concurrent uploads wait their
-	// turn instead of failing when a read would turn into a write.
-	tx, err := dbx.BeginTxx(ctx, nil)
-	if err != nil {
-		return 0, db.WrapError(err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+	// Queue SQLite writers before opening the transaction. Its first
+	// statement writes the record, so it never tries to upgrade a read lock.
+	if err := dbx.WriteTransactionContext(ctx, func(tx *db.Tx) error {
+		if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
+			return err
 		}
-	}()
-	if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
-		return 0, db.WrapError(err)
-	}
-	if err := strg.Rename(staging, ObjectName(oid)); err != nil {
-		return 0, err
-	}
-	published = true
-
-	// Success needs the commit itself to succeed: a transaction the
-	// database already rolled back, as when the request is cancelled, has
-	// recorded nothing. The file then stays in place with no record. It
-	// is not present, and the next store of the object repairs it; it is
-	// not removed, as another store of the same object may have put it
-	// there and committed.
-	if err := tx.Commit(); err != nil {
+		if err := strg.Rename(staging, ObjectName(oid)); err != nil {
+			return err
+		}
+		// Leave the verified file in place if the commit fails. Another
+		// upload of the same object may already have recorded it.
+		published = true
+		return nil
+	}); err != nil {
 		return 0, fmt.Errorf("recording object: %w", db.WrapError(err))
 	}
-	committed = true
 	return n, nil
 }
 

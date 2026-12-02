@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/keygen"
 	"github.com/gorilla/mux"
 	"github.com/matryer/is"
 	"github.com/wyrd-company/gelato/pkg/access"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
+	"github.com/wyrd-company/gelato/pkg/db/models"
 	"github.com/wyrd-company/gelato/pkg/lfs"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/store"
@@ -148,6 +150,62 @@ func (f *lfsRepoFixture) verify(authorization, oid string, size int) *httptest.R
 
 func (f *lfsRepoFixture) upload(authorization, content string) *httptest.ResponseRecorder {
 	return basicUpload(f.ctx, f.router, "/shared-name.git/info/lfs/objects/basic/"+oidOf(content), authorization, content)
+}
+
+type failingAuthLookup struct{ store.Store }
+
+func (failingAuthLookup) GetAccessTokenByToken(context.Context, db.Handler, string) (models.AccessToken, error) {
+	return models.AccessToken{}, errors.New("database unavailable")
+}
+
+func (failingAuthLookup) FindUserByUsername(context.Context, db.Handler, string) (models.User, error) {
+	return models.User{}, errors.New("database unavailable")
+}
+
+func TestLFSBasicUploadReportsAuthLookupFailure(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	cfg := config.FromContext(f.ctx)
+	cfg.SSH.KeyPath = filepath.Join(t.TempDir(), "host_ed25519")
+	if _, err := keygen.New(cfg.SSH.KeyPath, keygen.WithKeyType(keygen.Ed25519), keygen.WithWrite()); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := backend.FromContext(f.ctx).User(f.ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearer := mintJWT(f.ctx, t, owner, f.repo.Name())
+	token := strings.TrimPrefix(f.writer, "token ")
+
+	be := backend.New(f.ctx, cfg, db.FromContext(f.ctx), failingAuthLookup{f.store})
+	f.ctx = backend.WithContext(f.ctx, be)
+	f.router = lfsTestRouter(f.ctx)
+
+	const content = "object with an unavailable credential lookup\n"
+	for _, tc := range []struct {
+		name, header string
+	}{
+		{"token", f.writer},
+		{"Basic with token as username", basicAuth(token, "")},
+		{"Basic with token as password", basicAuth("_", token)},
+		{"Basic with account username", basicAuth(owner.Username(), token)},
+		{"bearer", bearer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := f.upload(tc.header, content)
+			var response lfs.ErrorResponse
+			if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+				t.Fatalf("decode LFS error response: %v", err)
+			}
+			if w.Code != http.StatusInternalServerError || response.Message != "internal server error" {
+				t.Errorf("upload: got status %d, message %q; want 500 and a generic error", w.Code, response.Message)
+			}
+			if w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("LFS-Authenticate") != "" {
+				t.Error("upload asked for credentials despite an authentication service failure")
+			}
+		})
+	}
+	assertNoObject(f.ctx, t, f.repo, oidOf(content))
+	f.assertNothingStaged(t)
 }
 
 // TestLFSBasicUploadRepairsObjects checks objects whose record and stored
