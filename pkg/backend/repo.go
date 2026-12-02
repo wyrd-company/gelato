@@ -46,6 +46,18 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 		return nil, err
 	}
 
+	// A name an import is creating is taken.
+	release, err := claimNames(claimChange, d.repoPath(name))
+	if err != nil {
+		return nil, proto.ErrRepoExist
+	}
+	defer release()
+	return d.createRepository(ctx, name, user, opts)
+}
+
+// createRepository creates the repository for a name the caller has
+// claimed (see claimNames).
+func (d *Backend) createRepository(ctx context.Context, name string, user proto.User, opts proto.RepositoryOptions) (proto.Repository, error) {
 	rp := filepath.Join(d.repoPath(name))
 
 	var userID int64
@@ -187,8 +199,17 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 		return nil, stopped(err)
 	}
 
-	// Claiming the directory is what stops two imports of one name from
-	// cloning into the same place: the second fails here.
+	// While the import runs, the name is its own: nothing else can delete,
+	// replace or rename the repository it creates, so what it removes if it
+	// fails is its own. A name another import holds is taken.
+	release, err := claimNames(claimImport, imp.path)
+	if err != nil {
+		return nil, proto.ErrRepoExist
+	}
+	defer release()
+
+	// Claiming the directory is what stops an import from cloning over a
+	// repository that is there: it fails here.
 	if err := claimRepoPath(imp.path); err != nil {
 		return nil, err
 	}
@@ -368,7 +389,7 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 		return nil, err
 	}
 
-	r, err := d.CreateRepository(ctx, imp.name, user, imp.opts)
+	r, err := d.createRepository(ctx, imp.name, user, imp.opts)
 	if err != nil {
 		d.logger.Error("failed to create repository", "err", err, "name", imp.name)
 		if rerr := os.RemoveAll(imp.path); rerr != nil {
@@ -379,7 +400,7 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 
 	defer func() {
 		if err != nil {
-			if rerr := d.DeleteRepository(ctx, imp.name); rerr != nil {
+			if rerr := d.deleteRepository(ctx, imp.name); rerr != nil {
 				d.logger.Error("failed to delete repository", "err", rerr, "name", imp.name)
 			}
 			// This import made the repository's LFS storage, so all of it
@@ -440,6 +461,17 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 // It implements backend.Backend.
 func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 	name = utils.SanitizeRepo(name)
+	release, err := claimNames(claimChange, d.repoPath(name))
+	if err != nil {
+		return proto.ErrRepoImporting
+	}
+	defer release()
+	return d.deleteRepository(ctx, name)
+}
+
+// deleteRepository deletes the repository with a name the caller has
+// claimed (see claimNames).
+func (d *Backend) deleteRepository(ctx context.Context, name string) error {
 	rp := filepath.Join(d.repoPath(name))
 
 	r, err := d.Repository(ctx, name)
@@ -521,6 +553,14 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 
 	op := filepath.Join(d.repoPath(oldName))
 	np := filepath.Join(d.repoPath(newName))
+
+	// A repository being imported keeps its name, and no repository takes
+	// the name an import is creating.
+	release, err := claimNames(claimChange, op, np)
+	if err != nil {
+		return proto.ErrRepoImporting
+	}
+	defer release()
 	if _, err := os.Stat(op); err != nil {
 		return proto.ErrRepoNotFound
 	}

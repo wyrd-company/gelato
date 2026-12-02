@@ -1,0 +1,122 @@
+package backend
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wyrd-company/gelato/pkg/proto"
+	"github.com/wyrd-company/gelato/pkg/test"
+)
+
+// TestImportHoldsItsNameUntilItEnds checks that while an import runs, from
+// its clone to the end of its LFS fetch, the repository it creates cannot be
+// deleted, renamed or replaced, and no other repository can take its name;
+// and that when the import stops at the time limit, it removes only what it
+// created and the name is free again. Database and certificate admins are
+// checked.
+func TestImportHoldsItsNameUntilItEnds(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "4s")
+	be, cfg := newImportBackend(t)
+	build, lfsRequests := stallLFS(t)
+	withLFSClients(t, build)
+
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(lfsObjects("held", 1)))
+	healthy := test.ServeGitOverSSH(t, root, clientKey)
+	stalled := test.ServeStallingGitOverSSH(t, clientKey)
+
+	stages := []struct {
+		name   string
+		remote string
+		opts   proto.RepositoryOptions
+		// reached counts what the import has asked of the remote.
+		reached func() int
+	}{
+		{"while cloning", "ssh://git@" + stalled.Addr + "/x.git", proto.RepositoryOptions{}, stalled.Connections},
+		{"while fetching LFS objects", "ssh://git@" + healthy.Addr + "/source.git", proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"}, lfsRequests},
+	}
+
+	for kind, user := range importers(t, be, true) {
+		// Renaming sends a webhook event, which needs the server context and
+		// names the user.
+		ctx := proto.WithUserContext(be.ctx, user)
+		for _, stage := range stages {
+			t.Run(kind+" "+stage.name, func(t *testing.T) {
+				slug := strings.NewReplacer(" ", "-").Replace(kind + "-" + stage.name)
+				name := "held-" + slug
+				other := "other-" + slug
+				if _, err := be.CreateRepository(ctx, other, user, proto.RepositoryOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				otherHead := test.CommitToBareRepository(t, be.repoPath(other), "README.md", "# other\n")
+
+				before := stage.reached()
+				done := make(chan error, 1)
+				go func() {
+					_, err := be.ImportRepository(ctx, name, user, stage.remote, stage.opts)
+					done <- err
+				}()
+				deadline := time.Now().Add(10 * time.Second)
+				for stage.reached() == before {
+					if time.Now().After(deadline) {
+						t.Fatal("the import did not reach the remote, so the test proves nothing")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+
+				if err := be.DeleteRepository(ctx, name); !errors.Is(err, proto.ErrRepoImporting) {
+					t.Errorf("delete during the import: %v, want %v", err, proto.ErrRepoImporting)
+				}
+				if err := be.RenameRepository(ctx, name, name+"-renamed"); !errors.Is(err, proto.ErrRepoImporting) {
+					t.Errorf("rename of the import during it: %v, want %v", err, proto.ErrRepoImporting)
+				}
+				if err := be.RenameRepository(ctx, other, name); !errors.Is(err, proto.ErrRepoImporting) {
+					t.Errorf("rename onto the import's name during it: %v, want %v", err, proto.ErrRepoImporting)
+				}
+				if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{}); !errors.Is(err, proto.ErrRepoExist) {
+					t.Errorf("create of the import's name during it: %v, want %v", err, proto.ErrRepoExist)
+				}
+				if _, err := be.ImportRepository(ctx, name, user, stage.remote, stage.opts); !errors.Is(err, proto.ErrRepoExist) {
+					t.Errorf("second import of the name during the first: %v, want %v", err, proto.ErrRepoExist)
+				}
+
+				select {
+				case err := <-done:
+					if !errors.Is(err, proto.ErrImportTimedOut) {
+						t.Fatalf("import error = %v, want %v", err, proto.ErrImportTimedOut)
+					}
+				case <-time.After(30 * time.Second):
+					t.Fatal("the import did not return within 30s")
+				}
+
+				if _, err := be.Repository(ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Errorf("repository after the stopped import: %v, want %v", err, proto.ErrRepoNotFound)
+				}
+				if _, err := os.Stat(be.repoPath(name)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("repository directory after the stopped import: %v, want it absent", err)
+				}
+				if got := strings.TrimSpace(test.RunGit(t, be.repoPath(other), "rev-parse", "refs/heads/main")); got != otherHead {
+					t.Errorf("other repository's main = %q, want %s", got, otherHead)
+				}
+
+				// The name is free again.
+				if _, err := be.CreateRepository(ctx, name, user, proto.RepositoryOptions{}); err != nil {
+					t.Errorf("create after the import ended: %v", err)
+				}
+				if err := be.RenameRepository(ctx, name, name+"-renamed"); err != nil {
+					t.Errorf("rename after the import ended: %v", err)
+				}
+			})
+		}
+	}
+}

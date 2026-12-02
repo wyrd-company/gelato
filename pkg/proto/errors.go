@@ -29,6 +29,9 @@ var (
 	ErrFileNotFound = errors.New("file not found")
 	// ErrRepoNotFound is returned when a repository is not found.
 	ErrRepoNotFound = errors.New("repository not found")
+	// ErrRepoImporting is returned when a repository cannot be deleted or
+	// renamed because it is being imported.
+	ErrRepoImporting = errors.New("repository is being imported")
 	// ErrRepoExist is returned when a repository already exists.
 	ErrRepoExist = errors.New("repository already exists")
 	// ErrUserNotFound is returned when a user is not found.
