@@ -15,7 +15,8 @@ import (
 	_ "modernc.org/sqlite" // sqlite driver
 )
 
-// DB is the interface for a Gelato database.
+// DB is a Gelato database. Use ExecContext for standalone writes and a
+// write transaction for writes that return rows.
 type DB struct {
 	*sqlx.DB
 	logger           *log.Logger
@@ -100,16 +101,28 @@ func (d *DB) WriteTransactionContext(ctx context.Context, fn func(tx *Tx) error)
 
 // TransactionContext runs a transaction that may write. SQLite writers queue
 // before taking a connection, leaving other connections available to readers.
+// Use the supplied Tx for statements inside fn.
 func (d *DB) TransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
-	if d.sqliteWriteQueue != nil {
-		select {
-		case d.sqliteWriteQueue <- struct{}{}:
-			defer func() { <-d.sqliteWriteQueue }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	release, err := d.acquireWrite(ctx)
+	if err != nil {
+		return err
 	}
+	defer release()
 	return d.transactionContext(ctx, nil, fn)
+}
+
+// acquireWrite serializes standalone statements and transactions on the
+// same SQLite pool. The caller releases the slot after the write finishes.
+func (d *DB) acquireWrite(ctx context.Context) (func(), error) {
+	if d.sqliteWriteQueue == nil {
+		return func() {}, nil
+	}
+	select {
+	case d.sqliteWriteQueue <- struct{}{}:
+		return func() { <-d.sqliteWriteQueue }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // ReadTransactionContext runs a transaction for queries. On SQLite it skips

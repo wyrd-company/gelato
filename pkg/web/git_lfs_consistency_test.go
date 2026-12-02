@@ -532,6 +532,52 @@ func TestLFSUploadWithConcurrentSetHidden(t *testing.T) {
 	}
 }
 
+func TestLFSUploadsWithConcurrentLockWrites(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	const workers = 128
+	const locksURL = "/shared-name.git/info/lfs/locks"
+	content := func(i int) string { return "object uploaded alongside locks " + strconv.Itoa(i) }
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			<-start
+			if w := f.upload(f.writer, content(i)); w.Code != http.StatusOK {
+				t.Errorf("upload %d: got status %d, want 200: %s", i, w.Code, w.Body.String())
+			}
+		})
+		wg.Go(func() {
+			<-start
+			path := "assets/" + strconv.Itoa(i) + ".bin"
+			w := lockCreate(f.ctx, f.router, locksURL, f.writer, path)
+			if w.Code != http.StatusCreated {
+				t.Errorf("lock %s: got status %d, want 201: %s", path, w.Code, w.Body.String())
+				return
+			}
+			var created lfs.LockResponse
+			if err := json.NewDecoder(w.Body).Decode(&created); err != nil || created.Lock.ID == "" || created.Lock.Path != path {
+				t.Errorf("lock %s: got %+v, %v", path, created.Lock, err)
+				return
+			}
+			w = lfsRequest(f.ctx, f.router, http.MethodPost, locksURL+"/"+created.Lock.ID+"/unlock", f.writer, lfs.MediaType, "{}")
+			if w.Code != http.StatusOK {
+				t.Errorf("unlock %s: got status %d, want 200: %s", path, w.Code, w.Body.String())
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range workers {
+		f.assertStored(t, content(i))
+	}
+	locks, err := f.store.GetLFSLocks(f.ctx, db.FromContext(f.ctx), f.repo.ID(), 1, workers)
+	if err != nil || len(locks) != 0 {
+		t.Errorf("remaining locks = %v, %v, want none", locks, err)
+	}
+}
+
 // TestLFSBasicUploadAtLargestLimit checks that with lfs.max_object_bytes at
 // the largest value SQLite accepts, a basic upload with no Content-Length
 // stores a matching object.

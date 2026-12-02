@@ -60,6 +60,15 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 		}
 	})
 
+	t.Run("cancel a waiting standalone statement", func(t *testing.T) {
+		waitCtx, cancelWait := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancelWait()
+		_, err := dbx.ExecContext(waitCtx, "INSERT INTO writes VALUES (99)")
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			t.Errorf("waiting statement returned %v, want its own deadline error", err)
+		}
+	})
+
 	secondAttempt, secondReady := make(chan struct{}), make(chan struct{})
 	secondDone := make(chan error, 1)
 	go func() {
@@ -71,6 +80,11 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 		})
 	}()
 	<-secondAttempt
+	standaloneDone := make(chan error, 1)
+	go func() {
+		_, err := dbx.ExecContext(ctx, "INSERT INTO writes VALUES (3)")
+		standaloneDone <- err
+	}()
 
 	var count int
 	err = dbx.ReadTransactionContext(ctx, func(tx *Tx) error {
@@ -86,18 +100,18 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 	}
 	finishFirst()
 
-	for _, result := range []<-chan error{firstDone, secondDone} {
+	for _, result := range []<-chan error{firstDone, secondDone, standaloneDone} {
 		select {
 		case err := <-result:
 			if err != nil {
-				t.Errorf("write transaction: %v", err)
+				t.Errorf("queued write: %v", err)
 			}
 		case <-ctx.Done():
 			t.Fatal("writer did not finish after releasing the first transaction")
 		}
 	}
-	if err := dbx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes"); err != nil || count != 2 {
-		t.Errorf("read after both transactions = %d, %v, want 2 rows", count, err)
+	if err := dbx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes"); err != nil || count != 3 {
+		t.Errorf("read after the writes = %d, %v, want 3 rows", count, err)
 	}
 }
 
