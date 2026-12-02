@@ -80,6 +80,15 @@ func (d *Backend) AccessLevelForUser(ctx context.Context, repo string, user prot
 	if user != nil && user.IsAdmin() {
 		return access.AdminAccess
 	}
+
+	// A name with no repository is free only when nothing occupies its
+	// directory. A directory with no repository row belongs to a repository
+	// being imported, to another repository on a file system that ignores
+	// letter case, or to something left behind, and no grant reaches it.
+	if r == nil && d.repoPathExists(name) {
+		return access.NoAccess
+	}
+
 	if level, ok := certauth.AccessLevelForUser(user, name); ok {
 		return level
 	}

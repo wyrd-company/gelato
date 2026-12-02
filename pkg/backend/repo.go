@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -55,13 +56,32 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 		return nil, err
 	}
 	defer release()
-	return d.createRepository(ctx, name, user, opts)
+
+	// Claiming the directory is what stops two creates, or a create and an
+	// import or a rename, from taking one name: only one of them can make
+	// the directory. A directory that is already there, with or without a
+	// repository row, is never taken over.
+	rp := d.repoPath(name)
+	if err := claimRepoPath(rp); err != nil {
+		return nil, err
+	}
+
+	if _, err := git.Init(rp, true); err != nil {
+		d.logger.Debug("failed to create repository", "err", err)
+		if rerr := os.RemoveAll(rp); rerr != nil {
+			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", rp)
+		}
+		return nil, err
+	}
+
+	return d.registerRepository(ctx, name, user, opts)
 }
 
-// createRepository creates the repository for a name the caller has
-// claimed (see claimNames).
-func (d *Backend) createRepository(ctx context.Context, name string, user proto.User, opts proto.RepositoryOptions) (proto.Repository, error) {
-	rp := filepath.Join(d.repoPath(name))
+// registerRepository records a repository whose directory the caller claimed
+// and filled with a bare repository, and finishes setting it up. On failure
+// it removes the directory.
+func (d *Backend) registerRepository(ctx context.Context, name string, user proto.User, opts proto.RepositoryOptions) (proto.Repository, error) {
+	rp := d.repoPath(name)
 
 	var userID int64
 	if user != nil {
@@ -83,12 +103,6 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 			return err
 		}
 
-		_, err := git.Init(rp, true)
-		if err != nil {
-			d.logger.Debug("failed to create repository", "err", err)
-			return err
-		}
-
 		if err := os.WriteFile(filepath.Join(rp, "description"), []byte(opts.Description), fs.ModePerm); err != nil {
 			d.logger.Error("failed to write description", "repo", name, "err", err)
 			return err
@@ -104,6 +118,9 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 		return hooks.GenerateHooks(ctx, d.cfg, name)
 	}); err != nil {
 		d.logger.Debug("failed to create repository in database", "err", err)
+		if rerr := os.RemoveAll(rp); rerr != nil {
+			d.logger.Error("failed to remove the repository directory", "err", rerr, "path", rp)
+		}
 		err = db.WrapError(err)
 		if errors.Is(err, db.ErrDuplicateKey) {
 			return nil, proto.ErrRepoExist
@@ -246,7 +263,9 @@ func (d *Backend) ImportRepository(_ context.Context, name string, user proto.Us
 }
 
 // claimRepoPath creates the directory for a new repository, failing with
-// proto.ErrRepoExist if anything already occupies it.
+// proto.ErrRepoExist if anything already occupies it. The file system
+// decides what "already" means: on one that ignores letter case, a name
+// that differs from an existing repository's only in case is taken.
 func claimRepoPath(rp string) error {
 	if err := os.MkdirAll(filepath.Dir(rp), os.ModePerm); err != nil {
 		return err
@@ -256,6 +275,17 @@ func claimRepoPath(rp string) error {
 			return proto.ErrRepoExist
 		}
 		return err
+	}
+	return nil
+}
+
+// moveOntoClaim moves the repository directory op onto np, an empty
+// directory claimed for it with claimRepoPath, which the move replaces.
+// os.Rename refuses to replace a directory, so the system call is used: on
+// POSIX systems, rename replaces an empty directory in one step.
+func moveOntoClaim(op, np string) error {
+	if err := syscall.Rename(op, np); err != nil {
+		return &os.LinkError{Op: "rename", Old: op, New: np, Err: err}
 	}
 	return nil
 }
@@ -400,12 +430,12 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 		return nil, err
 	}
 
-	r, err := d.createRepository(ctx, imp.name, user, imp.opts)
+	// The import holds the directory's claim, so it records the repository
+	// without claiming it again. registerRepository removes the directory
+	// if it fails.
+	r, err := d.registerRepository(ctx, imp.name, user, imp.opts)
 	if err != nil {
 		d.logger.Error("failed to create repository", "err", err, "name", imp.name)
-		if rerr := os.RemoveAll(imp.path); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
 		return nil, err
 	}
 
@@ -570,8 +600,8 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return nil
 	}
 
-	op := filepath.Join(d.repoPath(oldName))
-	np := filepath.Join(d.repoPath(newName))
+	op := d.repoPath(oldName)
+	np := d.repoPath(newName)
 
 	// A repository being imported keeps its name, and no repository takes
 	// the name an import is creating.
@@ -587,30 +617,49 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return proto.ErrRepoNotFound
 	}
 
-	if _, err := os.Stat(np); err == nil {
-		return proto.ErrRepoExist
+	// The new name's directory is claimed as for a new repository, so a
+	// rename never moves a repository onto a name that a create, an import
+	// or another rename has taken. The repository then moves onto its own
+	// claim, which is empty. The filesystem errors name the server's data
+	// path, so they are logged and the caller gets a generic one.
+	if err := claimRepoPath(np); err != nil {
+		if errors.Is(err, proto.ErrRepoExist) {
+			return err
+		}
+		d.logger.Error("failed to create repository directory", "repo", newName, "err", err)
+		return errRepoUpdate
 	}
 
+	var moved bool
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		// A directory with no repository row is not a repository to move.
+		if _, err := d.store.GetRepoByName(ctx, tx, oldName); err != nil {
+			return err
+		}
 		if err := d.store.SetRepoNameByName(ctx, tx, oldName, newName); err != nil {
 			return err
 		}
 
-		// Make sure the new repository parent directory exists. The
-		// filesystem errors name the server's data path, so they are logged
-		// and the caller gets a generic one.
-		if err := os.MkdirAll(filepath.Dir(np), os.ModePerm); err != nil {
-			d.logger.Error("failed to create repository parent directory", "repo", newName, "err", err)
-			return errRepoUpdate
-		}
-
-		if err := os.Rename(op, np); err != nil {
+		if err := moveOntoClaim(op, np); err != nil {
 			d.logger.Error("failed to move repository", "repo", oldName, "err", err)
 			return errRepoUpdate
 		}
+		moved = true
 
 		return nil
 	}); err != nil {
+		// The row keeps the old name, so the directory goes back, or the
+		// claim, still empty, is given up.
+		if moved {
+			if rerr := os.Rename(np, op); rerr != nil {
+				d.logger.Error("failed to move repository back", "repo", oldName, "err", rerr)
+			}
+		} else if rerr := os.Remove(np); rerr != nil {
+			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
+		}
+		if errors.Is(db.WrapError(err), db.ErrDuplicateKey) {
+			return proto.ErrRepoExist
+		}
 		return wrapRepoError(err)
 	}
 
@@ -994,6 +1043,14 @@ func (d *Backend) repoPath(name string) string {
 	name = utils.SanitizeRepo(name)
 	rn := strings.ReplaceAll(name, "/", string(os.PathSeparator))
 	return filepath.Join(filepath.Join(d.cfg.DataPath, "repos"), rn+".git")
+}
+
+// repoPathExists reports whether anything occupies a repository's directory,
+// whether or not a repository row points at it. A path that cannot be
+// examined counts as occupied.
+func (d *Backend) repoPathExists(name string) bool {
+	_, err := os.Lstat(d.repoPath(name))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 var _ proto.Repository = (*repo)(nil)

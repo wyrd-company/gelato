@@ -124,3 +124,50 @@ func TestRepositoryCommandsRefuseNamesThatDoNotSettle(t *testing.T) {
 		})
 	}
 }
+
+// A repository directory with no repository row, as a repository being
+// imported has, or another repository's on a file system that ignores
+// letter case, is not a missing repository: a push or a create for its name
+// is refused, for accounts and certificate identities, and leaves it as it
+// was.
+func TestRepositoryCommandsLeaveATakenDirectory(t *testing.T) {
+	for _, caller := range nameCallers() {
+		t.Run(caller.name, func(t *testing.T) {
+			h := newCollabHarness(t, true)
+			ctx, _ := withKey(t, caller.setup(t, h))
+			if _, err := runRepo(ctx, "create", "mine"); err != nil {
+				t.Fatalf("create mine: %v", err)
+			}
+			taken := filepath.Join(config.FromContext(h.ctx).DataPath, "repos", "taken.git")
+			if err := os.MkdirAll(taken, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(taken, "being-cloned")
+			if err := os.WriteFile(marker, []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := runGitCommand(ctx, GitReceivePackCommand(), "taken"); err == nil {
+				t.Error("receive-pack taken: succeeded, want the push refused")
+			}
+			for _, args := range [][]string{{"create", "taken"}, {"rename", "mine", "taken"}} {
+				if _, err := runRepo(ctx, args...); err == nil {
+					t.Errorf("repo %s: succeeded, want it refused", strings.Join(args, " "))
+				}
+			}
+
+			if got, err := os.ReadFile(marker); err != nil || string(got) != "kept" {
+				t.Errorf("taken directory: %q, %v; want it untouched", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(taken, "HEAD")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("taken directory was made a repository: %v", err)
+			}
+			if _, err := h.be.Repository(h.ctx, "taken"); !errors.Is(err, proto.ErrRepoNotFound) {
+				t.Errorf("lookup taken: %v, want %v", err, proto.ErrRepoNotFound)
+			}
+			if _, err := h.be.Repository(h.ctx, "mine"); err != nil {
+				t.Errorf("mine after the refused rename: %v", err)
+			}
+		})
+	}
+}

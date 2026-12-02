@@ -1,8 +1,10 @@
 package web
 
 import (
+	"errors"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,4 +71,38 @@ func TestHTTPPushRefusesNamesInsideAnotherRepository(t *testing.T) {
 	is.Equal(a.code, http.StatusOK)
 	_, err = be.Repository(ctx, "team/new")
 	is.NoErr(err)
+}
+
+// A push over HTTP to a name whose repository directory exists with no
+// repository row is refused and leaves the directory as it was.
+func TestHTTPPushLeavesATakenDirectory(t *testing.T) {
+	is := is.New(t)
+	ctx, be, _ := newLFSTestContext(t)
+	pusher, err := be.CreateUser(ctx, "pusher", proto.UserOptions{})
+	is.NoErr(err)
+	token, err := be.CreateAccessToken(ctx, pusher, "test", time.Now().Add(time.Hour))
+	is.NoErr(err)
+	f := &oracleFixture{ctx: ctx, be: be, router: lfsTestRouter(ctx)}
+
+	taken := filepath.Join(config.FromContext(ctx).DataPath, "repos", "taken.git")
+	is.NoErr(os.MkdirAll(taken, 0o755))
+	marker := filepath.Join(taken, "being-cloned")
+	is.NoErr(os.WriteFile(marker, []byte("kept"), 0o600))
+
+	for _, q := range oracleRequests {
+		if !q.creates() {
+			continue
+		}
+		if a := f.do(t, q, "taken", "Token "+token); a.code == http.StatusOK {
+			t.Errorf("%s %s: status %d, want the push refused", q.method, strings.Replace(q.path, "%s", "taken", 1), a.code)
+		}
+	}
+
+	got, err := os.ReadFile(marker)
+	is.NoErr(err)
+	is.Equal(string(got), "kept")
+	_, err = os.Stat(filepath.Join(taken, "HEAD"))
+	is.True(errors.Is(err, os.ErrNotExist))
+	_, err = be.Repository(ctx, "taken")
+	is.True(errors.Is(err, proto.ErrRepoNotFound))
 }
