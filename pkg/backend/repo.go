@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -279,15 +280,51 @@ func claimRepoPath(rp string) error {
 	return nil
 }
 
-// moveOntoClaim moves the repository directory op onto np, an empty
-// directory claimed for it with claimRepoPath, which the move replaces.
-// os.Rename refuses to replace a directory, so the system call is used: on
-// POSIX systems, rename replaces an empty directory in one step.
-func moveOntoClaim(op, np string) error {
+// renameReplacesEmptyDir says whether renameDir replaces an empty
+// destination directory in one step, as the POSIX rename system call does.
+// On Windows the rename needs the destination to be absent, as MoveFileW,
+// which os.Rename calls there, does. Tests replace both.
+var (
+	renameReplacesEmptyDir = runtime.GOOS != "windows"
+	renameDir              = platformRenameDir
+)
+
+// platformRenameDir moves the directory op to np. Outside Windows it calls
+// the rename system call directly, since os.Rename refuses to replace a
+// directory.
+func platformRenameDir(op, np string) error {
+	if !renameReplacesEmptyDir {
+		return os.Rename(op, np)
+	}
 	if err := syscall.Rename(op, np); err != nil {
 		return &os.LinkError{Op: "rename", Old: op, New: np, Err: err}
 	}
 	return nil
+}
+
+// moveOntoClaim moves the repository directory op onto np, the empty
+// directory claimRepoPath made for it. After a failure it reports whether
+// np is still the caller's claim, to give up.
+//
+// Where the rename replaces an empty directory, the move replaces the claim
+// in one step, so the name is never free. Elsewhere the claim is given up
+// and the repository moved into its place; if a create or another rename
+// claims the name in between, the move fails, nothing moves, and the name
+// is theirs.
+func moveOntoClaim(op, np string) (claimHeld bool, err error) {
+	if renameReplacesEmptyDir {
+		if err := renameDir(op, np); err != nil {
+			return true, err
+		}
+		return false, nil
+	}
+	if err := os.Remove(np); err != nil {
+		return true, err
+	}
+	if err := renameDir(op, np); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // errRemoteConfigured is returned when git's configuration already has
@@ -626,8 +663,9 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 	// The new name's directory is claimed as for a new repository, so a
 	// rename never moves a repository onto a name that a create, an import
 	// or another rename has taken. The repository then moves onto its own
-	// claim, which is empty. The filesystem errors name the server's data
-	// path, so they are logged and the caller gets a generic one.
+	// claim, which is empty (see moveOntoClaim). The filesystem errors
+	// name the server's data path, so they are logged and the caller gets
+	// a generic one.
 	if err := claimRepoPath(np); err != nil {
 		if errors.Is(err, proto.ErrRepoExist) {
 			return err
@@ -636,7 +674,7 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return errRepoUpdate
 	}
 
-	var moved bool
+	moved, claimHeld := false, true
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		// A directory with no repository row is not a repository to move.
 		if _, err := d.store.GetRepoByName(ctx, tx, oldName); err != nil {
@@ -646,7 +684,9 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 			return err
 		}
 
-		if err := moveOntoClaim(op, np); err != nil {
+		held, err := moveOntoClaim(op, np)
+		if err != nil {
+			claimHeld = held
 			d.logger.Error("failed to move repository", "repo", oldName, "err", err)
 			return errRepoUpdate
 		}
@@ -655,13 +695,15 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return nil
 	}); err != nil {
 		// The row keeps the old name, so the directory goes back, or the
-		// claim, still empty, is given up.
+		// claim, still empty, is given up if it is still this rename's.
 		if moved {
 			if rerr := os.Rename(np, op); rerr != nil {
 				d.logger.Error("failed to move repository back", "repo", oldName, "err", rerr)
 			}
-		} else if rerr := os.Remove(np); rerr != nil {
-			d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
+		} else if claimHeld {
+			if rerr := os.Remove(np); rerr != nil {
+				d.logger.Error("failed to remove the claimed repository directory", "err", rerr, "path", np)
+			}
 		}
 		if errors.Is(db.WrapError(err), db.ErrDuplicateKey) {
 			return proto.ErrRepoExist
