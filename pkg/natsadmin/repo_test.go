@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/db/migrate"
+	"github.com/wyrd-company/gelato/pkg/events"
 	"github.com/wyrd-company/gelato/pkg/messages"
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
@@ -43,6 +45,8 @@ type adminHarness struct {
 	dbx      *db.DB
 	ca       gossh.Signer
 	requests atomic.Int64
+	// published records the repository events the server publishes.
+	published *eventRecorder
 }
 
 func newAdminHarness(t *testing.T) *adminHarness {
@@ -78,6 +82,8 @@ func newAdminHarness(t *testing.T) *adminHarness {
 
 	ctx := config.WithContext(context.Background(), cfg)
 	ctx = log.WithContext(ctx, log.New(io.Discard))
+	published := &eventRecorder{}
+	ctx = events.WithPublisher(ctx, published)
 
 	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
@@ -106,10 +112,33 @@ func newAdminHarness(t *testing.T) *adminHarness {
 			ctx:    ctx,
 			seen:   make(map[string]time.Time),
 		},
-		be:  be,
-		dbx: dbx,
-		ca:  ca,
+		be:        be,
+		dbx:       dbx,
+		ca:        ca,
+		published: published,
 	}
+}
+
+// eventRecorder records the repository events published to it.
+type eventRecorder struct {
+	mu     sync.Mutex
+	events []messages.RepositoryEvent
+}
+
+func (r *eventRecorder) PublishRepositoryEvent(_ context.Context, event messages.RepositoryEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event)
+	return nil
+}
+
+func (r *eventRecorder) Close() error { return nil }
+
+// Events returns the events published so far.
+func (r *eventRecorder) Events() []messages.RepositoryEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]messages.RepositoryEvent(nil), r.events...)
 }
 
 // certificate returns a key signed by the harness CA for the principals.
@@ -139,8 +168,16 @@ func (h *adminHarness) certificate(t *testing.T, principals ...string) (gossh.Si
 	return signer, cert
 }
 
-// request signs the payload as a client would and runs it through the server.
+// request signs the payload as a client would and runs it through the server
+// on the action's subject.
 func (h *adminHarness) request(t *testing.T, signer gossh.Signer, cert *gossh.Certificate, action string, payload map[string]interface{}) messages.AdminResponse {
+	t.Helper()
+	return h.requestOn(t, messages.AdminSubject(h.server.cfg.NATS.SubjectPrefix, action), signer, cert, action, payload)
+}
+
+// requestOn signs the payload as a client would and runs it through the
+// server as though it arrived on subject.
+func (h *adminHarness) requestOn(t *testing.T, subject string, signer gossh.Signer, cert *gossh.Certificate, action string, payload map[string]interface{}) messages.AdminResponse {
 	t.Helper()
 
 	payload["action"] = action
@@ -168,7 +205,7 @@ func (h *adminHarness) request(t *testing.T, signer gossh.Signer, cert *gossh.Ce
 	}
 
 	msg := &nats.Msg{
-		Subject: messages.AdminSubject(h.server.cfg.NATS.SubjectPrefix, action),
+		Subject: subject,
 		Data:    data,
 		Header:  nats.Header{},
 	}

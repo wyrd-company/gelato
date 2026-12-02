@@ -185,8 +185,26 @@ func (s *Server) verify(msg *nats.Msg) (string, messages.AdminRequestBase, *cert
 	if err := s.rememberRequestID(base.RequestID); err != nil {
 		return base.RequestID, base, nil, err
 	}
+	// The subject must be that of the signed action, so that NATS subject
+	// permissions decide which actions a client can run. It comes after the
+	// request ID is remembered, so a payload refused here cannot be sent again
+	// on another subject.
+	if subjectAction(s.cfg.NATS.SubjectPrefix, msg.Subject) != base.Action {
+		return base.RequestID, base, nil, errors.New("payload action does not match the subject")
+	}
 
 	return base.RequestID, base, identity, nil
+}
+
+// subjectAction returns the action an admin command's subject names, such as
+// `repo.create` for `gelato.admin.repo.create`, or "" when the subject is not
+// an admin command subject under prefix.
+func subjectAction(prefix, subject string) string {
+	action, ok := strings.CutPrefix(subject, messages.AdminSubject(prefix, "")+".")
+	if !ok {
+		return ""
+	}
+	return action
 }
 
 func (s *Server) rememberRequestID(requestID string) error {
