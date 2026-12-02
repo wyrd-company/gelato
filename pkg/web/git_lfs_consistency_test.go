@@ -208,6 +208,57 @@ func TestLFSBasicUploadReportsAuthLookupFailure(t *testing.T) {
 	f.assertNothingStaged(t)
 }
 
+func TestLFSBasicUploadAccessTokenCredentials(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	be := backend.FromContext(f.ctx)
+	owner, err := be.User(f.ctx, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired, err := be.CreateAccessToken(f.ctx, owner, "expired", time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := strings.TrimPrefix(f.writer, "token ")
+
+	if w := f.upload(basicAuth("_", valid), "valid access token"); w.Code != http.StatusOK {
+		t.Fatalf("valid token as Basic password: got status %d, want 200: %s", w.Code, w.Body.String())
+	}
+	f.assertStored(t, "valid access token")
+
+	// A rejected credential must not fall back to anonymous write access.
+	if err := be.SetAnonAccess(f.ctx, access.ReadWriteAccess); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, header string
+	}{
+		{"bad Basic token", basicAuth("_", "bad-token")},
+		{"expired token header", "token " + expired},
+		{"expired Basic username", basicAuth(expired, "")},
+		{"expired Basic password", basicAuth("_", expired)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "denied upload with " + tc.name
+			if w := f.upload(tc.header, content); w.Code != http.StatusForbidden {
+				t.Errorf("upload: got status %d, want 403: %s", w.Code, w.Body.String())
+			}
+			assertNoObject(f.ctx, t, f.repo, oidOf(content))
+		})
+	}
+
+	if err := be.SetAllowKeyless(f.ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	const anonymous = "upload without credentials"
+	w := f.upload("", anonymous)
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("anonymous upload: got status %d, want 401 with a credential challenge", w.Code)
+	}
+	assertNoObject(f.ctx, t, f.repo, oidOf(anonymous))
+	f.assertNothingStaged(t)
+}
+
 // TestLFSBasicUploadRepairsObjects checks objects whose record and stored
 // file disagree: a record with no file, a record of another size than the
 // stored object (as an older version could make), and a stored file of

@@ -39,7 +39,7 @@ func authenticateCaller(r *http.Request) (user proto.User, audience []string, sc
 func authenticateFor(r *http.Request, repo *string) (proto.User, []string, error) {
 	// Prefer the Authorization header
 	user, audience, err := parseAuthHdr(r, repo)
-	if errors.Is(err, ErrInvalidHeader) || noAccountForToken(err) || (err == nil && user == nil) {
+	if errors.Is(err, ErrInvalidHeader) || errors.Is(err, proto.ErrUserNotFound) || (err == nil && user == nil) {
 		return nil, audience, proto.ErrUserNotFound
 	}
 
@@ -67,14 +67,10 @@ func parseUsernamePassword(ctx context.Context, username, password string) (prot
 		token, invalid = password, ErrInvalidPassword
 	}
 	user, err := be.UserByAccessToken(ctx, token)
-	if noAccountForToken(err) {
+	if errors.Is(err, proto.ErrUserNotFound) || errors.Is(err, proto.ErrTokenExpired) {
 		return nil, invalid
 	}
 	return user, err
-}
-
-func noAccountForToken(err error) bool {
-	return errors.Is(err, proto.ErrUserNotFound) || errors.Is(err, proto.ErrTokenExpired)
 }
 
 func lookupAuthUser(ctx context.Context, be *backend.Backend, username string) (proto.User, error) {
@@ -114,6 +110,9 @@ func parseAuthHdr(r *http.Request, repo *string) (proto.User, []string, error) {
 	switch strings.ToLower(parts[0]) {
 	case "token":
 		user, err := be.UserByAccessToken(ctx, parts[1])
+		if errors.Is(err, proto.ErrTokenExpired) {
+			return nil, nil, ErrInvalidToken
+		}
 		if err != nil {
 			logger.Error("failed to get user", "err", err)
 			return nil, nil, err
