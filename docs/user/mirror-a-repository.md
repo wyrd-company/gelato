@@ -58,13 +58,13 @@ Each pull makes the mirror match its remote: it adds and moves refs, and removes
 
 ## Allow time for large repositories
 
-[`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, bounds an import: it starts before Gelato checks the remote and the Git LFS endpoint, which looks their hostnames up, and covers waiting for the repository's name, the clone and any Git LFS fetch. When a create, delete or rename of the same name is under way, the import waits for it to finish before it claims the name, so a slow rename can use up the limit before the clone starts. When the limit passes, the import stops and answers with it:
+[`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, bounds an import: it starts before Gelato checks the remote and the Git LFS endpoint, which looks their hostnames up, and covers waiting for the repository's name, the clone and any Git LFS fetch. When a create, delete or rename of the same name, or of a name that differs from it only in letter case, is under way, the import waits for it to finish before it claims the name, so a slow rename can use up the limit before the clone starts. When the limit passes, the import stops and answers with it:
 
 ```text
 Error: import timed out after 10m0s
 ```
 
-Gelato then removes what the import created, which can take a moment past the limit, and leaves no repository or Git LFS objects behind, so you can run it again under the same name. Once it has claimed its name, the import holds it until it ends, that cleanup included: meanwhile Gelato refuses to create, delete or rename a repository by that name. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
+Gelato then removes what the import created, which can take a moment past the limit, and leaves no repository or Git LFS objects behind, so you can run it again under the same name. Once it has claimed its name, the import holds it until it ends, that cleanup included: meanwhile Gelato refuses to create, delete or rename a repository by that name, or by one that differs from it only in letter case. Nobody can read the repository while it is cloned; once the clone is recorded, whoever may read it can, also while its Git LFS objects are fetched. To import repositories that take longer, a server administrator raises the limit, for example to half an hour:
 
 ```bash
   --env GELATO_REMOTE_FETCH_TIMEOUT=30m \

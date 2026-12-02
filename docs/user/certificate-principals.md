@@ -24,7 +24,7 @@ Without such a principal, Gelato uses the certificate's key ID, and without a ke
 
 ## What the certificate grants
 
-Gelato reads these principals as grants. It ignores letter case and any principal it does not recognise.
+Gelato reads these principals as grants. It ignores any principal it does not recognise, and the letter case of each principal's kind and level, such as `ROLE:Admin` or `repo:platform/api:WRITE`.
 
 | Principal | Access level |
 | --- | --- |
@@ -34,7 +34,7 @@ Gelato reads these principals as grants. It ignores letter case and any principa
 | `repo:<path>:read`, `repo:<path>:write` or `repo:<path>:admin` | That access level to the repository at `<path>` only. The level takes the same spellings as `access-level:`. |
 | `repo:<path>:none` or `repo:<path>:no-access` | Sets aside the certificate's `access-level:` grants for the repository at `<path>`. |
 
-`<path>` is the repository path as Gelato stores it, such as `platform/api`, without the `.git` that Git URLs add. Gelato compares it ignoring letter case. In a `none` or `no-access` principal it also accepts a trailing `.git`, extra slashes and surrounding spaces.
+`<path>` is the repository path as Gelato stores it, such as `platform/api`, without the `.git` that Git URLs add. A `read`, `write` or `admin` grant applies only to the repository stored under exactly that path, letter case included: `repo:platform/api:write` does not apply to `Platform/API`. Issue grants with the paths `repo list` shows, and reissue a certificate whose grants name a repository in another letter case. In a `none` or `no-access` principal Gelato ignores letter case, and also accepts a trailing `.git`, extra slashes and surrounding spaces, so that a `none` takes access away under every spelling of the path.
 
 For each repository, Gelato takes the first rule that applies:
 

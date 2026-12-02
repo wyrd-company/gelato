@@ -120,6 +120,8 @@ Created repository hello
 
 This time Gelato let us in: it checked that OpenBao signed the certificate, and `access-level:write` allows creating a repository.
 
+The name we gave, `hello`, is the repository's path. A path can have segments, such as `team/hello`, made of letters, digits, `-`, `_` and `.`. Git URLs add `.git` to it, as in the address Gelato printed, and Gelato takes `hello.git` to mean `hello`. It refuses a path whose segments before the last end in `.git`, in any letter case, such as `team.git/hello`, which would put the repository inside another one, and a path that still ends in `.git` once that `.git` is taken off, such as `hello.git.git`. A last segment that ends in `.git` spelled otherwise, such as `notes.GIT`, is a path of its own. Paths that differ only in letter case are different repositories, but on a server whose data directory ignores letter case only one of them can exist.
+
 ## Clone it and push a commit
 
 Tell Git to use the same SSH configuration, and clone the repository:
