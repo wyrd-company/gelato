@@ -69,7 +69,7 @@ func main() {
 	ctx = config.WithContext(ctx, cfg)
 	logger, f, err := logr.NewLogger(cfg)
 	if err != nil {
-		log.Errorf("failed to create logger: %v", err)
+		log.Fatalf("failed to create logger: %v", err)
 	}
 
 	ctx = log.WithContext(ctx, logger)

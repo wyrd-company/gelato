@@ -1,0 +1,52 @@
+# vi: set ft=conf
+
+# Starting the server with GELATO_LOG_PATH in a missing folder creates the
+# folder instead of panicking. The hook log (log/hooks.log) does the same when
+# the log folder is missing, and an uncreatable log path exits non-zero with
+# an error naming the path and no panic.
+
+# 1. Fresh data path: $DATA_PATH/log does not exist before soft serve starts.
+! exists $DATA_PATH/log
+env GELATO_LOG_PATH=$DATA_PATH/log/gelato.log
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+exists $DATA_PATH/log/gelato.log
+grep 'Starting SSH server' $DATA_PATH/log/gelato.log
+soft repo create repo1
+stopserver
+
+# 2. Hook log: remove $DATA_PATH/log before a push so git hooks must create it.
+env GELATO_LOG_PATH=
+env SOFT_SERVE_DEBUG=1
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+git clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/README.md '# Hello'
+git -C repo1 add README.md
+git -C repo1 commit -m 'initial commit'
+
+rm $DATA_PATH/log
+! exists $DATA_PATH/log
+
+git -C repo1 push origin HEAD:main
+exists $DATA_PATH/log/hooks.log
+grep 'update hook called' $DATA_PATH/log/hooks.log
+stopserver
+
+# 3. Uncreatable log path (parent is a regular file): non-zero exit, error
+# names the path, and no panic for both serve and hook.
+mkfile $WORK/not-a-dir 'blocker'
+env GELATO_LOG_PATH=$WORK/not-a-dir/gelato.log
+
+! exec soft serve
+stderr 'failed to create logger'
+stderr 'not-a-dir'
+! stderr 'panic:'
+
+env SOFT_SERVE_REPO_NAME=repo1
+! exec soft hook post-update refs/heads/main
+stderr 'failed to create logger'
+stderr 'not-a-dir'
+! stderr 'panic:'
