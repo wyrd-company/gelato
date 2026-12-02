@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/wyrd-company/gelato/pkg/utils"
 )
@@ -43,7 +45,9 @@ type nameHold struct {
 // its own.
 //
 // Paths are the key, so backends on different data paths do not share
-// names. Only the server process changes repository names.
+// names, and they are held with their letters folded (see holdKey), so that
+// spellings a file system that ignores letter case maps to one directory
+// share a hold. Only the server process changes repository names.
 var repoNames = struct {
 	mu   sync.Mutex
 	held map[string]*nameHold
@@ -56,7 +60,7 @@ var repoNames = struct {
 // errNameImporting at once.
 func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release func(), err error) {
 	for i, p := range paths {
-		paths[i] = filepath.Clean(p)
+		paths[i] = holdKey(p)
 	}
 
 	for {
@@ -98,6 +102,23 @@ func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release f
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// holdKey returns the key the repository path p is held under: the cleaned
+// path with each letter replaced by the smallest letter in its case-folding
+// orbit (see unicode.SimpleFold). Paths that differ only in letter case get
+// one key, so on a data path that ignores letter case an operation on
+// "manual.GIT" and one on "MANUAL.GIT", which share a directory, never run
+// at once. On one that respects case they only wait for each other, or an
+// import refuses the other spelling for as long as it runs.
+func holdKey(p string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, filepath.Clean(p))
 }
 
 // repoName returns the name a repository given as name is stored under, and
