@@ -184,6 +184,7 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
 			"storerepo":              cmdStoreRepo,
+			"storedrepo":             cmdStoredRepo,
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
@@ -626,6 +627,36 @@ func cmdStoreRepo(ts *testscript.TestScript, neg bool, args []string) {
 	}
 	repos := filepath.Join(cfg.DataPath, "repos")
 	ts.Check(os.Rename(filepath.Join(repos, args[0]+".git"), filepath.Join(repos, args[2])))
+}
+
+// cmdStoredRepo checks that the server's database has a repository row with
+// exactly the given name, which a repository command cannot always reach.
+// The server may be running.
+// Usage: [!] storedrepo NAME
+func cmdStoredRepo(ts *testscript.TestScript, neg bool, args []string) {
+	if len(args) != 1 {
+		ts.Fatalf("usage: [!] storedrepo NAME")
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
+	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+		cfg.DB.Driver = v
+	}
+	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+		cfg.DB.DataSource = v
+	}
+	ts.Check(cfg.Validate())
+
+	ctx := config.WithContext(context.Background(), cfg)
+	ctx = log.WithContext(ctx, log.New(io.Discard))
+	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
+	ts.Check(err)
+	defer dbx.Close() //nolint:errcheck
+	var n int
+	ts.Check(dbx.GetContext(ctx, &n, dbx.Rebind("SELECT COUNT(*) FROM repos WHERE name = ?;"), args[0]))
+	if (n == 1) == neg {
+		ts.Fatalf("repository rows stored as %s: %d", args[0], n)
+	}
 }
 
 func cmdCurl(ts *testscript.TestScript, neg bool, args []string) {

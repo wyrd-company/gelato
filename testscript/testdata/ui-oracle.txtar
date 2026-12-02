@@ -64,8 +64,10 @@ soft repo create tmp -p -d '"the second repository"'
 ! soft repo rename tmp secret.git.git.git
 stderr 'unauthorized'
 storerepo tmp secret.git secret.git.git
+# no name reaches a repository stored as secret.git, so the list leaves it out
 soft repo list
-stdout '^secret\.git$'
+stdout '^secret$'
+! stdout '^secret\.git$'
 uui '"    q"' secret.git.git
 cp stdout tui-second.txt
 grep 'Repositories' tui-second.txt

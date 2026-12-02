@@ -701,8 +701,18 @@ func (d *Backend) Repositories(ctx context.Context) ([]proto.Repository, error) 
 		}
 
 		for _, m := range ms {
+			// Every name leads to the repository stored under its stable
+			// form, so one stored under another form cannot be reached by
+			// its name, and its directory cannot be told from the
+			// repository's with the stable form. It is left out.
+			if utils.SanitizeRepo(m.Name) != m.Name {
+				d.logger.Warn("leaving out a repository stored under a name that is not in its stable form; rename or remove its database row",
+					"repo", m.Name, "id", m.ID)
+				continue
+			}
+
 			r := &repo{
-				path: filepath.Join(d.repoPath(m.Name)),
+				path: d.repoPath(m.Name),
 				repo: m,
 			}
 

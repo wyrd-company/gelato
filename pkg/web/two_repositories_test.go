@@ -127,14 +127,10 @@ func TestHTTPActsOnTheRepositoryDecidedFor(t *testing.T) {
 	}
 
 	// Nothing was created, and the private repository is still private.
-	repos, err := be.Repositories(ctx)
-	is.NoErr(err)
 	var names []string
-	for _, r := range repos {
-		names = append(names, r.Name())
-		if r.Name() == "shared.git" && !r.IsPrivate() {
-			t.Error("shared.git is no longer private")
-		}
-	}
+	is.NoErr(db.FromContext(ctx).SelectContext(ctx, &names, "SELECT name FROM repos ORDER BY name;"))
 	is.Equal(strings.Join(names, " "), "shared shared.git")
+	if !test.StoredRepository(t, ctx, db.FromContext(ctx), "shared.git").Private {
+		t.Error("shared.git is no longer private")
+	}
 }

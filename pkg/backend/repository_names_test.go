@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -135,4 +136,36 @@ func pathExists(t *testing.T, p string) bool {
 		t.Fatal(err)
 	}
 	return err == nil
+}
+
+// A repository stored by an earlier version under a name that a cleanup
+// changes, such as "shared.git", cannot be reached by any name, and the
+// directory its name gives is another repository's: here that of "shared".
+// The repository list leaves it out, so nothing that works through the list,
+// such as a mirror sync or a hook update, acts on that directory for it. A
+// repository stored inside another's directory keeps its own directory, can
+// be reached by its name and is listed, so it can be renamed out.
+func TestRepositoriesLeaveOutNamesThatDoNotSettle(t *testing.T) {
+	s := newTestServer(t)
+	s.createTestRepo(t, "shared", proto.RepositoryOptions{})
+	s.createTestRepo(t, "second", proto.RepositoryOptions{Mirror: true})
+	test.StoreRepositoryUnder(t, s.ctx, s.db, s.cfg.DataPath, "second", "shared.git", "shared.git.git")
+	s.createTestRepo(t, "inner", proto.RepositoryOptions{})
+	test.StoreRepositoryUnder(t, s.ctx, s.db, s.cfg.DataPath, "inner", "shared.git/inner", "shared.git/inner.git")
+
+	repos, err := s.be.Repositories(s.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range repos {
+		names = append(names, r.Name())
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, " "); got != "shared shared.git/inner" {
+		t.Errorf("repositories = %q, want %q", got, "shared shared.git/inner")
+	}
+	if got := test.StoredRepository(t, s.ctx, s.db, "shared.git"); !got.Mirror {
+		t.Errorf("the repository stored as shared.git changed: %+v", got)
+	}
 }

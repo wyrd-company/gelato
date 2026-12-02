@@ -37,9 +37,10 @@ git -C second push origin HEAD --tags
 ! soft repo rename second shared.git.git.git
 stderr 'unauthorized'
 storerepo second shared.git shared.git.git
+# no name reaches a repository stored as shared.git, so the list leaves it out
 soft repo list
 stdout '^shared$'
-stdout '^shared\.git$'
+! stdout '^shared\.git$'
 exists $DATA_PATH/repos/shared.git.git/HEAD
 stopserver
 ensureservernotrunning SSH_PORT
@@ -478,8 +479,8 @@ ensureservernotrunning SSH_PORT
 env GELATO_OPENBAO_ENABLED=false
 exec soft serve &
 ensureserverrunning SSH_PORT
+storedrepo shared.git
 soft repo list
-stdout '^shared\.git$'
 ! stdout 'elsewhere'
 exists $DATA_PATH/repos/shared.git.git/HEAD
 grep 'the second repository' $DATA_PATH/repos/shared.git.git/description
