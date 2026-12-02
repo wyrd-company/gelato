@@ -496,6 +496,64 @@ func TestMirrorSyncLFSFetchStopsAtTheTimeLimit(t *testing.T) {
 	}
 }
 
+// TestMirrorSyncStopsWhenTheLFSPointerSearchReachesTheTimeLimit checks that
+// a mirror sync whose time limit passes while git reads the repository's
+// blobs to find LFS pointers, before any pointer is found, is logged as
+// stopped at the limit rather than as finished.
+func TestMirrorSyncStopsWhenTheLFSPointerSearchReachesTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	keyPath := filepath.Join(t.TempDir(), "client_ed25519")
+	clientKey := test.WriteClientKey(t, keyPath)
+	root := t.TempDir()
+	content := "held object\n"
+	sum := sha256.Sum256([]byte(content))
+	head := test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), map[string]string{
+		"object.bin": fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%x\nsize %d\n", sum, len(content)),
+	})
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	t.Setenv("GELATO_SSH_CLIENT_KEY_PATH", keyPath)
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "3s")
+	h := newMirrorHarness(t)
+	var logs syncBuffer
+	h.ctx = log.WithContext(h.ctx, log.New(&logs))
+	requests := stallLFS(t)
+
+	owner := certificateUser("user:certwriter", "access-level:read-write")
+	path := h.mirror(t, "scan-held", owner, [2]string{"origin", "ssh://git@" + srv.Addr + "/source.git"})
+	test.RunGit(t, path, "config", "lfs.url", "https://1.1.1.1/source.git/info/lfs")
+
+	// git cat-file --batch, which reads the blobs, takes what it is given
+	// and then answers nothing.
+	dir := t.TempDir()
+	test.WriteGitWrapper(t, dir, `if [ "$1" = cat-file ] && [ "$2" = --batch ]; then cat >/dev/null; exec sleep 60; fi`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	done := make(chan struct{})
+	go func() {
+		h.sync()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("mirror sync pass did not finish within a minute")
+	}
+
+	if got := strings.TrimSpace(test.RunGit(t, path, "for-each-ref", "--format=%(objectname)", "refs/heads/main")); got != head {
+		t.Fatalf("main after sync = %q, want %s: the fetch comes before the pointer search", got, head)
+	}
+	if n := requests(); n != 0 {
+		t.Errorf("the LFS server got %d requests, want none: no pointer was found", n)
+	}
+	if !strings.Contains(logs.String(), "mirror sync stopped at the time limit while fetching lfs objects") {
+		t.Errorf("log does not say the sync stopped at the time limit:\n%s", logs.String())
+	}
+}
+
 // syncBuffer is a bytes.Buffer that the mirror job's workers may write to
 // at once.
 type syncBuffer struct {

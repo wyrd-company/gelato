@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -128,4 +130,63 @@ func parkedSender(g, labels string) bool {
 	// The innermost frame shown, as the profile leaves runtime frames out.
 	fields := strings.Split(lines[2], "\t")
 	return len(fields) >= 3 && strings.HasPrefix(fields[2], "github.com/wyrd-company/gelato/pkg/lfs.createPointerResultsFromCatFileBatch+")
+}
+
+// holdBlobReads puts a git stand-in first on PATH, for the rest of the
+// test, whose cat-file --batch reads every object name it is given and then
+// waits a minute without answering: the pointer search's blob reads stall
+// after git has listed the objects. Other git commands run git.
+func holdBlobReads(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	test.WriteGitWrapper(t, dir, `if [ "$1" = cat-file ] && [ "$2" = --batch ]; then cat >/dev/null; exec sleep 60; fi`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestSearchPointerBlobsReportsItsContextEnding checks that a pointer search
+// whose context ends while git reads the blobs, before any pointer is
+// found, reports the context's error rather than ending as if it had found
+// every pointer.
+func TestSearchPointerBlobsReportsItsContextEnding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repo.git")
+	sum := sha256.Sum256([]byte("object\n"))
+	test.CommitFilesToBareRepository(t, path, map[string]string{
+		"object.bin": Pointer{Oid: hex.EncodeToString(sum[:]), Size: 7}.String(),
+	})
+	repo, err := git.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without the stand-in the search finds the pointer and reports nothing.
+	pointers, errs := make(chan PointerBlob, 10), make(chan error, 1)
+	SearchPointerBlobs(context.Background(), repo, pointers, errs)
+	if n := len(pointers); n != 1 {
+		t.Fatalf("search found %d pointers, want 1", n)
+	}
+	if err, ok := <-errs; ok {
+		t.Fatalf("search reported %v, want nothing", err)
+	}
+
+	holdBlobReads(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	pointers, errs = make(chan PointerBlob, 10), make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		SearchPointerBlobs(ctx, repo, pointers, errs)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pointer search did not return within 30s of its deadline")
+	}
+	if n := len(pointers); n != 0 {
+		t.Errorf("search found %d pointers while its blob reads were held, want 0", n)
+	}
+	err, ok := <-errs
+	if !ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("search reported %v (reported %t), want an error wrapping %v", err, ok, context.DeadlineExceeded)
+	}
 }

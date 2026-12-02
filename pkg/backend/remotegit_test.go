@@ -305,3 +305,51 @@ func TestImportRepositoryTimeLimitCoversRemoteChecks(t *testing.T) {
 		}
 	}
 }
+
+// TestImportStopsWhenTheLFSPointerSearchReachesTheTimeLimit checks that an
+// import whose time limit passes while git reads the repository's blobs to
+// find LFS pointers, before any pointer is found, stops with the timeout
+// error and leaves nothing behind, rather than finishing without its LFS
+// objects. Database and certificate admins are checked.
+func TestImportStopsWhenTheLFSPointerSearchReachesTheTimeLimit(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh client not available")
+	}
+
+	t.Setenv("GELATO_REMOTE_FETCH_TIMEOUT", "3s")
+	be, cfg := newImportBackend(t)
+	if !cfg.LFS.Enabled {
+		t.Fatal("LFS is off, want it on")
+	}
+	client, _ := withFakeLFSClient(t, lfsObjects("held", 1))
+
+	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
+	root := t.TempDir()
+	test.CommitFilesToBareRepository(t, filepath.Join(root, "source.git"), lfsPointerFiles(lfsObjects("held", 1)))
+	srv := test.ServeGitOverSSH(t, root, clientKey)
+
+	// git cat-file --batch, which reads the blobs, takes what it is given
+	// and then answers nothing.
+	dir := t.TempDir()
+	test.WriteGitWrapper(t, dir, `if [ "$1" = cat-file ] && [ "$2" = --batch ]; then cat >/dev/null; exec sleep 60; fi`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for kind, user := range importers(t, be, true) {
+		t.Run(kind, func(t *testing.T) {
+			name := "scan-held-" + strings.ReplaceAll(kind, " ", "-")
+			_, err := importWithin(t, 30*time.Second, be, name, user, "ssh://git@"+srv.Addr+"/source.git", proto.RepositoryOptions{LFSEndpoint: "https://1.1.1.1/source.git"})
+			if !errors.Is(err, proto.ErrImportTimedOut) {
+				t.Errorf("import error = %v, want %v", err, proto.ErrImportTimedOut)
+			}
+			if _, err := be.Repository(context.Background(), name); !errors.Is(err, proto.ErrRepoNotFound) {
+				t.Errorf("repository after a stopped import: %v, want %v", err, proto.ErrRepoNotFound)
+			}
+			if _, err := os.Stat(be.repoPath(name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("repository directory after a stopped import: %v, want it absent", err)
+			}
+		})
+	}
+	if n := len(client.requested); n != 0 {
+		t.Errorf("the LFS server was asked for %d objects, want none: no pointer was found", n)
+	}
+}

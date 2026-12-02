@@ -177,6 +177,11 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 	if err, ok := <-errChan; ok {
 		return err
 	}
+	// The search may have stopped early because ctx ended; then it has not
+	// found every pointer, and nothing is complete.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// The last batch is usually not a full one.
 	if len(batch) > 0 {
