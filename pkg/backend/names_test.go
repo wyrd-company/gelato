@@ -127,9 +127,9 @@ func TestImportHoldsItsNameUntilItEnds(t *testing.T) {
 // TestImportRefusesNamesThatCleanToNothing checks that an import checks the
 // name it will store, not a half-cleaned one: a name that cleaning reduces
 // to nothing, such as ".git.git", is refused before anything is claimed or
-// created, and a name cleaning changes more than once is stored, and given
-// its directory, under its fully cleaned form. Database and certificate
-// admins are checked.
+// created, and so is a name that one cleanup does not settle, such as
+// "twice.git.git", which would otherwise be a second name for "twice".
+// Database and certificate admins are checked.
 func TestImportRefusesNamesThatCleanToNothing(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not available")
@@ -161,15 +161,18 @@ func TestImportRefusesNamesThatCleanToNothing(t *testing.T) {
 			}
 
 			cleaned := "twice-" + strings.ReplaceAll(kind, " ", "-")
-			repo, err := be.ImportRepository(ctx, cleaned+".git.git", user, remote, proto.RepositoryOptions{})
-			if err != nil {
-				t.Fatalf("import as %q: %v", cleaned+".git.git", err)
+			if repo, err := be.ImportRepository(ctx, cleaned+".git.git", user, remote, proto.RepositoryOptions{}); err == nil {
+				t.Errorf("import as %q succeeded as %q, want it refused", cleaned+".git.git", repo.Name())
 			}
-			if repo.Name() != cleaned {
-				t.Errorf("import as %q stored as %q, want %q", cleaned+".git.git", repo.Name(), cleaned)
+			for _, name := range []string{cleaned, cleaned + ".git"} {
+				if _, err := be.Repository(ctx, name); !errors.Is(err, proto.ErrRepoNotFound) {
+					t.Errorf("repository %q after the refused import: %v, want %v", name, err, proto.ErrRepoNotFound)
+				}
 			}
-			if _, err := os.Stat(filepath.Join(cfg.DataPath, "repos", cleaned+".git", "HEAD")); err != nil {
-				t.Errorf("directory of %q: %v", cleaned, err)
+			for _, dir := range []string{cleaned + ".git", cleaned + ".git.git"} {
+				if _, err := os.Stat(filepath.Join(cfg.DataPath, "repos", dir)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("directory %q after the refused import: %v, want none", dir, err)
+				}
 			}
 		})
 	}

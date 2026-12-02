@@ -101,19 +101,14 @@ func claimNames(ctx context.Context, kind nameClaim, paths ...string) (release f
 }
 
 // repoName returns the name a repository given as name is stored under, and
-// an error if that name is not a valid one. The store and repoPath clean a
-// name again (see utils.SanitizeRepo), and cleaning can change a name more
-// than once: "a.git.git" becomes "a.git" and then "a". So the name is
-// cleaned until it no longer changes, and that is the name checked,
-// claimed, stored and given a directory.
+// an error if that name is not a valid one. The name is cleaned up once
+// (see utils.SanitizeRepo), as every request's name is, and ValidateRepo
+// refuses a result that a further cleanup would change, such as "a.git"
+// from "a.git.git". So the name checked, claimed, stored and given a
+// directory is the same, and "a.git.git" does not become a second name for
+// "a".
 func repoName(name string) (string, error) {
-	for {
-		clean := utils.SanitizeRepo(name)
-		if clean == name {
-			break
-		}
-		name = clean
-	}
+	name = utils.SanitizeRepo(name)
 	if err := utils.ValidateRepo(name); err != nil {
 		return "", err
 	}

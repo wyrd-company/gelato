@@ -43,8 +43,8 @@ func (d *Backend) CreateRepository(ctx context.Context, name string, user proto.
 		return nil, proto.ErrUnauthorized
 	}
 
-	name = utils.SanitizeRepo(name)
-	if err := utils.ValidateRepo(name); err != nil {
+	name, err := repoName(name)
+	if err != nil {
 		return nil, err
 	}
 
@@ -658,8 +658,8 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return proto.ErrRepoNotFound
 	}
 
-	newName = utils.SanitizeRepo(newName)
-	if err := utils.ValidateRepo(newName); err != nil {
+	newName, err = repoName(newName)
+	if err != nil {
 		return err
 	}
 
