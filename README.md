@@ -45,7 +45,14 @@ nats:
 
 remote_push:
   enabled: true
+  # The longest a remote push may take, waiting for a running mirror sync of
+  # the repository included.
   timeout: "5m"
+
+remote_fetch:
+  # The longest an import, or a mirror sync of one repository, may take, Git
+  # LFS objects included. The default is 10 minutes.
+  timeout: "10m"
 
 lfs:
   # The largest Git LFS object, in bytes, an upload over HTTP or SSH may
@@ -93,6 +100,8 @@ An import fetches Git LFS objects only when it asks for them (`--lfs` or `--lfs-
 A mirror sync fetches from the mirror's remotes, leaving out those whose `remote.<name>.skipDefaultUpdate` or `remote.<name>.skipFetchAll` is true, as git's remote update does. It names each remote on the git command line, so git fetches from those remotes only, and it is skipped while a `remotes.<group>` setting has the name of one of them. Each remote is fetched in turn, and git removes the refs that are gone from a remote (`--prune`, judged by what the remote advertised to that same fetch) in two cases. A mirror reproduces its source: when the repository's only remote has the mirror refspec `+refs/*:refs/*`, as a `--mirror` import sets it up, every ref the source no longer has is removed, tags included, and so is any ref that exists only in the mirror, such as one pushed to it (Gelato does not refuse pushes to a mirror). Any other remote is pruned only when nothing else writes its refs: tag pruning (`remote.<name>.pruneTags`, or else `fetch.pruneTags`) is off for it, every destination of its fetch refspecs lies under `refs/remotes/<name>/`, and no other remote's destination, as git reads it, and no symbolic ref from outside can reach there. Every other remote, a mirror remote beside another remote included, is fetched without pruning, so refs deleted at it stay in the repository until they are removed by hand. Syncs of one repository do not overlap: while one runs, the next is skipped, and a remote push of the repository waits for it. A mirror sync checks those remotes again, and a remote push checks the remote it pushes to, with the repository owner's current access: a mirror owned by a user who is not a server admin syncs from an ssh remote only when `ssh.client_allowed_hosts` lists it. A repository with no owning user, created by a user signed in with a certificate, is treated as a server admin's: with no `ssh.client_allowed_hosts`, it may sync from and push to any ssh host, as a server admin's repository may. Its remote was checked with the importer's access when it was imported. A refused sync or push is skipped and logged.
 
 These checks need git 2.37 or newer on the server, the first release that can pin a checked address for HTTP. With an older git, or one whose version cannot be read, imports answer `imports are disabled on this server`, and mirror syncs and remote pushes do not run; the server logs why at startup.
+
+Imports, mirror syncs and remote pushes have a time limit, so a remote that accepts the connection and then stops answering cannot hold them. An import, the clone and any LFS fetch together, stops after `remote_fetch.timeout` (10 minutes by default) and answers `import timed out after <limit>`, over SSH and over NATS; nothing of it is left behind, so the name can be used again. Raise the limit to import large repositories. Each server handles NATS admin commands one at a time, so a long import delays the commands after it by up to the limit. A mirror sync of one repository, its LFS objects included, stops after `remote_fetch.timeout` too, and is logged as stopped; refs already fetched from an earlier remote stay, and the next scheduled sync tries again. A remote push, the wait for a running mirror sync included, stops after `remote_push.timeout`. At the limit Gelato stops git and the ssh or HTTP helper processes git started.
 
 ## Certificate Principals
 
