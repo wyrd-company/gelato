@@ -8,7 +8,7 @@ data are removed when the run ends, whether it passes, fails, times out or is
 interrupted. Only the images and the Go module and build cache are kept
 between runs.
 
-Run it with `task test:container`. See README.md, "Build And Test".
+Run it with `task test:container`. See CONTRIBUTING.md, "Run the Go tests in a container".
 """
 import hashlib
 import os
