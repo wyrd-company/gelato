@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
@@ -28,29 +28,31 @@ var errNoRemoteToUpdate = errors.New("every remote is set to be skipped by remot
 // same repository is running.
 var ErrMirrorSyncRunning = errors.New("another sync of the repository is running")
 
-// repositoryLocks holds, for each repository path, a channel with room for
-// one value: whoever puts a value in it runs git commands that fetch into,
-// prune or push from the repository.
-var repositoryLocks sync.Map
-
-// repositoryLock returns the lock of the repository at path.
-func repositoryLock(path string) chan struct{} {
-	lock, _ := repositoryLocks.LoadOrStore(filepath.Clean(path), make(chan struct{}, 1))
-	return lock.(chan struct{})
-}
-
 // waitForRepository takes the lock of the repository at path, waiting for a
-// sync of it that is running, and returns the function that releases it,
-// or ctx's error if ctx ends first.
+// sync of it, or a push from it, that is running, and returns the function
+// that releases it, or ctx's error if ctx ends first.
+//
+// The lock is shared by the server and the remote-push worker, which runs
+// in a process of its own (see tryLockRepository).
 func waitForRepository(ctx context.Context, path string) (release func(), err error) {
-	lock := repositoryLock(path)
-	select {
-	case lock <- struct{}{}:
-		return func() { <-lock }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		release, ok, err := tryLockRepository(path)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return release, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(repositoryLockPoll):
+		}
 	}
 }
+
+// repositoryLockPoll is how often waitForRepository tries the lock again.
+const repositoryLockPoll = 50 * time.Millisecond
 
 // MirrorSync is a mirror sync whose remotes have been checked, ready to run.
 type MirrorSync struct {
@@ -153,13 +155,14 @@ func PrepareMirrorSync(ctx context.Context, path string, policy ssrf.GitRemotePo
 // When ctx ends, the running fetch is stopped and no other remote is
 // fetched from; the error then wraps ctx's error.
 func (s *MirrorSync) Run(ctx context.Context, env []string) error {
-	lock := repositoryLock(s.path)
-	select {
-	case lock <- struct{}{}:
-		defer func() { <-lock }()
-	default:
+	release, ok, err := tryLockRepository(s.path)
+	if err != nil {
+		return fmt.Errorf("taking the repository lock: %w", err)
+	}
+	if !ok {
 		return ErrMirrorSyncRunning
 	}
+	defer release()
 
 	var errs []error
 	for _, name := range s.names {

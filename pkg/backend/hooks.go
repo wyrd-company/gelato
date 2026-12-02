@@ -229,9 +229,12 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 		pushCtx, cancel = context.WithTimeout(ctx, d.cfg.RemotePush.Timeout)
 		defer cancel()
 	}
-	stopped := func(err error) error {
+	// stopped returns, for err from the given step of the push, the error
+	// that says the push stopped at the limit once it has passed, and err
+	// otherwise.
+	stopped := func(err error, step string) error {
 		if errors.Is(pushCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s): %w", d.cfg.RemotePush.Timeout, pushCtx.Err())
+			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s) while %s: %w", d.cfg.RemotePush.Timeout, step, pushCtx.Err())
 		}
 		return err
 	}
@@ -241,7 +244,7 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	// depends on.
 	checked, err := ValidateRepositoryRemotes(pushCtx, r.Path, d.RepositoryRemotePolicy(ctx, repo), true, remote)
 	if err != nil {
-		return stopped(fmt.Errorf("remote push: %w", err))
+		return stopped(fmt.Errorf("remote push: %w", err), "checking the remote")
 	}
 
 	refspec := arg.RefName + ":" + arg.RefName
@@ -256,19 +259,19 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 
 	env, err := RemoteGitEnv(pushCtx, d.cfg, r.Path, checked...)
 	if err != nil {
-		return stopped(err)
+		return stopped(err, "checking git's settings for the remote")
 	}
 
 	// A push updates the remote's tracking refs, so it waits for a mirror
 	// sync of the repository, which may prune them, to finish.
 	release, err := waitForRepository(pushCtx, r.Path)
 	if err != nil {
-		return stopped(fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err))
+		return stopped(fmt.Errorf("remote push: waiting for a mirror sync of the repository: %w", err), "waiting for a mirror sync of the repository")
 	}
 	defer release()
 
 	if _, err := runRemoteGit(pushCtx, r.Path, env, args...); err != nil {
-		return stopped(fmt.Errorf("remote push: %w", err))
+		return stopped(fmt.Errorf("remote push: %w", err), "pushing")
 	}
 
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{

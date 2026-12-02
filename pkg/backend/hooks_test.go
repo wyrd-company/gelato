@@ -167,8 +167,8 @@ func TestPushUpdatedRefStopsAtTheTimeLimit(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					t.Fatal("push to a stalled remote did not return within 30s")
 				}
-				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (2s)") {
-					t.Errorf("push error = %v, want it stopped at remote_push.timeout (2s)", err)
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (2s) while pushing") {
+					t.Errorf("push error = %v, want it stopped at remote_push.timeout (2s) while pushing", err)
 				}
 				if elapsed := time.Since(start); elapsed < 2*time.Second {
 					t.Errorf("push stopped after %s, before the 2s limit", elapsed)
@@ -207,8 +207,8 @@ func TestPushUpdatedRefTimeLimitCoversRemoteCheck(t *testing.T) {
 			if lookups() == 0 {
 				t.Fatal("the push did not look the hostname up, so the test proves nothing")
 			}
-			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (1s)") {
-				t.Errorf("push error = %v, want it stopped at remote_push.timeout (1s)", err)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (1s) while checking the remote") {
+				t.Errorf("push error = %v, want it stopped at remote_push.timeout (1s) while checking the remote", err)
 			}
 		})
 	}
