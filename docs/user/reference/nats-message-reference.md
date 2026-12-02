@@ -168,7 +168,7 @@ It is encoded as a MessagePack map:
 
 ## Repository events
 
-The body of a repository event, which reports a completed repository operation. Each event type sets the fields its description names, besides `id`, `type`, `repository` and `timestamp`, and `actor` when a user caused it. A field that is empty, or false, is left out of the map, so read a missing field as empty or false: a `repository.added` event for a repository that is not a mirror has no `mirror`.
+The body of a repository event, which reports a completed repository operation. Each event type sets the fields its description names, besides `id`, `type`, `repository` and `timestamp`. The `repository.added`, `repository.renamed`, `branch.created`, `repository.tagged` and `repository.remote.pushed` events also set `actor` when an authenticated user caused the event. Scheduled mirror pulls (`repository.remote.pulled`) have no actor. A field that is empty, or false, is left out of the map.
 
 It is encoded as a MessagePack map. Gelato publishes each event on both of its subjects.
 
@@ -198,7 +198,7 @@ It is encoded as a MessagePack map. Gelato publishes each event on both of its s
 | `tag` | string | The tag name. Left out when empty. |
 | `oldSha` | string | The object ID the ref pointed to before the update: all zeros for a new ref. Left out when empty. |
 | `newSha` | string | The object ID the ref points to after the update: all zeros for a deleted ref. Left out when empty. |
-| `actor` | string | The username of the user who caused the event. Left out when empty. |
+| `actor` | string | The username of the authenticated account or SSH certificate identity that caused the event. Left out when empty. |
 | `timestamp` | timestamp (MessagePack timestamp extension) | When Gelato published the event, in UTC. |
 
 ## Definitions

@@ -271,10 +271,12 @@ type AdminResponse struct {
 
 // RepositoryEvent is the body of a repository event, which reports a
 // completed repository operation. Each event type sets the fields its
-// description names, besides `id`, `type`, `repository` and `timestamp`, and
-// `actor` when a user caused it. A field that is empty, or false, is left out
-// of the map, so read a missing field as empty or false: a `repository.added`
-// event for a repository that is not a mirror has no `mirror`.
+// description names, besides `id`, `type`, `repository` and `timestamp`.
+// The `repository.added`, `repository.renamed`, `branch.created`,
+// `repository.tagged` and `repository.remote.pushed` events also set
+// `actor` when an authenticated user caused the event. Scheduled mirror
+// pulls (`repository.remote.pulled`) have no actor. A field that is empty,
+// or false, is left out of the map.
 type RepositoryEvent struct {
 	// ID identifies the event. It is a UUID.
 	ID string `json:"id" msgpack:"id"`
@@ -319,7 +321,8 @@ type RepositoryEvent struct {
 	// for a deleted ref.
 	NewSHA string `json:"newSha,omitempty" msgpack:"newSha,omitempty"`
 
-	// Actor is the username of the user who caused the event.
+	// Actor is the username of the authenticated account or SSH certificate
+	// identity that caused the event.
 	Actor string `json:"actor,omitempty" msgpack:"actor,omitempty"`
 
 	// Timestamp is when Gelato published the event, in UTC.

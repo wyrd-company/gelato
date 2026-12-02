@@ -118,6 +118,7 @@ export interface RepositoryEvent {
   tag?: string;
   oldSha?: string;
   newSha?: string;
+  /** Authenticated account or SSH certificate username. Omitted for scheduled mirror pulls. */
   actor?: string;
   timestamp: string;
 }

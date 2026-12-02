@@ -71,6 +71,7 @@ func (d *Backend) Update(ctx context.Context, _ io.Writer, _ io.Writer, repo str
 		d.logger.Error("error finding user")
 		return
 	}
+	ctx = proto.WithUserContext(ctx, user)
 
 	// Get repo
 	r, err := d.Repository(ctx, repo)
@@ -117,7 +118,7 @@ func (d *Backend) Update(ctx context.Context, _ io.Writer, _ io.Writer, repo str
 	}
 
 	if d.cfg.RemotePush.Enabled {
-		if err := d.startRemotePushWorker(r.Name(), arg); err != nil {
+		if err := d.startRemotePushWorker(r.Name(), arg, user.Username()); err != nil {
 			d.logger.Error("error starting remote push worker", "repo", repo, "ref", arg.RefName, "err", err)
 		}
 	}
@@ -170,7 +171,7 @@ func populateLastModified(ctx context.Context, d *Backend, name string) error {
 	return rr.writeLastModified(c)
 }
 
-func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg) error {
+func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg, actor string) error {
 	executable := os.Getenv("SOFT_SERVE_BIN_PATH")
 	if executable == "" {
 		var err error
@@ -183,6 +184,7 @@ func (d *Backend) startRemotePushWorker(repo string, arg hooks.HookArg) error {
 	//nolint:noctx // The worker continues after the receive hook returns.
 	cmd := exec.Command(executable, "hook", "remote-push", repo, arg.RefName, arg.OldSha, arg.NewSha)
 	cmd.Env = append(os.Environ(), d.cfg.Environ()...)
+	cmd.Env = append(cmd.Env, "SOFT_SERVE_USERNAME="+actor)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

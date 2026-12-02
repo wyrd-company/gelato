@@ -17,6 +17,7 @@ import (
 	"github.com/wyrd-company/gelato/cmd"
 	"github.com/wyrd-company/gelato/pkg/backend"
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/events"
 	"github.com/wyrd-company/gelato/pkg/hooks"
 )
 
@@ -114,7 +115,7 @@ var (
 		Hidden: true,
 		Args:   cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
+			ctx := events.WithActor(cmd.Context(), os.Getenv("SOFT_SERVE_USERNAME"))
 			hks := backend.FromContext(ctx)
 			if err := hks.PushUpdatedRef(ctx, args[0], hooks.HookArg{
 				RefName: args[1],

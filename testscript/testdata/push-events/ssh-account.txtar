@@ -1,0 +1,12 @@
+[windows] skip 'Git server hooks are shell scripts'
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+soft user create user1 -k "$USER1_AUTHORIZED_KEY"
+soft repo create events
+soft repo collab add events user1 read-write
+
+ugit init work
+ugit -C work commit --allow-empty -m 'the commit author is not the pusher'
+ugit -C work push ssh://localhost:$SSH_PORT/events HEAD:main
+expect-event branch.created events refs/heads/main user1

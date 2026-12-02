@@ -77,6 +77,10 @@ func TestMain(m *testing.M) {
 }
 
 func TestScript(t *testing.T) {
+	runScripts(t, "./testdata", nil)
+}
+
+func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 	flag.Parse()
 
 	mkkey := func(name string) (string, *keygen.SSHKeyPair) {
@@ -156,11 +160,12 @@ func TestScript(t *testing.T) {
 	})
 
 	testscript.Run(t, testscript.Params{
-		Dir:                 "./testdata/",
+		Dir:                 dir,
 		UpdateScripts:       *update,
 		ContinueOnError:     *keepGoing,
 		RequireExplicitExec: true,
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
+			"expect-event":           cmdExpectEvent,
 			"soft":                   cmdSoft("admin", admin1.Signer()),
 			"soft2":                  cmdSoft("mallory", admin2.Signer()),
 			"usoft":                  cmdSoft("user1", user1.Signer()),
@@ -291,6 +296,9 @@ func TestScript(t *testing.T) {
 				e.Setenv(parts[0], parts[1])
 			}
 
+			if setup != nil {
+				return setup(e)
+			}
 			return nil
 		},
 	})

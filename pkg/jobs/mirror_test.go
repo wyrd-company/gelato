@@ -853,13 +853,17 @@ func (r *eventRecorder) PublishRepositoryEvent(_ context.Context, event messages
 
 func (r *eventRecorder) Close() error { return nil }
 
-// pulled counts the remote-pulled events published for the repository.
-func (r *eventRecorder) pulled(repo string) int {
+// pulled counts the remote-pulled events and checks that they have no actor.
+func (r *eventRecorder) pulled(t *testing.T, repo string) int {
+	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
 	for _, e := range r.events {
 		if e.Type == messages.EventRepositoryRemotePulled && e.Repository == repo {
+			if e.Actor != "" {
+				t.Errorf("scheduled pull for %s has actor %q, want no actor", repo, e.Actor)
+			}
 			n++
 		}
 	}
@@ -916,7 +920,7 @@ func TestMirrorSyncWithARemoteNamedDefault(t *testing.T) {
 		}
 		h.sync()
 		for name, remotes := range cases {
-			if n := published.pulled(name); n != round {
+			if n := published.pulled(t, name); n != round {
 				t.Errorf("after sync %d, %s has %d remote-pulled events, want %d", round, name, n, round)
 			}
 			for _, remote := range remotes {
@@ -1036,7 +1040,7 @@ func TestMirrorSyncKeepsEveryRemotesRefs(t *testing.T) {
 					t.Errorf("after sync %d of %s, %s has README %q, want %q", round, name, ref, got, readme)
 				}
 			}
-			if n := published.pulled(name); n != round {
+			if n := published.pulled(t, name); n != round {
 				t.Errorf("after sync %d, %s has %d remote-pulled events, want %d", round, name, n, round)
 			}
 		}
