@@ -130,6 +130,7 @@ When Gelato refuses a command, the response says why, and the program stops with
 | `admin principal is required` | The certificate has no server administrator principal: have OpenBao sign the key with one, such as `role:admin`. |
 | `verify certificate: ...` | OpenBao did not sign the certificate with the authority Gelato trusts, or it has expired: sign the key again. |
 | `payload timestamp is outside the allowed skew` | The clocks of the program's machine and the server differ: synchronise them. |
+| `payload action does not match the subject` | The command went to another action's subject: send it to `messages.AdminSubject(subjectPrefix, <its action>)`. |
 
 When no Gelato server listens on the subject, the request fails at once with `nats: no responders available for request`: check that the server has NATS turned on, and the URL and prefix.
 
