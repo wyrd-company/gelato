@@ -89,6 +89,11 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 		userID = user.ID()
 	}
 
+	// The row is read back in the same transaction, so a repository is
+	// returned only if it was committed, and a failure to read it rolls the
+	// row back and removes the directory: a caller that gets an error has
+	// nothing to clean up.
+	var m models.Repo
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
 		if err := d.store.CreateRepo(
 			ctx,
@@ -101,6 +106,10 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 			opts.Hidden,
 			opts.Mirror,
 		); err != nil {
+			return err
+		}
+		var err error
+		if m, err = d.store.GetRepoByName(ctx, tx, name); err != nil {
 			return err
 		}
 
@@ -130,10 +139,7 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 		return nil, err
 	}
 
-	r, err := d.Repository(ctx, name)
-	if err != nil {
-		return nil, err
-	}
+	r := &repo{path: rp, repo: m}
 
 	source, _ := events.RepositorySourceFromContext(ctx)
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{
