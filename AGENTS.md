@@ -52,4 +52,5 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 - Check Go and TypeScript message definitions against each other when either changes. CI checks each package separately.
 - Run `task docs:generate` after changing a command, a flag, a setting, a message definition or their doc comments, and commit the result. `task check` fails until the reference matches the source.
 - Start the server locally with `task dev`.
+- Run the Go tests, on SQLite and PostgreSQL 17, with `task test:container -- [package] [-run X] [-count N]`: it runs them in containers on a private network and cleans up after itself. Never run `go test` on a shared workspace host; see [Run the Go tests in a container](README.md#run-the-go-tests-in-a-container).
 - Run the same checks as CI with `task check`. Use `task --list` to see the available tasks.
