@@ -227,7 +227,9 @@ type DBConfig struct {
 	// DataSource is the database data source name: a file path with options
 	// for SQLite, or a connection string for PostgreSQL. A relative SQLite
 	// path is resolved against the data path. Keep foreign keys turned on for
-	// SQLite.
+	// SQLite. SQLite write transactions acquire the write lock at the start
+	// and use the configured busy timeout. Gelato treats an unset or deferred
+	// SQLite transaction lock mode as immediate.
 	DataSource string `env:"DATA_SOURCE" yaml:"data_source"`
 }
 

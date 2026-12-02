@@ -362,7 +362,7 @@ func (l *lfsLockBackend) FromID(id string) (transfer.Lock, error) {
 		return nil, err
 	}
 
-	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
+	if err := l.dbx.ReadTransactionContext(l.ctx, func(tx *db.Tx) error {
 		var err error
 		lock.lock, err = l.store.GetLFSLockForUserByID(l.ctx, tx, l.repo.ID(), userID, iid)
 		if err != nil {
@@ -394,7 +394,7 @@ func (l *lfsLockBackend) FromPath(path string) (transfer.Lock, error) {
 
 	var lock LFSLock
 
-	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
+	if err := l.dbx.ReadTransactionContext(l.ctx, func(tx *db.Tx) error {
 		var err error
 		lock.lock, err = l.store.GetLFSLockForPath(l.ctx, tx, l.repo.ID(), path)
 		if err != nil {
@@ -436,7 +436,7 @@ func (l *lfsLockBackend) Range(cursor string, limit int, fn func(transfer.Lock) 
 		limit = 100
 	}
 
-	if err := l.dbx.TransactionContext(l.ctx, func(tx *db.Tx) error {
+	if err := l.dbx.ReadTransactionContext(l.ctx, func(tx *db.Tx) error {
 		l.logger.Debug("getting locks", "limit", limit, "page", page)
 		mlocks, err := l.store.GetLFSLocks(l.ctx, tx, l.repo.ID(), page, limit)
 		if err != nil {

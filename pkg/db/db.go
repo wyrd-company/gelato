@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"charm.land/log/v2"
 	"github.com/jmoiron/sqlx"
@@ -22,6 +24,9 @@ type DB struct {
 
 // Open opens a database connection.
 func Open(ctx context.Context, driverName string, dsn string) (*DB, error) {
+	if driverName == "sqlite" {
+		dsn = sqliteWriteDSN(dsn)
+	}
 	db, err := sqlx.ConnectContext(ctx, driverName, dsn)
 	if err != nil {
 		return nil, err
@@ -42,6 +47,35 @@ func Open(ctx context.Context, driverName string, dsn string) (*DB, error) {
 	return d, nil
 }
 
+// Acquire SQLite's write lock before the first statement. A deferred
+// transaction that already holds a read lock may fail to upgrade without
+// invoking the busy handler.
+func sqliteWriteDSN(dsn string) string {
+	if dsn == "" {
+		dsn = "file:"
+	} else if strings.HasPrefix(dsn, "?") {
+		// The driver treats a leading question mark as part of the filename.
+		dsn = "file:" + url.PathEscape(dsn)
+	}
+	path, query, _ := strings.Cut(dsn, "?")
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		// Let the driver report malformed options.
+		return dsn
+	}
+	switch strings.ToLower(params.Get("_txlock")) {
+	case "", "deferred":
+		// The driver uses the first value. Keep the other options verbatim.
+		dsn = path + "?_txlock=immediate"
+		if query != "" {
+			dsn += "&" + query
+		}
+		return dsn
+	default:
+		return dsn
+	}
+}
+
 // Close implements db.DB.
 func (d *DB) Close() error {
 	return d.DB.Close()
@@ -53,15 +87,20 @@ type Tx struct {
 	logger *log.Logger
 }
 
-// Transaction implements db.DB.
+// Transaction runs a transaction that may write with a background context.
 func (d *DB) Transaction(fn func(tx *Tx) error) error {
 	return d.TransactionContext(context.Background(), fn)
 }
 
-// WriteTransactionContext runs a write transaction. It queues concurrent calls
-// on the same SQLite pool before taking a connection, so they do not contend
-// for SQLite's single writer lock. Reads can continue on other connections.
+// WriteTransactionContext runs a write transaction using the same queue as
+// TransactionContext.
 func (d *DB) WriteTransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
+	return d.TransactionContext(ctx, fn)
+}
+
+// TransactionContext runs a transaction that may write. SQLite writers queue
+// before taking a connection, leaving other connections available to readers.
+func (d *DB) TransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
 	if d.sqliteWriteQueue != nil {
 		select {
 		case d.sqliteWriteQueue <- struct{}{}:
@@ -70,17 +109,27 @@ func (d *DB) WriteTransactionContext(ctx context.Context, fn func(tx *Tx) error)
 			return ctx.Err()
 		}
 	}
-	return d.TransactionContext(ctx, fn)
+	return d.transactionContext(ctx, nil, fn)
 }
 
-// TransactionContext implements db.DB.
-func (d *DB) TransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
-	txx, err := d.DB.BeginTxx(ctx, nil)
+// ReadTransactionContext runs a transaction for queries. On SQLite it skips
+// the writer queue and uses a deferred BEGIN.
+func (d *DB) ReadTransactionContext(ctx context.Context, fn func(tx *Tx) error) error {
+	var opts *sql.TxOptions
+	if d.sqliteWriteQueue != nil {
+		opts = &sql.TxOptions{ReadOnly: true}
+	}
+	return d.transactionContext(ctx, opts, fn)
+}
+
+func (d *DB) transactionContext(ctx context.Context, opts *sql.TxOptions, fn func(tx *Tx) error) error {
+	txx, err := d.DB.BeginTxx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 
 	tx := &Tx{txx, d.logger}
+	defer func() { _ = tx.Rollback() }()
 	if err := fn(tx); err != nil {
 		return rollback(tx, err)
 	}

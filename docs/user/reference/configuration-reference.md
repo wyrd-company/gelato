@@ -314,7 +314,7 @@ The database driver: `sqlite` or `postgres`.
 
 ### `db.data_source`
 
-The database data source name: a file path with options for SQLite, or a connection string for PostgreSQL. A relative SQLite path is resolved against the data path. Keep foreign keys turned on for SQLite.
+The database data source name: a file path with options for SQLite, or a connection string for PostgreSQL. A relative SQLite path is resolved against the data path. Keep foreign keys turned on for SQLite. SQLite write transactions acquire the write lock at the start and use the configured busy timeout. Gelato treats an unset or deferred SQLite transaction lock mode as immediate.
 
 - Type: string
 - Default: `gelato.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)`

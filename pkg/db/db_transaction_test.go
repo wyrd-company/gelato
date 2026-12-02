@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 	t.Run("cancel a waiting writer", func(t *testing.T) {
 		waitCtx, cancelWait := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer cancelWait()
-		err := dbx.WriteTransactionContext(waitCtx, func(*Tx) error {
+		err := dbx.TransactionContext(waitCtx, func(*Tx) error {
 			return errors.New("queued writer ran while the first writer was active")
 		})
 		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
@@ -63,7 +64,7 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 	secondDone := make(chan error, 1)
 	go func() {
 		close(secondAttempt)
-		secondDone <- dbx.WriteTransactionContext(ctx, func(tx *Tx) error {
+		secondDone <- dbx.TransactionContext(ctx, func(tx *Tx) error {
 			close(secondReady)
 			_, err := tx.ExecContext(ctx, "INSERT INTO writes VALUES (2)")
 			return err
@@ -72,7 +73,10 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 	<-secondAttempt
 
 	var count int
-	if err := dbx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes"); err != nil || count != 0 {
+	err = dbx.ReadTransactionContext(ctx, func(tx *Tx) error {
+		return tx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes")
+	})
+	if err != nil || count != 0 {
 		t.Errorf("read during the first transaction = %d, %v, want 0 rows", count, err)
 	}
 	select {
@@ -94,6 +98,70 @@ func TestSQLiteWriteTransactionsWaitForRunningWriter(t *testing.T) {
 	}
 	if err := dbx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes"); err != nil || count != 2 {
 		t.Errorf("read after both transactions = %d, %v, want 2 rows", count, err)
+	}
+}
+
+func TestSQLiteWriteTransactionWaitsForExternalWriter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const timeout = 100 * time.Millisecond
+	path := "file:" + filepath.Join(t.TempDir(), "test.db")
+	dsn := path + "?_pragma=busy_timeout(100)&_pragma=foreign_keys(1)&_txlock=deferred"
+	dbx, err := Open(ctx, "sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dbx.Close() })
+	if _, err := dbx.ExecContext(ctx, "CREATE TABLE writes (value INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second pool bypasses the first pool's queue, like another process.
+	other, err := Open(ctx, "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	hold, err := other.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback() }()
+	if _, err := hold.ExecContext(ctx, "INSERT INTO writes VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(tx *Tx) error {
+		var count int
+		if err := tx.GetContext(ctx, &count, "SELECT COUNT(*) FROM writes"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO writes VALUES (?)", count+1)
+		return err
+	}
+	start := time.Now()
+	err = dbx.TransactionContext(ctx, func(tx *Tx) error {
+		t.Error("write transaction reached its callback while another writer held the lock")
+		return write(tx)
+	})
+	if elapsed := time.Since(start); elapsed < timeout {
+		t.Errorf("write transaction returned after %s, want at least the busy timeout of %s", elapsed, timeout)
+	}
+	if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Fatalf("write transaction returned %v, want SQLITE_BUSY after waiting", err)
+	}
+	if err := hold.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbx.TransactionContext(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	var values []int
+	if err := dbx.SelectContext(ctx, &values, "SELECT value FROM writes ORDER BY value"); err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != 2 || values[0] != 1 || values[1] != 2 {
+		t.Errorf("values = %v, want [1 2]", values)
 	}
 }
 

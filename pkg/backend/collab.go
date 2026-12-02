@@ -57,7 +57,7 @@ func (d *Backend) Collaborators(ctx context.Context, repo string) ([]string, err
 		return nil, err
 	}
 	var users []models.User
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		// The list is empty for a missing repository, so look it up
 		// first.
 		if _, err := d.store.GetRepoByName(ctx, tx, repo); err != nil {
@@ -92,7 +92,7 @@ func (d *Backend) IsCollaborator(ctx context.Context, repo string, username stri
 		return -1, false, err
 	}
 	var m models.Collab
-	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+	if err := d.db.ReadTransactionContext(ctx, func(tx *db.Tx) error {
 		var err error
 		m, err = d.store.GetCollabByUsernameAndRepo(ctx, tx, username, repo)
 		return err

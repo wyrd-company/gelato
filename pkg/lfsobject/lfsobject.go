@@ -138,8 +138,6 @@ func Store(ctx context.Context, dbx *db.DB, st store.Store, strg storage.Storage
 		return 0, fmt.Errorf("%w: %s", ErrMismatch, oid)
 	}
 
-	// Queue SQLite writers before opening the transaction. Its first
-	// statement writes the record, so it never tries to upgrade a read lock.
 	if err := dbx.WriteTransactionContext(ctx, func(tx *db.Tx) error {
 		if err := st.PutLFSObject(ctx, tx, repoID, oid, n); err != nil {
 			return err

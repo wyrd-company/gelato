@@ -492,6 +492,46 @@ func TestLFSBasicUploadsRunConcurrently(t *testing.T) {
 	}
 }
 
+func TestLFSUploadWithConcurrentSetHidden(t *testing.T) {
+	f := newLFSRepoFixture(t)
+	be := backend.FromContext(f.ctx)
+	const uploads, settings = 32, 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	responses := make([]*httptest.ResponseRecorder, uploads)
+	failures := make([]error, settings)
+	content := func(i int) string { return "mixed workload object " + strconv.Itoa(i) + "\n" }
+	for i := range uploads {
+		wg.Go(func() {
+			<-start
+			responses[i] = f.upload(f.writer, content(i))
+		})
+	}
+	for i := range settings {
+		wg.Go(func() {
+			<-start
+			failures[i] = be.SetHidden(f.ctx, f.repo.Name(), true)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	for i, response := range responses {
+		if response.Code != http.StatusOK {
+			t.Errorf("upload %d: got status %d, want 200: %s", i, response.Code, response.Body.String())
+		}
+		f.assertStored(t, content(i))
+	}
+	for i, err := range failures {
+		if err != nil {
+			t.Errorf("SetHidden %d: %v", i, err)
+		}
+	}
+	if hidden, err := be.IsHidden(f.ctx, f.repo.Name()); err != nil || !hidden {
+		t.Errorf("repository hidden = %t, %v, want true", hidden, err)
+	}
+}
+
 // TestLFSBasicUploadAtLargestLimit checks that with lfs.max_object_bytes at
 // the largest value SQLite accepts, a basic upload with no Content-Length
 // stores a matching object.
