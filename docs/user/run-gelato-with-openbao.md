@@ -63,6 +63,19 @@ The image keeps everything in `/gelato`: the repositories, the SQLite database, 
 
 Every setting has a `GELATO_` environment variable, listed in the [configuration reference](reference/configuration-reference.md). Gelato refuses an `http` URL for OpenBao unless [`openbao.allow_insecure_http`](reference/configuration-reference.md#openbaoallow_insecure_http) is true, which suits only a local test or a trusted private network.
 
+Gelato trusts whichever keys OpenBao's endpoint returns, so it checks the connection strictly. It needs TLS 1.3, does not follow redirects, and refuses a URL with a user name or password in it. It reads at most 64 KiB, and refuses the whole answer if any line in it is not a plain SSH public key or a `#` comment. If a check fails, Gelato does not start. If one fails while Gelato is running, Gelato logs the error and keeps trusting the keys it already had.
+
+### Trust a private certificate authority
+
+If OpenBao's TLS certificate comes from your own certificate authority, give Gelato that authority's certificate in a PEM file. Put the file in the data volume, or mount it, and set [`openbao.ca_cert_path`](reference/configuration-reference.md#openbaoca_cert_path) to its path. A relative path is resolved against `/gelato`:
+
+```bash
+  --volume /etc/ssl/openbao-ca.pem:/etc/gelato/openbao-ca.pem:ro \
+  --env GELATO_OPENBAO_CA_CERT_PATH=/etc/gelato/openbao-ca.pem \
+```
+
+Gelato then trusts only the authorities in that file for OpenBao, not the system's. It stops at start if it cannot read the file or the file has no certificates.
+
 ## Keep one server on each data volume
 
 Run one Gelato server per data volume. Gelato keeps its repositories in the volume and their records in its database. A server takes a lock on `gelato.lock` in the volume when it starts and holds it until it stops. A second server started on the same volume stops before it migrates the database or serves anything, with `another Gelato server is using the data path /gelato`. On Linux, macOS and the BSDs the lock is an `flock(2)` lock, and on Windows the lock file is held open with no sharing; elsewhere it holds only within one process. On a network file system such as NFS, whether the lock holds between machines depends on the file system, so check it before you rely on it. Servers that share a NATS admin queue group each need their own volume and database, as [How admin commands and repository events work](admin-commands-and-events.md#one-server-answers-each-command) explains.
@@ -138,3 +151,45 @@ bao write -field=signed_key ssh/sign/gelato \
 ```
 
 They save the certificate next to their private key, with the same name and `-cert.pub` in place of `.pub`. When a certificate expires, after the role's `ttl`, they need a new one. To change what someone may do, sign their key again with other principals.
+
+## Rotate the certificate authority
+
+OpenBao's `ssh/public_key` endpoint returns only the key of the default issuer. If you replace the default issuer, Gelato stops trusting the old key at its next poll, within [`openbao.poll_interval`](reference/configuration-reference.md#openbaopoll_interval), and refuses every certificate the old key signed. Those certificates may still have hours before they expire. To avoid that, list both issuers in [`openbao.additional_public_key_urls`](reference/configuration-reference.md#openbaoadditional_public_key_urls) while you rotate. Gelato trusts every key at `openbao.public_key_url` and at each of those URLs. It reads its settings only when it starts, so restart it after each change to them.
+
+1. Give the current default issuer a name, so you can refer to it. `bao read ssh/config/issuers` shows its ID as `default`:
+
+   ```bash
+   bao write ssh/issuer/<issuer-id> issuer_name=ca-old
+   ```
+
+2. Create the new issuer. It does not become the default yet:
+
+   ```bash
+   bao write ssh/issuers/import/ca-new generate_signing_key=true
+   ```
+
+3. Have Gelato trust both issuers, and restart it:
+
+   ```bash
+     --env GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=https://<openbao-host>/v1/ssh/issuer/ca-old/public_key,https://<openbao-host>/v1/ssh/issuer/ca-new/public_key \
+   ```
+
+   Gelato logs `trusted SSH CA public keys changed` with the SHA-256 fingerprints of the keys it added and removed. Check that both keys are listed. `ssh-keygen -lf <file>` shows the fingerprint of a public key saved in `<file>`.
+
+4. Make the new issuer the default. The `gelato` role signs with the default issuer, so new certificates come from `ca-new`:
+
+   ```bash
+   bao write ssh/config/issuers default=ca-new
+   ```
+
+5. Wait until every certificate the old issuer signed has expired, after the role's `ttl`. Then take `ca-old` out of the list, restart Gelato, and delete the old issuer:
+
+   ```bash
+     --env GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=https://<openbao-host>/v1/ssh/issuer/ca-new/public_key \
+   ```
+
+   ```bash
+   bao delete ssh/issuer/ca-old
+   ```
+
+Take an issuer out of the list before you delete it. While a listed URL fails, Gelato keeps trusting the keys it last fetched, the deleted issuer's included, and logs `failed to refresh SSH CA public keys` at each poll. A restart then fails until the URL answers again or you take it out of the list. To stop trusting a compromised issuer at once, take it out of the list and restart Gelato. If it is the default issuer, make another issuer the default as well; Gelato drops its key at the next poll.
