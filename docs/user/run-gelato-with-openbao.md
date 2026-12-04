@@ -190,6 +190,8 @@ docker rm --force gelato
    curl -s https://<openbao-host>/v1/ssh/issuer/ca-new/public_key | ssh-keygen -lf -
    ```
 
+   If OpenBao's TLS certificate comes from your own certificate authority, as in [Trust a private certificate authority](#trust-a-private-certificate-authority), give `curl` that authority's file too, for example `curl -s --cacert /etc/ssl/openbao-ca.pem …`. Otherwise `curl` refuses the connection and `ssh-keygen` prints no fingerprint.
+
    At start, and whenever its keys change, Gelato logs `trusted SSH CA public keys changed` with the fingerprints of the keys it added and removed. In `docker logs gelato`, the line from this start must list both fingerprints.
 
 5. Make the new issuer the default. The `gelato` role signs with the default issuer, so new certificates come from `ca-new`:
@@ -198,7 +200,9 @@ docker rm --force gelato
    bao write ssh/config/issuers default=ca-new
    ```
 
-6. Wait until every certificate `ca-old` signed has expired. That is the longest `max_ttl` of any role that signed with it, counted from step 5; for the role in this guide, 8 hours. Then run the container again with only the new issuer listed:
+6. Check that no role still signs with `ca-old`. Step 5 moves only the roles whose `issuer_ref` is `default`, which it is unless you set it. For each role, `bao read ssh/roles/<role>` must not show `issuer_ref` as `ca-old` or its ID. Change any that does to `default`.
+
+7. Wait until every certificate `ca-old` signed has expired. Count from the last time it signed, which is step 5, or step 6 if you changed a role there. Wait for the longest `max_ttl` any role had while it signed with `ca-old`. OpenBao checks `max_ttl` only when it signs, so lowering it later does not shorten a certificate already signed. A role without `max_ttl` could sign for the engine's maximum, which `bao read sys/mounts/ssh/tune` shows as `max_lease_ttl`, in seconds; 32 days by default. For the role in this guide, which has always had `max_ttl` set, that is 8 hours. Then run the container again with only the new issuer listed:
 
    ```bash
      --env 'GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=["https://<openbao-host>/v1/ssh/issuer/ca-new/public_key"]' \
@@ -214,7 +218,7 @@ Take an issuer out of Gelato's list before you delete it. Gelato replaces its ke
 
 ### Stop trusting a compromised issuer
 
-1. If the issuer is the default, make another issuer the default, as in step 5.
+1. If the issuer is the default, make another issuer the default, as in step 5, and change any role that names it, as in step 6.
 2. Run the container again without the issuer in `GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS`. This takes effect when the new container starts, without waiting for a poll.
 3. Check that the `trusted SSH CA public keys changed` line from this start does not list the issuer's fingerprint. Gelato trusts the issuer until it starts, or refreshes, without it.
 4. Delete the issuer in OpenBao.
