@@ -319,9 +319,13 @@ func parsePublicKeys(body []byte) ([]ssh.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(values) == 0 {
+		return nil, ErrInvalidCACertData
+	}
 	var keys []ssh.PublicKey
 	for _, value := range values {
-		for i, line := range strings.Split(value, "\n") {
+		found := len(keys)
+		for i, line := range strings.Split(value.text, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -338,20 +342,28 @@ func parsePublicKeys(body []byte) ([]ssh.PublicKey, error) {
 			}
 			keys = append(keys, key)
 		}
-	}
-	if len(keys) == 0 {
-		return nil, ErrInvalidCACertData
+		// Every value must hold a key. A value with only comments means the
+		// response is not what OpenBao serves, so it must not replace trust.
+		if len(keys) == found {
+			return nil, fmt.Errorf("%w: %s holds no public key", ErrInvalidCACertData, value.at)
+		}
 	}
 	return keys, nil
 }
 
-func publicKeyValues(body []byte) ([]string, error) {
+// keyValue is a string that holds public keys, and where in the response it is.
+type keyValue struct {
+	at   string
+	text string
+}
+
+func publicKeyValues(body []byte) ([]keyValue, error) {
 	raw := strings.TrimSpace(string(body))
 	if raw == "" {
 		return nil, nil
 	}
 	if !strings.HasPrefix(raw, "{") {
-		return []string{raw}, nil
+		return []keyValue{{at: "the response", text: raw}}, nil
 	}
 
 	var decoded map[string]interface{}
@@ -359,7 +371,7 @@ func publicKeyValues(body []byte) ([]string, error) {
 		return nil, fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 	}
 
-	var values []string
+	var values []keyValue
 	if err := collectPublicKeys(decoded, "", &values); err != nil {
 		return nil, err
 	}
@@ -370,7 +382,7 @@ func publicKeyValues(body []byte) ([]string, error) {
 // than data, public_key and keys are ignored. Where present, data must be an
 // object, public_key a key string, and keys a non-empty list of key strings;
 // anything else there, null included, fails the whole response.
-func collectPublicKeys(object map[string]interface{}, path string, values *[]string) error {
+func collectPublicKeys(object map[string]interface{}, path string, values *[]keyValue) error {
 	for _, member := range []string{"data", "public_key", "keys"} {
 		child, ok := object[member]
 		if !ok {
@@ -391,18 +403,19 @@ func collectPublicKeys(object map[string]interface{}, path string, values *[]str
 			if err != nil {
 				return err
 			}
-			*values = append(*values, value)
+			*values = append(*values, keyValue{at: at, text: value})
 		case "keys":
 			list, ok := child.([]interface{})
 			if !ok || len(list) == 0 {
 				return fmt.Errorf("%w: %s is %s, want a non-empty list", ErrInvalidCACertData, at, jsonKind(child))
 			}
 			for i, item := range list {
-				value, err := keyString(item, fmt.Sprintf("%s[%d]", at, i))
+				itemAt := fmt.Sprintf("%s[%d]", at, i)
+				value, err := keyString(item, itemAt)
 				if err != nil {
 					return err
 				}
-				*values = append(*values, value)
+				*values = append(*values, keyValue{at: itemAt, text: value})
 			}
 		}
 	}

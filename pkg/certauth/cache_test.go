@@ -370,6 +370,9 @@ func TestRefreshFailuresKeepCachedKeys(t *testing.T) {
 		{name: "JSON with a replacement key and a null entry", apply: func(e *endpoint) {
 			e.set(http.StatusOK, `{"data":{"keys":["`+authorizedKey(newTestCA(t))+`",null]}}`)
 		}, want: "data.keys[1] is null"},
+		{name: "JSON with a replacement key and a comment-only entry", apply: func(e *endpoint) {
+			e.set(http.StatusOK, `{"data":{"keys":["`+authorizedKey(newTestCA(t))+`","# rotated"]}}`)
+		}, want: "data.keys[1] holds no public key"},
 	}
 	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		for _, target := range []string{httpTarget.URL, httpsTarget.URL} {
@@ -624,6 +627,9 @@ func TestParsePublicKeys(t *testing.T) {
 		{"JSON null in key list", `{"data":{"keys":[` + jsonString(k1) + `,null]}}`, nil, "data.keys[1] is null"},
 		{"JSON empty string in key list", `{"data":{"keys":[` + jsonString(k1) + `,""]}}`, nil, "data.keys[1] is an empty string"},
 		{"JSON object in key list", `{"data":{"keys":[` + jsonString(k1) + `,{"key":` + jsonString(k2) + `}]}}`, nil, "data.keys[1] is an object"},
+		{"JSON comment-only entry in key list", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString("# no key here") + `]}}`, nil, "data.keys[1] holds no public key"},
+		{"JSON comment-only public_key", `{"data":{"public_key":` + jsonString("# no key\n\n") + `}}`, nil, "data.public_key holds no public key"},
+		{"comments only", "# no key\n", nil, "the response holds no public key"},
 		{"JSON empty key list", `{"data":{"keys":[]}}`, nil, "data.keys is an empty list"},
 		{"JSON null public_key", `{"data":{"public_key":null}}`, nil, "data.public_key is null"},
 		{"JSON null data", `{"data":null}`, nil, "data is null"},
