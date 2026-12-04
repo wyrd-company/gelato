@@ -280,13 +280,25 @@ type JobsConfig struct {
 // an empty list. In a configuration file it is a YAML sequence.
 type JSONList []string
 
-// UnmarshalText reads a JSON array of strings.
+// UnmarshalText reads a JSON array of strings. It refuses null, as the
+// whole value or as an item, so a mistake cannot silently empty the list.
 func (l *JSONList) UnmarshalText(text []byte) error {
-	var items []string
+	const want = `want a JSON array of strings, such as ["a","b"]`
+	var items *[]*string
 	if err := json.Unmarshal(text, &items); err != nil {
-		return fmt.Errorf("want a JSON array of strings, such as [\"a\",\"b\"]: %w", err)
+		return fmt.Errorf("%s: %w", want, err)
 	}
-	*l = items
+	if items == nil {
+		return fmt.Errorf("%s, not null; [] is an empty list", want)
+	}
+	list := make([]string, len(*items))
+	for i, item := range *items {
+		if item == nil {
+			return fmt.Errorf("%s: item %d is null", want, i)
+		}
+		list[i] = *item
+	}
+	*l = list
 	return nil
 }
 

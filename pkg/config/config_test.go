@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/matryer/is"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseMultipleKeys(t *testing.T) {
@@ -239,9 +240,10 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DataPath = t.TempDir()
 	cfg.OpenBao.Enabled = true
-	// A double quote and a backslash in the path, and a comma in a URL, must
+	// A double quote, a backslash and U+0085, which YAML reads as a line
+	// break, in the path, and a comma in a URL, must
 	// survive both the configuration file and the environment.
-	cfg.OpenBao.CACertPath = `certs/open"bao\ca.pem`
+	cfg.OpenBao.CACertPath = "certs/open\"bao\\ca\u0085.pem"
 	cfg.OpenBao.AdditionalPublicKeyURLs = []string{
 		"https://openbao:8200/v1/ssh/issuer/old/public_key",
 		" ",
@@ -250,7 +252,7 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(cfg.DataPath, `certs/open"bao\ca.pem`); cfg.OpenBao.CACertPath != want {
+	if want := filepath.Join(cfg.DataPath, "certs/open\"bao\\ca\u0085.pem"); cfg.OpenBao.CACertPath != want {
 		t.Fatalf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
 	}
 	wantURLs := []string{
@@ -321,6 +323,16 @@ func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/k,https://b.example/k")
 	if err := DefaultConfig().ParseEnv(); err == nil || !strings.Contains(err.Error(), "JSON array") {
 		t.Errorf("ParseEnv() with a comma-separated list = %v, want a JSON array error", err)
+	}
+
+	// null must not silently empty a list set in the configuration file.
+	for _, value := range []string{"null", `["https://a.example/k",null]`} {
+		t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", value)
+		cfg = DefaultConfig()
+		cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+		if err := cfg.ParseEnv(); err == nil || !strings.Contains(err.Error(), "null") {
+			t.Errorf("ParseEnv() with %s = %v, want a null error", value, err)
+		}
 	}
 }
 
@@ -620,5 +632,29 @@ func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
 	}
 	if got := fromFile.LFS.MaxObjectBytes; got != 12345 {
 		t.Errorf("limit from the configuration file = %d, want 12345", got)
+	}
+}
+
+func TestYAMLStringRoundTrips(t *testing.T) {
+	long := strings.Repeat("a long path with spaces ", 20)
+	for _, value := range []string{
+		"", " leading and trailing ", `quote " and backslash \`, "tab\there",
+		"line\nbreak", "crlf\r\n", "next line \u0085", "line separator \u2028", "paragraph separator \u2029",
+		"bom \ufeff", "nul \x00", "# not a comment", "- not a list", "null", "true", "123", long,
+	} {
+		out := yamlString(value)
+		if strings.Contains(out, "\n") {
+			t.Errorf("yamlString(%q) = %q, want one line", value, out)
+		}
+		var got struct {
+			K string `yaml:"k"`
+		}
+		if err := yaml.Unmarshal([]byte("k: "+out+"\n"), &got); err != nil {
+			t.Errorf("yamlString(%q) = %q, which does not decode: %v", value, out, err)
+			continue
+		}
+		if got.K != value {
+			t.Errorf("yamlString(%q) = %q, which decodes to %q", value, out, got.K)
+		}
 	}
 }

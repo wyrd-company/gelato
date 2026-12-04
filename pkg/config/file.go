@@ -2,14 +2,22 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
+	"strings"
 	"text/template"
+
+	"gopkg.in/yaml.v3"
 )
 
-// yamlString quotes s as a YAML double-quoted scalar. A JSON string is one.
+// yamlString quotes s as a YAML double-quoted scalar on one line. The YAML
+// encoder escapes the characters YAML reads as line breaks, such as U+0085,
+// which JSON quoting leaves as they are.
 func yamlString(s string) string {
-	b, _ := json.Marshal(s) //nolint:errchkjson // strings always marshal
-	return string(b)
+	node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: s}
+	b, err := yaml.Marshal(node)
+	if err != nil {
+		panic(err) // a string node always encodes
+	}
+	return strings.TrimSuffix(string(b), "\n")
 }
 
 var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration
