@@ -149,6 +149,9 @@ func (r *configReference) walk(t reflect.Type, v reflect.Value, keyPrefix, envPr
 		if sep, ok := f.Tag.Lookup("envSeparator"); ok {
 			st.separator = sep
 		}
+		if f.Type == reflect.TypeOf(config.JSONList(nil)) {
+			st.separator = jsonArraySeparator
+		}
 		if _, err := typeName(st.typ); err != nil {
 			return s, fmt.Errorf("pkg/config: %s: %w", where, err)
 		}
@@ -258,8 +261,13 @@ func envNames(env string) string {
 	return fmt.Sprintf("`%s%s`, or `%s%s` for compatibility", config.EnvPrefix, env, config.CompatEnvPrefix, env)
 }
 
+// jsonArraySeparator marks a list whose environment variable is a JSON array.
+const jsonArraySeparator = "json"
+
 func separatorText(sep string) string {
 	switch sep {
+	case jsonArraySeparator:
+		return "write the list as a JSON array of strings, such as `[\"https://a.example/k\",\"https://b.example/k\"]`. `[]` is an empty list."
 	case ",":
 		return "separate the items with commas."
 	case "\n":

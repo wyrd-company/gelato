@@ -2,12 +2,14 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/matryer/is"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseMultipleKeys(t *testing.T) {
@@ -149,6 +151,213 @@ func TestOpenBaoRequiresPublicKeyURLWhenEnabled(t *testing.T) {
 	cfg.OpenBao.PublicKeyURL = ""
 
 	is.True(cfg.Validate() != nil)
+}
+
+// TestOpenBaoDefaultURLUsesHTTPS checks that enabling OpenBao with the
+// default public key URL passes validation without allow_insecure_http.
+func TestOpenBaoDefaultURLUsesHTTPS(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if got := cfg.OpenBao.PublicKeyURL; !strings.HasPrefix(got, "https://") {
+		t.Fatalf("default openbao.public_key_url = %q, want an https URL", got)
+	}
+	cfg.OpenBao.Enabled = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() with the default URL = %v, want nil", err)
+	}
+	if !strings.Contains(newConfigFile(DefaultConfig()), `public_key_url: "https://openbao:8200/v1/ssh/public_key"`) {
+		t.Error("the generated configuration file does not carry the https default URL")
+	}
+}
+
+// TestValidateOpenBaoURLs checks the rules shared by public_key_url and each
+// of additional_public_key_urls.
+func TestValidateOpenBaoURLs(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		url           string
+		allowInsecure bool
+		wantErr       string
+	}{
+		{name: "https", url: "https://openbao:8200/v1/ssh/public_key"},
+		{name: "http refused", url: "http://openbao:8200/v1/ssh/public_key", wantErr: "must use https unless allow_insecure_http"},
+		{name: "http allowed", url: "http://openbao:8200/v1/ssh/public_key", allowInsecure: true},
+		{name: "other scheme", url: "ftp://openbao/v1/ssh/public_key", allowInsecure: true, wantErr: "must use https"},
+		{name: "relative", url: "/v1/ssh/public_key", wantErr: "must be an absolute URL"},
+		{name: "empty hostname", url: "https://:8200/v1/ssh/public_key", wantErr: "must name a host"},
+		{name: "user information", url: "https://bao:s3cret@openbao:8200/v1/ssh/public_key", wantErr: "must not contain user information"},
+		{name: "unparseable", url: "https://open bao:8200/%zz", wantErr: "not a valid URL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, field := range []string{"public_key_url", "additional_public_key_urls"} {
+				cfg := DefaultConfig()
+				cfg.DataPath = t.TempDir()
+				cfg.OpenBao.Enabled = true
+				cfg.OpenBao.AllowInsecureHTTP = tt.allowInsecure
+				if field == "public_key_url" {
+					cfg.OpenBao.PublicKeyURL = tt.url
+				} else {
+					cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://openbao:8200/v1/ssh/issuer/a/public_key", tt.url}
+				}
+				err := cfg.Validate()
+				switch {
+				case tt.wantErr == "" && err != nil:
+					t.Errorf("%s: Validate() = %v, want nil", field, err)
+				case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), field)):
+					t.Errorf("%s: Validate() = %v, want an error naming %s and containing %q", field, err, field, tt.wantErr)
+				case err != nil && strings.Contains(err.Error(), "s3cret"):
+					t.Errorf("%s: Validate() = %v, which repeats the password", field, err)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenBaoRequestTimeout checks that a zero request timeout takes the
+// default and a negative one is refused while OpenBao is enabled.
+func TestOpenBaoBlankAdditionalURLRefused(t *testing.T) {
+	for _, list := range [][]string{{" "}, {"https://openbao:8200/v1/ssh/issuer/a/public_key", ""}} {
+		cfg := DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.OpenBao.Enabled = true
+		cfg.OpenBao.AdditionalPublicKeyURLs = list
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "additional_public_key_urls: entry") || !strings.Contains(err.Error(), "is blank") {
+			t.Errorf("Validate() with %q = %v, want a blank entry error", list, err)
+		}
+	}
+
+	// Through the environment too: a list of one blank string must not
+	// replace the list from the configuration file with nothing.
+	dataPath := t.TempDir()
+	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
+	t.Setenv("GELATO_DATA_PATH", dataPath)
+	t.Setenv("GELATO_OPENBAO_ENABLED", "true")
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `[" "]`)
+	cfg := DefaultConfig()
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+	if err := cfg.ParseEnv(); err == nil || !strings.Contains(err.Error(), "is blank") {
+		t.Errorf("ParseEnv() with [\" \"] = %v, want a blank entry error", err)
+	}
+}
+
+func TestOpenBaoRequestTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.OpenBao.Enabled = true
+	cfg.OpenBao.RequestTimeout = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OpenBao.RequestTimeout != DefaultOpenBaoRequestTimeout {
+		t.Errorf("request_timeout 0 became %s, want %s", cfg.OpenBao.RequestTimeout, DefaultOpenBaoRequestTimeout)
+	}
+
+	cfg.OpenBao.RequestTimeout = -time.Second
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request_timeout") {
+		t.Errorf("Validate() with a negative request_timeout = %v, want a request_timeout error", err)
+	}
+}
+
+// TestOpenBaoSettingsSurviveEnvironAndConfigFile checks that ca_cert_path,
+// resolved against the data path, and additional_public_key_urls reach a
+// hook process through Environ() and survive the configuration file.
+func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.OpenBao.Enabled = true
+	// A double quote, a backslash and U+0085, which YAML reads as a line
+	// break, in the path, and a comma in a URL, must
+	// survive both the configuration file and the environment.
+	cfg.OpenBao.CACertPath = "certs/open\"bao\\ca\u0085.pem"
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{
+		" https://openbao:8200/v1/ssh/issuer/old/public_key ",
+		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cfg.DataPath, "certs/open\"bao\\ca\u0085.pem"); cfg.OpenBao.CACertPath != want {
+		t.Fatalf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+	}
+	wantURLs := []string{
+		"https://openbao:8200/v1/ssh/issuer/old/public_key",
+		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
+	}
+	if !slices.Equal(cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Fatalf("additional_public_key_urls = %q, want %q", cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if fromEnv.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromEnv.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Errorf("from Environ(): ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+			fromEnv.OpenBao.CACertPath, fromEnv.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if fromFile.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromFile.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Errorf("from the configuration file: ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+			fromFile.OpenBao.CACertPath, fromFile.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
+	}
+}
+
+// TestGelatoOpenBaoEnvironmentVariables checks the GELATO_ names of the new
+// OpenBao settings, and that the URL list is read only as a JSON array.
+func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
+	dataPath := t.TempDir()
+	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
+	t.Setenv("GELATO_DATA_PATH", dataPath)
+	t.Setenv("GELATO_OPENBAO_CA_CERT_PATH", "certs/openbao.pem")
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `["https://a.example/v1/ssh/issuer/a/public_key","https://b.example/v1/ssh/issuer/b/public_key"]`)
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dataPath, "certs/openbao.pem"); cfg.OpenBao.CACertPath != want {
+		t.Errorf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+	}
+	if got := len(cfg.OpenBao.AdditionalPublicKeyURLs); got != 2 {
+		t.Errorf("additional_public_key_urls = %q, want two URLs", cfg.OpenBao.AdditionalPublicKeyURLs)
+	}
+
+	// An explicit empty list clears a list from the configuration file.
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "[]")
+	cfg = DefaultConfig()
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.OpenBao.AdditionalPublicKeyURLs) != 0 {
+		t.Errorf("additional_public_key_urls after [] = %q, want empty", cfg.OpenBao.AdditionalPublicKeyURLs)
+	}
+
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/k,https://b.example/k")
+	if err := DefaultConfig().ParseEnv(); err == nil || !strings.Contains(err.Error(), "JSON array") {
+		t.Errorf("ParseEnv() with a comma-separated list = %v, want a JSON array error", err)
+	}
+
+	// null must not silently empty a list set in the configuration file.
+	for _, value := range []string{"null", `["https://a.example/k",null]`} {
+		t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", value)
+		cfg = DefaultConfig()
+		cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+		if err := cfg.ParseEnv(); err == nil || !strings.Contains(err.Error(), "null") {
+			t.Errorf("ParseEnv() with %s = %v, want a null error", value, err)
+		}
+	}
 }
 
 func TestEnabledNATSAndRemotePushRequirePositiveDurations(t *testing.T) {
@@ -447,5 +656,29 @@ func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
 	}
 	if got := fromFile.LFS.MaxObjectBytes; got != 12345 {
 		t.Errorf("limit from the configuration file = %d, want 12345", got)
+	}
+}
+
+func TestYAMLStringRoundTrips(t *testing.T) {
+	long := strings.Repeat("a long path with spaces ", 20)
+	for _, value := range []string{
+		"", " leading and trailing ", `quote " and backslash \`, "tab\there",
+		"line\nbreak", "crlf\r\n", "next line \u0085", "line separator \u2028", "paragraph separator \u2029",
+		"bom \ufeff", "nul \x00", "# not a comment", "- not a list", "null", "true", "123", long,
+	} {
+		out := yamlString(value)
+		if strings.Contains(out, "\n") {
+			t.Errorf("yamlString(%q) = %q, want one line", value, out)
+		}
+		var got struct {
+			K string `yaml:"k"`
+		}
+		if err := yaml.Unmarshal([]byte("k: "+out+"\n"), &got); err != nil {
+			t.Errorf("yamlString(%q) = %q, which does not decode: %v", value, out, err)
+			continue
+		}
+		if got.K != value {
+			t.Errorf("yamlString(%q) = %q, which decodes to %q", value, out, got.K)
+		}
 	}
 }

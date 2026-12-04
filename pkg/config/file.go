@@ -2,10 +2,25 @@ package config
 
 import (
 	"bytes"
+	"strings"
 	"text/template"
+
+	"gopkg.in/yaml.v3"
 )
 
-var configFileTmpl = template.Must(template.New("config").Parse(`# Gelato server configuration
+// yamlString quotes s as a YAML double-quoted scalar on one line. The YAML
+// encoder escapes the characters YAML reads as line breaks, such as U+0085,
+// which JSON quoting leaves as they are.
+func yamlString(s string) string {
+	node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: s}
+	b, err := yaml.Marshal(node)
+	if err != nil {
+		panic(err) // a string node always encodes
+	}
+	return strings.TrimSuffix(string(b), "\n")
+}
+
+var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration
 
 # The name of the server.
 # This is the name that will be displayed in the UI.
@@ -178,13 +193,24 @@ openbao:
   # Require OpenBao-signed SSH user certificates for SSH and NATS admin auth.
   enabled: {{ .OpenBao.Enabled }}
   # Full URL to the OpenBao SSH CA public key endpoint.
-  public_key_url: "{{ .OpenBao.PublicKeyURL }}"
-  # Permit plaintext HTTP for the OpenBao CA endpoint. Use only for demos or
+  public_key_url: {{ yamlString .OpenBao.PublicKeyURL }}
+  # More SSH CA public key endpoints to trust alongside public_key_url, such
+  # as another issuer's while you rotate the CA.
+  additional_public_key_urls:
+{{- range .OpenBao.AdditionalPublicKeyURLs }}
+    - {{ yamlString . }}
+{{- else }} []
+    # - "https://openbao:8200/v1/ssh/issuer/<issuer>/public_key"
+{{- end }}
+  # Permit plaintext HTTP for the OpenBao CA endpoints. Use only for demos or
   # trusted private networks.
   allow_insecure_http: {{ .OpenBao.AllowInsecureHTTP }}
+  # PEM file of the certificate authorities to trust for OpenBao's TLS
+  # certificate, in place of the system's. Relative to the data path.
+  ca_cert_path: {{ yamlString .OpenBao.CACertPath }}
   # How frequently Gelato refreshes the trusted CA public key.
   poll_interval: "{{ .OpenBao.PollInterval }}"
-  # HTTP timeout for polling OpenBao.
+  # HTTP timeout for polling OpenBao. 0 means the default, 5s.
   request_timeout: "{{ .OpenBao.RequestTimeout }}"
 
 # NATS admin and event configuration.

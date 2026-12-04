@@ -97,7 +97,10 @@ func newAdminHarness(t *testing.T) *adminHarness {
 	be := backend.New(ctx, cfg, dbx, st)
 	ctx = backend.WithContext(ctx, be)
 
-	cache := certauth.NewAuthorityCache(cfg.OpenBao)
+	cache, err := certauth.NewAuthorityCache(cfg.OpenBao)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cache.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}

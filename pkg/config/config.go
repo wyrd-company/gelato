@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -274,6 +275,42 @@ type JobsConfig struct {
 	MirrorPull string `env:"MIRROR_PULL" yaml:"mirror_pull"`
 }
 
+// JSONList is a list of strings whose environment variable holds a JSON
+// array, such as `["a","b"]`, so an item may contain any character. `[]` is
+// an empty list. In a configuration file it is a YAML sequence.
+type JSONList []string
+
+// UnmarshalText reads a JSON array of strings. It refuses null, as the
+// whole value or as an item, so a mistake cannot silently empty the list.
+func (l *JSONList) UnmarshalText(text []byte) error {
+	const want = `want a JSON array of strings, such as ["a","b"]`
+	var items *[]*string
+	if err := json.Unmarshal(text, &items); err != nil {
+		return fmt.Errorf("%s: %w", want, err)
+	}
+	if items == nil {
+		return fmt.Errorf("%s, not null; [] is an empty list", want)
+	}
+	list := make([]string, len(*items))
+	for i, item := range *items {
+		if item == nil {
+			return fmt.Errorf("%s: item %d is null", want, i)
+		}
+		list[i] = *item
+	}
+	*l = list
+	return nil
+}
+
+// String returns the list as a JSON array.
+func (l JSONList) String() string {
+	if l == nil {
+		return "[]"
+	}
+	b, _ := json.Marshal([]string(l)) //nolint:errchkjson // strings always marshal
+	return string(b)
+}
+
 // OpenBaoConfig configures OpenBao SSH CA trust.
 type OpenBaoConfig struct {
 	// Enabled requires OpenBao-signed SSH certificates for SSH and NATS admin
@@ -287,14 +324,29 @@ type OpenBaoConfig struct {
 	// unless `openbao.allow_insecure_http` is true.
 	PublicKeyURL string `env:"PUBLIC_KEY_URL" yaml:"public_key_url"`
 
-	// AllowInsecureHTTP permits an `http` URL in `openbao.public_key_url`.
-	// Use it only for a local demo or a trusted private network.
+	// AdditionalPublicKeyURLs lists more OpenBao SSH CA public key endpoints,
+	// such as `https://openbao:8200/v1/ssh/issuer/<issuer>/public_key`, whose
+	// keys Gelato trusts alongside the key at `openbao.public_key_url`. Use it
+	// to keep trusting a CA's certificates while you rotate to another. Each
+	// URL follows the same rules as `openbao.public_key_url`.
+	AdditionalPublicKeyURLs JSONList `env:"ADDITIONAL_PUBLIC_KEY_URLS" yaml:"additional_public_key_urls"`
+
+	// AllowInsecureHTTP permits an `http` URL in `openbao.public_key_url` and
+	// `openbao.additional_public_key_urls`. Use it only for a local demo or a
+	// trusted private network.
 	AllowInsecureHTTP bool `env:"ALLOW_INSECURE_HTTP" yaml:"allow_insecure_http"`
+
+	// CACertPath is a PEM file of the certificate authorities Gelato trusts
+	// for the TLS certificate of the OpenBao server, in place of the system's.
+	// Set it when OpenBao's certificate comes from a private certificate
+	// authority. A relative path is resolved against the data path.
+	CACertPath string `env:"CA_CERT_PATH" yaml:"ca_cert_path"`
 
 	// PollInterval is how often Gelato fetches the CA public key again.
 	PollInterval time.Duration `env:"POLL_INTERVAL" yaml:"poll_interval"`
 
-	// RequestTimeout is the timeout of each request to OpenBao.
+	// RequestTimeout is the timeout of each request to OpenBao. 0 means the
+	// default, 5s.
 	RequestTimeout time.Duration `env:"REQUEST_TIMEOUT" yaml:"request_timeout"`
 }
 
@@ -339,6 +391,10 @@ type RemotePushConfig struct {
 
 // DefaultRemoteFetchTimeout is the default remote_fetch.timeout.
 const DefaultRemoteFetchTimeout = 10 * time.Minute
+
+// DefaultOpenBaoRequestTimeout is the timeout of each request to OpenBao
+// when `openbao.request_timeout` is 0.
+const DefaultOpenBaoRequestTimeout = 5 * time.Second
 
 // RemoteFetchConfig configures how Gelato fetches from other Git servers for
 // repository imports and mirror syncs.
@@ -464,7 +520,9 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ENABLED=%t", c.OpenBao.Enabled),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_PUBLIC_KEY_URL=%s", c.OpenBao.PublicKeyURL),
+		fmt.Sprintf("SOFT_SERVE_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=%s", c.OpenBao.AdditionalPublicKeyURLs),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ALLOW_INSECURE_HTTP=%t", c.OpenBao.AllowInsecureHTTP),
+		fmt.Sprintf("SOFT_SERVE_OPENBAO_CA_CERT_PATH=%s", c.OpenBao.CACertPath),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_POLL_INTERVAL=%s", c.OpenBao.PollInterval),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_REQUEST_TIMEOUT=%s", c.OpenBao.RequestTimeout),
 		fmt.Sprintf("SOFT_SERVE_NATS_ENABLED=%t", c.NATS.Enabled),
@@ -661,9 +719,9 @@ func DefaultConfig() *Config {
 		},
 		OpenBao: OpenBaoConfig{
 			Enabled:        false,
-			PublicKeyURL:   "http://openbao:8200/v1/ssh/public_key",
+			PublicKeyURL:   "https://openbao:8200/v1/ssh/public_key",
 			PollInterval:   time.Minute,
-			RequestTimeout: 5 * time.Second,
+			RequestTimeout: DefaultOpenBaoRequestTimeout,
 		},
 		NATS: NATSConfig{
 			Enabled:        false,
@@ -680,6 +738,38 @@ func DefaultConfig() *Config {
 			Timeout: DefaultRemoteFetchTimeout,
 		},
 	}
+}
+
+// ValidateOpenBaoURL checks that raw is an absolute https URL of an OpenBao
+// endpoint, or an http one when allowInsecureHTTP is true, with a hostname
+// and no user information.
+func ValidateOpenBaoURL(raw string, allowInsecureHTTP bool) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		// The parse error repeats the URL, which may hold a password.
+		return fmt.Errorf("not a valid URL")
+	}
+	// Redacted hides a password, should the URL hold one.
+	name := u.Redacted()
+	if u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%q must be an absolute URL", name)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("%q must name a host", name)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%q must not contain user information", name)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureHTTP {
+			return fmt.Errorf("%q must use https unless allow_insecure_http is true", name)
+		}
+	default:
+		return fmt.Errorf("%q must use https", name)
+	}
+	return nil
 }
 
 // Validate validates the configuration.
@@ -747,22 +837,35 @@ func (c *Config) Validate() error {
 	}
 
 	c.OpenBao.PublicKeyURL = strings.TrimSpace(c.OpenBao.PublicKeyURL)
+	for i, u := range c.OpenBao.AdditionalPublicKeyURLs {
+		c.OpenBao.AdditionalPublicKeyURLs[i] = strings.TrimSpace(u)
+	}
+	if c.OpenBao.CACertPath != "" && !filepath.IsAbs(c.OpenBao.CACertPath) {
+		c.OpenBao.CACertPath = filepath.Join(c.DataPath, c.OpenBao.CACertPath)
+	}
+	// A configuration file from before this setting was checked may leave it
+	// at zero, which would let a request to OpenBao hang forever.
+	if c.OpenBao.RequestTimeout == 0 {
+		c.OpenBao.RequestTimeout = DefaultOpenBaoRequestTimeout
+	}
 	if c.OpenBao.Enabled {
 		if c.OpenBao.PublicKeyURL == "" {
 			return fmt.Errorf("openbao public_key_url is required when openbao is enabled")
 		}
-		u, err := url.Parse(c.OpenBao.PublicKeyURL)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("openbao public_key_url must be an absolute URL")
+		if err := ValidateOpenBaoURL(c.OpenBao.PublicKeyURL, c.OpenBao.AllowInsecureHTTP); err != nil {
+			return fmt.Errorf("openbao public_key_url: %w", err)
 		}
-		switch u.Scheme {
-		case "https":
-		case "http":
-			if !c.OpenBao.AllowInsecureHTTP {
-				return fmt.Errorf("openbao public_key_url must use https unless allow_insecure_http is true")
+		for i, u := range c.OpenBao.AdditionalPublicKeyURLs {
+			// A blank entry is a mistake, not a way to empty the list; [] is.
+			if u == "" {
+				return fmt.Errorf("openbao additional_public_key_urls: entry %d is blank", i)
 			}
-		default:
-			return fmt.Errorf("openbao public_key_url must use https")
+			if err := ValidateOpenBaoURL(u, c.OpenBao.AllowInsecureHTTP); err != nil {
+				return fmt.Errorf("openbao additional_public_key_urls: %w", err)
+			}
+		}
+		if c.OpenBao.RequestTimeout < 0 {
+			return fmt.Errorf("openbao request_timeout must be greater than zero")
 		}
 	}
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
