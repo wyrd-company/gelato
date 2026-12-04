@@ -2,15 +2,20 @@ package certauth
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
 	"golang.org/x/crypto/ssh"
@@ -32,6 +37,10 @@ func ContextKey() interface{} {
 	return authorityCacheContextKey
 }
 
+// MaxPublicKeyResponseBytes is the largest OpenBao public key response
+// Gelato reads. A CA public key is well under a kilobyte.
+const MaxPublicKeyResponseBytes = 64 << 10
+
 // AuthorityCache polls and caches OpenBao SSH CA public keys.
 type AuthorityCache struct {
 	cfg    config.OpenBaoConfig
@@ -41,13 +50,51 @@ type AuthorityCache struct {
 	keys []ssh.PublicKey
 }
 
-func NewAuthorityCache(cfg config.OpenBaoConfig) *AuthorityCache {
+// NewAuthorityCache returns a cache for the SSH CA public keys cfg names.
+// When cfg is enabled it checks each public key URL, and it loads
+// cfg.CACertPath, if set, as the only certificate authorities trusted for
+// OpenBao's TLS certificate.
+func NewAuthorityCache(cfg config.OpenBaoConfig) (*AuthorityCache, error) {
+	if cfg.Enabled {
+		for _, u := range publicKeyURLs(cfg) {
+			if err := config.ValidateOpenBaoURL(u, cfg.AllowInsecureHTTP); err != nil {
+				return nil, fmt.Errorf("OpenBao public key URL: %w", err)
+			}
+		}
+	}
+
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	if cfg.CACertPath != "" {
+		pem, err := os.ReadFile(cfg.CACertPath)
+		if err != nil {
+			return nil, fmt.Errorf("read openbao ca_cert_path: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("openbao ca_cert_path %s contains no PEM certificates", cfg.CACertPath)
+		}
+		tlsConfig.RootCAs = pool
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = tlsConfig
+
+	timeout := cfg.RequestTimeout
+	if timeout <= 0 {
+		timeout = config.DefaultOpenBaoRequestTimeout
+	}
+
 	return &AuthorityCache{
 		cfg: cfg,
 		client: &http.Client{
-			Timeout: cfg.RequestTimeout,
+			Timeout:   timeout,
+			Transport: transport,
+			// A redirect could lead to plain HTTP or another host. Return
+			// it as the response, which Refresh refuses.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
-	}
+	}, nil
 }
 
 func WithAuthorityCache(ctx context.Context, cache *AuthorityCache) context.Context {
@@ -63,40 +110,112 @@ func (c *AuthorityCache) Enabled() bool {
 	return c != nil && c.cfg.Enabled
 }
 
+// Refresh fetches the keys at the public key URL and every additional public
+// key URL, and trusts their union in place of the keys it held. If any URL
+// fails, Refresh returns the error and keeps the keys it held.
 func (c *AuthorityCache) Refresh(ctx context.Context) error {
 	if c == nil || !c.cfg.Enabled {
 		return ErrDisabled
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.PublicKeyURL, nil)
-	if err != nil {
-		return fmt.Errorf("create OpenBao public key request: %w", err)
+	var keys []ssh.PublicKey
+	seen := map[string]struct{}{}
+	for _, u := range publicKeyURLs(c.cfg) {
+		fetched, err := c.fetch(ctx, u)
+		if err != nil {
+			return err
+		}
+		for _, key := range fetched {
+			id := string(key.Marshal())
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			keys = append(keys, key)
+		}
 	}
+
+	c.mu.Lock()
+	previous := c.keys
+	c.keys = keys
+	c.mu.Unlock()
+
+	logKeyChanges(ctx, previous, keys)
+	return nil
+}
+
+func publicKeyURLs(cfg config.OpenBaoConfig) []string {
+	return append([]string{cfg.PublicKeyURL}, cfg.AdditionalPublicKeyURLs...)
+}
+
+func (c *AuthorityCache) fetch(ctx context.Context, rawURL string) ([]ssh.PublicKey, error) {
+	// Check again here, so a caller that skipped config.Validate cannot
+	// fetch over plain HTTP.
+	if err := config.ValidateOpenBaoURL(rawURL, c.cfg.AllowInsecureHTTP); err != nil {
+		return nil, fmt.Errorf("OpenBao public key URL: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create OpenBao public key request: %w", err)
+	}
+	name := req.URL.Redacted()
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch OpenBao public key: %w", err)
+		return nil, fmt.Errorf("fetch OpenBao public key: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("fetch OpenBao public key: unexpected status %s", resp.Status)
+		return nil, fmt.Errorf("fetch OpenBao public key from %s: unexpected status %s", name, resp.Status)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxPublicKeyResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("read OpenBao public key response: %w", err)
+		return nil, fmt.Errorf("read OpenBao public key response from %s: %w", name, err)
+	}
+	if len(body) > MaxPublicKeyResponseBytes {
+		return nil, fmt.Errorf("OpenBao public key response from %s is larger than %d bytes", name, MaxPublicKeyResponseBytes)
 	}
 
 	keys, err := parsePublicKeys(body)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("OpenBao public key response from %s: %w", name, err)
 	}
+	return keys, nil
+}
 
-	c.mu.Lock()
-	c.keys = keys
-	c.mu.Unlock()
-	return nil
+// logKeyChanges logs the SHA-256 fingerprint of each key trusted now and not
+// before, and of each trusted before and not now.
+func logKeyChanges(ctx context.Context, previous, current []ssh.PublicKey) {
+	before := fingerprints(previous)
+	after := fingerprints(current)
+	var added, removed []string
+	for fp := range after {
+		if _, ok := before[fp]; !ok {
+			added = append(added, fp)
+		}
+	}
+	for fp := range before {
+		if _, ok := after[fp]; !ok {
+			removed = append(removed, fp)
+		}
+	}
+	if len(added) == 0 && len(removed) == 0 {
+		return
+	}
+	slices.Sort(added)
+	slices.Sort(removed)
+	log.FromContext(ctx).WithPrefix("openbao").Info("trusted SSH CA public keys changed",
+		"added", added, "removed", removed, "trusted", len(current))
+}
+
+func fingerprints(keys []ssh.PublicKey) map[string]struct{} {
+	fps := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		fps[ssh.FingerprintSHA256(key)] = struct{}{}
+	}
+	return fps
 }
 
 func (c *AuthorityCache) Start(ctx context.Context, report func(error)) {
@@ -191,17 +310,33 @@ func (c *AuthorityCache) TrustedKeys() []ssh.PublicKey {
 	return keys
 }
 
+// parsePublicKeys reads the SSH CA public keys in an OpenBao response: one
+// authorized key per line, or a JSON object holding them. Blank lines and
+// lines starting with # are skipped. Any other line that is not a plain public
+// key, such as a certificate or a key with options, fails the whole response.
 func parsePublicKeys(body []byte) ([]ssh.PublicKey, error) {
-	values := publicKeyValues(body)
-	keys := make([]ssh.PublicKey, 0, len(values))
+	values, err := publicKeyValues(body)
+	if err != nil {
+		return nil, err
+	}
+	var keys []ssh.PublicKey
 	for _, value := range values {
-		for len(value) > 0 {
-			key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+		for i, line := range strings.Split(value, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			key, _, options, _, err := ssh.ParseAuthorizedKey([]byte(line))
 			if err != nil {
-				break
+				return nil, fmt.Errorf("%w: line %d: %v", ErrInvalidCACertData, i+1, err)
+			}
+			if len(options) > 0 {
+				return nil, fmt.Errorf("%w: line %d has key options", ErrInvalidCACertData, i+1)
+			}
+			if _, ok := key.(*ssh.Certificate); ok {
+				return nil, fmt.Errorf("%w: line %d is a certificate, not a CA public key", ErrInvalidCACertData, i+1)
 			}
 			keys = append(keys, key)
-			value = strings.TrimSpace(string(rest))
 		}
 	}
 	if len(keys) == 0 {
@@ -210,48 +345,53 @@ func parsePublicKeys(body []byte) ([]ssh.PublicKey, error) {
 	return keys, nil
 }
 
-func publicKeyValues(body []byte) []string {
+func publicKeyValues(body []byte) ([]string, error) {
 	raw := strings.TrimSpace(string(body))
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
 	if !strings.HasPrefix(raw, "{") {
-		return []string{raw}
+		return []string{raw}, nil
 	}
 
 	var decoded map[string]interface{}
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return []string{raw}
+		return nil, fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 	}
 
 	var values []string
-	collectPublicKeys(decoded, &values)
-	return values
+	if err := collectPublicKeys(decoded, &values); err != nil {
+		return nil, err
+	}
+	return values, nil
 }
 
-func collectPublicKeys(value interface{}, values *[]string) {
+// collectPublicKeys gathers the strings under the public_key, keys and data
+// members of an OpenBao JSON response.
+func collectPublicKeys(value interface{}, values *[]string) error {
 	switch typed := value.(type) {
 	case map[string]interface{}:
 		for key, child := range typed {
-			if key == "public_key" {
-				collectPublicKeys(child, values)
-				continue
-			}
-			if key == "keys" {
-				collectPublicKeys(child, values)
-				continue
-			}
-			if key == "data" {
-				collectPublicKeys(child, values)
+			switch key {
+			case "public_key", "keys", "data":
+				if err := collectPublicKeys(child, values); err != nil {
+					return err
+				}
 			}
 		}
 	case []interface{}:
 		for _, child := range typed {
-			collectPublicKeys(child, values)
+			if err := collectPublicKeys(child, values); err != nil {
+				return err
+			}
 		}
 	case string:
 		if strings.TrimSpace(typed) != "" {
 			*values = append(*values, typed)
 		}
+	case nil:
+	default:
+		return fmt.Errorf("%w: unexpected JSON %T where a public key belongs", ErrInvalidCACertData, value)
 	}
+	return nil
 }

@@ -94,7 +94,10 @@ var (
 			}
 
 			if cfg.OpenBao.Enabled {
-				cache := certauth.NewAuthorityCache(cfg.OpenBao)
+				cache, err := certauth.NewAuthorityCache(cfg.OpenBao)
+				if err != nil {
+					return err
+				}
 				if err := cache.Refresh(ctx); err != nil {
 					return fmt.Errorf("refresh OpenBao SSH CA public keys: %w", err)
 				}
