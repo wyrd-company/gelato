@@ -12,8 +12,8 @@ assets:
 products:
   gelato:
     name: Gelato
-    version: 0.1.0
-    docs-version: 0.1.0
+    version: 0.2.0
+    docs-version: 0.1.1
     tagline: A self-hosted Git server that trusts OpenBao-signed SSH certificates and takes admin commands over NATS.
     blurb: >-
       A Git server forked from Soft Serve for teams that issue SSH certificates
