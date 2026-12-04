@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -274,6 +275,30 @@ type JobsConfig struct {
 	MirrorPull string `env:"MIRROR_PULL" yaml:"mirror_pull"`
 }
 
+// JSONList is a list of strings whose environment variable holds a JSON
+// array, such as `["a","b"]`, so an item may contain any character. `[]` is
+// an empty list. In a configuration file it is a YAML sequence.
+type JSONList []string
+
+// UnmarshalText reads a JSON array of strings.
+func (l *JSONList) UnmarshalText(text []byte) error {
+	var items []string
+	if err := json.Unmarshal(text, &items); err != nil {
+		return fmt.Errorf("want a JSON array of strings, such as [\"a\",\"b\"]: %w", err)
+	}
+	*l = items
+	return nil
+}
+
+// String returns the list as a JSON array.
+func (l JSONList) String() string {
+	if l == nil {
+		return "[]"
+	}
+	b, _ := json.Marshal([]string(l)) //nolint:errchkjson // strings always marshal
+	return string(b)
+}
+
 // OpenBaoConfig configures OpenBao SSH CA trust.
 type OpenBaoConfig struct {
 	// Enabled requires OpenBao-signed SSH certificates for SSH and NATS admin
@@ -292,7 +317,7 @@ type OpenBaoConfig struct {
 	// keys Gelato trusts alongside the key at `openbao.public_key_url`. Use it
 	// to keep trusting a CA's certificates while you rotate to another. Each
 	// URL follows the same rules as `openbao.public_key_url`.
-	AdditionalPublicKeyURLs []string `env:"ADDITIONAL_PUBLIC_KEY_URLS" yaml:"additional_public_key_urls"`
+	AdditionalPublicKeyURLs JSONList `env:"ADDITIONAL_PUBLIC_KEY_URLS" yaml:"additional_public_key_urls"`
 
 	// AllowInsecureHTTP permits an `http` URL in `openbao.public_key_url` and
 	// `openbao.additional_public_key_urls`. Use it only for a local demo or a
@@ -483,7 +508,7 @@ func (c *Config) Environ() []string {
 		fmt.Sprintf("SOFT_SERVE_JOBS_MIRROR_PULL=%s", c.Jobs.MirrorPull),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ENABLED=%t", c.OpenBao.Enabled),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_PUBLIC_KEY_URL=%s", c.OpenBao.PublicKeyURL),
-		fmt.Sprintf("SOFT_SERVE_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=%s", strings.Join(c.OpenBao.AdditionalPublicKeyURLs, ",")),
+		fmt.Sprintf("SOFT_SERVE_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS=%s", c.OpenBao.AdditionalPublicKeyURLs),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_ALLOW_INSECURE_HTTP=%t", c.OpenBao.AllowInsecureHTTP),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_CA_CERT_PATH=%s", c.OpenBao.CACertPath),
 		fmt.Sprintf("SOFT_SERVE_OPENBAO_POLL_INTERVAL=%s", c.OpenBao.PollInterval),

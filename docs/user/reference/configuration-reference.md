@@ -387,7 +387,7 @@ Lists more OpenBao SSH CA public key endpoints, such as `https://openbao:8200/v1
 - Type: list of strings
 - Default: empty
 - Environment variable: `GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS`, or `SOFT_SERVE_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS` for compatibility
-- In the environment variable, separate the items with commas.
+- In the environment variable, write the list as a JSON array of strings, such as `["https://a.example/k","https://b.example/k"]`. `[]` is an empty list.
 
 ### `openbao.allow_insecure_http`
 

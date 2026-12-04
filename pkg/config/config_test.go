@@ -239,21 +239,23 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DataPath = t.TempDir()
 	cfg.OpenBao.Enabled = true
-	cfg.OpenBao.CACertPath = "openbao-ca.pem"
+	// A double quote and a backslash in the path, and a comma in a URL, must
+	// survive both the configuration file and the environment.
+	cfg.OpenBao.CACertPath = `certs/open"bao\ca.pem`
 	cfg.OpenBao.AdditionalPublicKeyURLs = []string{
 		"https://openbao:8200/v1/ssh/issuer/old/public_key",
 		" ",
-		"https://openbao:8200/v1/ssh/issuer/next/public_key",
+		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(cfg.DataPath, "openbao-ca.pem"); cfg.OpenBao.CACertPath != want {
+	if want := filepath.Join(cfg.DataPath, `certs/open"bao\ca.pem`); cfg.OpenBao.CACertPath != want {
 		t.Fatalf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
 	}
 	wantURLs := []string{
 		"https://openbao:8200/v1/ssh/issuer/old/public_key",
-		"https://openbao:8200/v1/ssh/issuer/next/public_key",
+		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
 	}
 	if !slices.Equal(cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
 		t.Fatalf("additional_public_key_urls = %q, want %q", cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs)
@@ -287,13 +289,13 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 }
 
 // TestGelatoOpenBaoEnvironmentVariables checks the GELATO_ names of the new
-// OpenBao settings.
+// OpenBao settings, and that the URL list is read only as a JSON array.
 func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 	dataPath := t.TempDir()
 	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
 	t.Setenv("GELATO_DATA_PATH", dataPath)
 	t.Setenv("GELATO_OPENBAO_CA_CERT_PATH", "certs/openbao.pem")
-	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/v1/ssh/issuer/a/public_key,https://b.example/v1/ssh/issuer/b/public_key")
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `["https://a.example/v1/ssh/issuer/a/public_key","https://b.example/v1/ssh/issuer/b/public_key"]`)
 	cfg := DefaultConfig()
 	if err := cfg.ParseEnv(); err != nil {
 		t.Fatal(err)
@@ -303,6 +305,22 @@ func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 	}
 	if got := len(cfg.OpenBao.AdditionalPublicKeyURLs); got != 2 {
 		t.Errorf("additional_public_key_urls = %q, want two URLs", cfg.OpenBao.AdditionalPublicKeyURLs)
+	}
+
+	// An explicit empty list clears a list from the configuration file.
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "[]")
+	cfg = DefaultConfig()
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.OpenBao.AdditionalPublicKeyURLs) != 0 {
+		t.Errorf("additional_public_key_urls after [] = %q, want empty", cfg.OpenBao.AdditionalPublicKeyURLs)
+	}
+
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/k,https://b.example/k")
+	if err := DefaultConfig().ParseEnv(); err == nil || !strings.Contains(err.Error(), "JSON array") {
+		t.Errorf("ParseEnv() with a comma-separated list = %v, want a JSON array error", err)
 	}
 }
 

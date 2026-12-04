@@ -2,10 +2,17 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"text/template"
 )
 
-var configFileTmpl = template.Must(template.New("config").Parse(`# Gelato server configuration
+// yamlString quotes s as a YAML double-quoted scalar. A JSON string is one.
+func yamlString(s string) string {
+	b, _ := json.Marshal(s) //nolint:errchkjson // strings always marshal
+	return string(b)
+}
+
+var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration
 
 # The name of the server.
 # This is the name that will be displayed in the UI.
@@ -178,12 +185,12 @@ openbao:
   # Require OpenBao-signed SSH user certificates for SSH and NATS admin auth.
   enabled: {{ .OpenBao.Enabled }}
   # Full URL to the OpenBao SSH CA public key endpoint.
-  public_key_url: "{{ .OpenBao.PublicKeyURL }}"
+  public_key_url: {{ yamlString .OpenBao.PublicKeyURL }}
   # More SSH CA public key endpoints to trust alongside public_key_url, such
   # as another issuer's while you rotate the CA.
   additional_public_key_urls:
 {{- range .OpenBao.AdditionalPublicKeyURLs }}
-    - "{{ . }}"
+    - {{ yamlString . }}
 {{- else }} []
     # - "https://openbao:8200/v1/ssh/issuer/<issuer>/public_key"
 {{- end }}
@@ -192,7 +199,7 @@ openbao:
   allow_insecure_http: {{ .OpenBao.AllowInsecureHTTP }}
   # PEM file of the certificate authorities to trust for OpenBao's TLS
   # certificate, in place of the system's. Relative to the data path.
-  ca_cert_path: "{{ .OpenBao.CACertPath }}"
+  ca_cert_path: {{ yamlString .OpenBao.CACertPath }}
   # How frequently Gelato refreshes the trusted CA public key.
   poll_interval: "{{ .OpenBao.PollInterval }}"
   # HTTP timeout for polling OpenBao. 0 means the default, 5s.
