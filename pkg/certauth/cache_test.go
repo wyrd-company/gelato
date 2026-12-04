@@ -13,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -365,6 +367,9 @@ func TestRefreshFailuresKeepCachedKeys(t *testing.T) {
 		{name: "oversized", apply: func(e *endpoint) { e.set(http.StatusOK, atLimit+"x") }, want: "larger than 65536 bytes"},
 		{name: "malformed trailing line", apply: func(e *endpoint) { e.set(http.StatusOK, good+"ssh-ed25519 AAAAnot-base64\n") }, want: "line 2"},
 		{name: "empty", apply: func(e *endpoint) { e.set(http.StatusOK, "") }, want: ErrInvalidCACertData.Error()},
+		{name: "JSON with a replacement key and a null entry", apply: func(e *endpoint) {
+			e.set(http.StatusOK, `{"data":{"keys":["`+authorizedKey(newTestCA(t))+`",null]}}`)
+		}, want: "data.keys[1] is null"},
 	}
 	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		for _, target := range []string{httpTarget.URL, httpsTarget.URL} {
@@ -545,21 +550,31 @@ func TestCARotation(t *testing.T) {
 	})
 
 	t.Run("partial outage", func(t *testing.T) {
+		before := fingerprintSet(cache.TrustedKeys())
+		ca3 := newTestCA(t)
 		for _, fail := range []struct {
 			name  string
 			apply func()
 		}{
 			{"500", func() { issuer1.set(http.StatusInternalServerError, "") }},
-			{"timeout", func() { issuer1.hang(10 * time.Second) }},
+			{"timeout", func() { issuer1.set(http.StatusOK, authorizedKey(ca1)); issuer1.hang(10 * time.Second) }},
 		} {
+			// The endpoint that still answers now serves a key not trusted
+			// before, which a partial update would add.
+			defaultKey.set(http.StatusOK, authorizedKey(ca3))
 			fail.apply()
 			cache.client.Timeout = 200 * time.Millisecond
 			if err := cache.Refresh(ctx); err == nil {
 				t.Fatalf("%s: Refresh() = nil, want an error", fail.name)
 			}
-			assertTrusts(t, cache, map[string]*ssh.Certificate{"CA1": cert1, "CA2": signTestCert(t, ca2, "bob")}, nil)
-			issuer1.set(http.StatusOK, authorizedKey(ca1))
+			if after := fingerprintSet(cache.TrustedKeys()); !maps.Equal(after, before) {
+				t.Errorf("%s: trusted keys after the failed Refresh = %v, want %v", fail.name, after, before)
+			}
+			assertTrusts(t, cache, map[string]*ssh.Certificate{"CA1": cert1, "CA2": signTestCert(t, ca2, "bob")},
+				map[string]*ssh.Certificate{"CA3": signTestCert(t, ca3, "mallory")})
 		}
+		defaultKey.set(http.StatusOK, authorizedKey(ca2))
+		issuer1.set(http.StatusOK, authorizedKey(ca1))
 	})
 
 	t.Run("remove CA1", func(t *testing.T) {
@@ -590,29 +605,44 @@ func TestParsePublicKeys(t *testing.T) {
 		return string(b)
 	}
 
+	fp1, fp2 := ssh.FingerprintSHA256(ca1.PublicKey()), ssh.FingerprintSHA256(ca2.PublicKey())
+
 	for _, tt := range []struct {
 		name    string
 		body    string
-		want    int
+		want    []string // fingerprints, in order
 		wantErr string
 	}{
-		{"one key", k1 + "\n", 1, ""},
-		{"newline-separated keys", k1 + "\n\n# next issuer\n" + k2 + "\n", 2, ""},
-		{"OpenBao JSON", `{"request_id":"x","data":{"public_key":` + jsonString(k1+"\n"+k2) + `},"warnings":null}`, 2, ""},
-		{"JSON key list", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString(k2) + `]}}`, 2, ""},
-		{"malformed trailing line", k1 + "\n" + k2 + "\nnot a key\n", 0, "line 3"},
-		{"certificate", k1 + "\n" + cert + "\n", 0, "is a certificate"},
-		{"key options", `cert-authority ` + k1 + "\n", 0, "key options"},
-		{"corrupted JSON entry", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString("ssh-ed25519 AAAA") + `]}}`, 0, ErrInvalidCACertData.Error()},
-		{"JSON number", `{"data":{"public_key":42}}`, 0, "unexpected JSON"},
-		{"invalid JSON", `{"data":`, 0, "decode JSON"},
-		{"JSON without keys", `{"data":{}}`, 0, ErrInvalidCACertData.Error()},
+		{"one key", k1 + "\n", []string{fp1}, ""},
+		{"newline-separated keys", k1 + "\n\n# next issuer\n" + k2 + "\n", []string{fp1, fp2}, ""},
+		{"OpenBao JSON", `{"request_id":"x","data":{"public_key":` + jsonString(k1+"\n"+k2) + `},"warnings":null}`, []string{fp1, fp2}, ""},
+		{"JSON key list", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString(k2) + `]}}`, []string{fp1, fp2}, ""},
+		{"malformed trailing line", k1 + "\n" + k2 + "\nnot a key\n", nil, "line 3"},
+		{"certificate", k1 + "\n" + cert + "\n", nil, "is a certificate"},
+		{"key options", `cert-authority ` + k1 + "\n", nil, "key options"},
+		{"corrupted JSON entry", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString("ssh-ed25519 AAAA") + `]}}`, nil, ErrInvalidCACertData.Error()},
+		{"JSON null in key list", `{"data":{"keys":[` + jsonString(k1) + `,null]}}`, nil, "data.keys[1] is null"},
+		{"JSON empty string in key list", `{"data":{"keys":[` + jsonString(k1) + `,""]}}`, nil, "data.keys[1] is an empty string"},
+		{"JSON object in key list", `{"data":{"keys":[` + jsonString(k1) + `,{"key":` + jsonString(k2) + `}]}}`, nil, "data.keys[1] is an object"},
+		{"JSON empty key list", `{"data":{"keys":[]}}`, nil, "data.keys is an empty list"},
+		{"JSON null public_key", `{"data":{"public_key":null}}`, nil, "data.public_key is null"},
+		{"JSON null data", `{"data":null}`, nil, "data is null"},
+		{"JSON number", `{"data":{"public_key":42}}`, nil, "data.public_key is a float64"},
+		{"invalid JSON", `{"data":`, nil, "decode JSON"},
+		{"JSON without keys", `{"data":{}}`, nil, ErrInvalidCACertData.Error()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			keys, err := parsePublicKeys([]byte(tt.body))
 			if tt.wantErr == "" {
-				if err != nil || len(keys) != tt.want {
-					t.Fatalf("parsePublicKeys() = (%d keys, %v), want %d keys", len(keys), err, tt.want)
+				if err != nil {
+					t.Fatalf("parsePublicKeys() = %v, want %d keys", err, len(tt.want))
+				}
+				got := make([]string, len(keys))
+				for i, key := range keys {
+					got[i] = ssh.FingerprintSHA256(key)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Fatalf("parsePublicKeys() keys = %q, want %q", got, tt.want)
 				}
 				return
 			}
@@ -621,4 +651,12 @@ func TestParsePublicKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func fingerprintSet(keys []ssh.PublicKey) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[ssh.FingerprintSHA256(key)] = true
+	}
+	return set
 }

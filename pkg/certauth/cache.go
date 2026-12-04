@@ -360,38 +360,80 @@ func publicKeyValues(body []byte) ([]string, error) {
 	}
 
 	var values []string
-	if err := collectPublicKeys(decoded, &values); err != nil {
+	if err := collectPublicKeys(decoded, "", &values); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-// collectPublicKeys gathers the strings under the public_key, keys and data
-// members of an OpenBao JSON response.
-func collectPublicKeys(value interface{}, values *[]string) error {
-	switch typed := value.(type) {
-	case map[string]interface{}:
-		for key, child := range typed {
-			switch key {
-			case "public_key", "keys", "data":
-				if err := collectPublicKeys(child, values); err != nil {
-					return err
-				}
-			}
+// collectPublicKeys gathers the keys in an OpenBao JSON object. Members other
+// than data, public_key and keys are ignored. Where present, data must be an
+// object, public_key a key string, and keys a non-empty list of key strings;
+// anything else there, null included, fails the whole response.
+func collectPublicKeys(object map[string]interface{}, path string, values *[]string) error {
+	for _, member := range []string{"data", "public_key", "keys"} {
+		child, ok := object[member]
+		if !ok {
+			continue
 		}
-	case []interface{}:
-		for _, child := range typed {
-			if err := collectPublicKeys(child, values); err != nil {
+		at := path + member
+		switch member {
+		case "data":
+			nested, ok := child.(map[string]interface{})
+			if !ok {
+				return fmt.Errorf("%w: %s is %s, want an object", ErrInvalidCACertData, at, jsonKind(child))
+			}
+			if err := collectPublicKeys(nested, at+".", values); err != nil {
 				return err
 			}
+		case "public_key":
+			value, err := keyString(child, at)
+			if err != nil {
+				return err
+			}
+			*values = append(*values, value)
+		case "keys":
+			list, ok := child.([]interface{})
+			if !ok || len(list) == 0 {
+				return fmt.Errorf("%w: %s is %s, want a non-empty list", ErrInvalidCACertData, at, jsonKind(child))
+			}
+			for i, item := range list {
+				value, err := keyString(item, fmt.Sprintf("%s[%d]", at, i))
+				if err != nil {
+					return err
+				}
+				*values = append(*values, value)
+			}
 		}
-	case string:
-		if strings.TrimSpace(typed) != "" {
-			*values = append(*values, typed)
-		}
-	case nil:
-	default:
-		return fmt.Errorf("%w: unexpected JSON %T where a public key belongs", ErrInvalidCACertData, value)
 	}
 	return nil
+}
+
+func keyString(value interface{}, at string) (string, error) {
+	s, ok := value.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return "", fmt.Errorf("%w: %s is %s, want a public key", ErrInvalidCACertData, at, jsonKind(value))
+	}
+	return s, nil
+}
+
+func jsonKind(value interface{}) string {
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return "an empty string"
+		}
+		return "a string"
+	case []interface{}:
+		if len(v) == 0 {
+			return "an empty list"
+		}
+		return "a list"
+	case map[string]interface{}:
+		return "an object"
+	default:
+		return fmt.Sprintf("a %T", value)
+	}
 }
