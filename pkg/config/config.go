@@ -837,15 +837,9 @@ func (c *Config) Validate() error {
 	}
 
 	c.OpenBao.PublicKeyURL = strings.TrimSpace(c.OpenBao.PublicKeyURL)
-	// Drop blank entries, so an empty environment variable is not read as
-	// one empty URL.
-	additional := make([]string, 0, len(c.OpenBao.AdditionalPublicKeyURLs))
-	for _, u := range c.OpenBao.AdditionalPublicKeyURLs {
-		if u = strings.TrimSpace(u); u != "" {
-			additional = append(additional, u)
-		}
+	for i, u := range c.OpenBao.AdditionalPublicKeyURLs {
+		c.OpenBao.AdditionalPublicKeyURLs[i] = strings.TrimSpace(u)
 	}
-	c.OpenBao.AdditionalPublicKeyURLs = additional
 	if c.OpenBao.CACertPath != "" && !filepath.IsAbs(c.OpenBao.CACertPath) {
 		c.OpenBao.CACertPath = filepath.Join(c.DataPath, c.OpenBao.CACertPath)
 	}
@@ -861,7 +855,11 @@ func (c *Config) Validate() error {
 		if err := ValidateOpenBaoURL(c.OpenBao.PublicKeyURL, c.OpenBao.AllowInsecureHTTP); err != nil {
 			return fmt.Errorf("openbao public_key_url: %w", err)
 		}
-		for _, u := range c.OpenBao.AdditionalPublicKeyURLs {
+		for i, u := range c.OpenBao.AdditionalPublicKeyURLs {
+			// A blank entry is a mistake, not a way to empty the list; [] is.
+			if u == "" {
+				return fmt.Errorf("openbao additional_public_key_urls: entry %d is blank", i)
+			}
 			if err := ValidateOpenBaoURL(u, c.OpenBao.AllowInsecureHTTP); err != nil {
 				return fmt.Errorf("openbao additional_public_key_urls: %w", err)
 			}

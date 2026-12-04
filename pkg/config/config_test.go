@@ -215,6 +215,31 @@ func TestValidateOpenBaoURLs(t *testing.T) {
 
 // TestOpenBaoRequestTimeout checks that a zero request timeout takes the
 // default and a negative one is refused while OpenBao is enabled.
+func TestOpenBaoBlankAdditionalURLRefused(t *testing.T) {
+	for _, list := range [][]string{{" "}, {"https://openbao:8200/v1/ssh/issuer/a/public_key", ""}} {
+		cfg := DefaultConfig()
+		cfg.DataPath = t.TempDir()
+		cfg.OpenBao.Enabled = true
+		cfg.OpenBao.AdditionalPublicKeyURLs = list
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "additional_public_key_urls: entry") || !strings.Contains(err.Error(), "is blank") {
+			t.Errorf("Validate() with %q = %v, want a blank entry error", list, err)
+		}
+	}
+
+	// Through the environment too: a list of one blank string must not
+	// replace the list from the configuration file with nothing.
+	dataPath := t.TempDir()
+	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
+	t.Setenv("GELATO_DATA_PATH", dataPath)
+	t.Setenv("GELATO_OPENBAO_ENABLED", "true")
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `[" "]`)
+	cfg := DefaultConfig()
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://from-file.example/k"}
+	if err := cfg.ParseEnv(); err == nil || !strings.Contains(err.Error(), "is blank") {
+		t.Errorf("ParseEnv() with [\" \"] = %v, want a blank entry error", err)
+	}
+}
+
 func TestOpenBaoRequestTimeout(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DataPath = t.TempDir()
@@ -245,8 +270,7 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 	// survive both the configuration file and the environment.
 	cfg.OpenBao.CACertPath = "certs/open\"bao\\ca\u0085.pem"
 	cfg.OpenBao.AdditionalPublicKeyURLs = []string{
-		"https://openbao:8200/v1/ssh/issuer/old/public_key",
-		" ",
+		" https://openbao:8200/v1/ssh/issuer/old/public_key ",
 		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
 	}
 	if err := cfg.Validate(); err != nil {
