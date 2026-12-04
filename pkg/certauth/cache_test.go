@@ -373,6 +373,9 @@ func TestRefreshFailuresKeepCachedKeys(t *testing.T) {
 		{name: "JSON with a replacement key and a comment-only entry", apply: func(e *endpoint) {
 			e.set(http.StatusOK, `{"data":{"keys":["`+authorizedKey(newTestCA(t))+`","# rotated"]}}`)
 		}, want: "data.keys[1] holds no public key"},
+		{name: "JSON with a repeated public_key hiding a null", apply: func(e *endpoint) {
+			e.set(http.StatusOK, `{"data":{"public_key":null,"public_key":"`+authorizedKey(newTestCA(t))+`"}}`)
+		}, want: "data.public_key appears more than once"},
 	}
 	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		for _, target := range []string{httpTarget.URL, httpsTarget.URL} {
@@ -630,6 +633,10 @@ func TestParsePublicKeys(t *testing.T) {
 		{"JSON comment-only entry in key list", `{"data":{"keys":[` + jsonString(k1) + `,` + jsonString("# no key here") + `]}}`, nil, "data.keys[1] holds no public key"},
 		{"JSON comment-only public_key", `{"data":{"public_key":` + jsonString("# no key\n\n") + `}}`, nil, "data.public_key holds no public key"},
 		{"comments only", "# no key\n", nil, "the response holds no public key"},
+		{"JSON repeated public_key hiding null", `{"data":{"public_key":null,"public_key":` + jsonString(k2) + `}}`, nil, "data.public_key appears more than once"},
+		{"JSON repeated keys", `{"data":{"keys":[` + jsonString(k1) + `],"keys":[` + jsonString(k2) + `]}}`, nil, "data.keys appears more than once"},
+		{"JSON repeated data", `{"data":{"public_key":null},"data":{"public_key":` + jsonString(k2) + `}}`, nil, "data appears more than once"},
+		{"JSON repeated member in another object", `{"warnings":[{"a":1,"a":2}],"data":{"public_key":` + jsonString(k1) + `}}`, nil, "warnings[0].a appears more than once"},
 		{"JSON empty key list", `{"data":{"keys":[]}}`, nil, "data.keys is an empty list"},
 		{"JSON null public_key", `{"data":{"public_key":null}}`, nil, "data.public_key is null"},
 		{"JSON null data", `{"data":null}`, nil, "data is null"},

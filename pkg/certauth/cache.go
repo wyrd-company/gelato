@@ -1,6 +1,7 @@
 package certauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -370,6 +371,11 @@ func publicKeyValues(body []byte) ([]keyValue, error) {
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 	}
+	// Decoding keeps only the last of repeated members, so a repeat could
+	// hide a malformed value from the checks below. OpenBao repeats none.
+	if err := rejectRepeatedMembers(json.NewDecoder(bytes.NewReader(body)), ""); err != nil {
+		return nil, err
+	}
 
 	var values []keyValue
 	if err := collectPublicKeys(decoded, "", &values); err != nil {
@@ -418,6 +424,48 @@ func collectPublicKeys(object map[string]interface{}, path string, values *[]key
 				*values = append(*values, keyValue{at: itemAt, text: value})
 			}
 		}
+	}
+	return nil
+}
+
+// rejectRepeatedMembers reads one JSON value from dec and fails if any object
+// in it, at any depth, has a member name more than once. path names the
+// value in errors.
+func rejectRepeatedMembers(dec *json.Decoder, path string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			nameTok, err := dec.Token()
+			if err != nil {
+				return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
+			}
+			name, _ := nameTok.(string)
+			at := path + name
+			if seen[name] {
+				return fmt.Errorf("%w: %s appears more than once", ErrInvalidCACertData, at)
+			}
+			seen[name] = true
+			if err := rejectRepeatedMembers(dec, at+"."); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for i := 0; dec.More(); i++ {
+			if err := rejectRepeatedMembers(dec, fmt.Sprintf("%s[%d].", strings.TrimSuffix(path, "."), i)); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = dec.Token() // the closing delimiter
+	if err != nil {
+		return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 	}
 	return nil
 }
