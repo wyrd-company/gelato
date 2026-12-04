@@ -637,6 +637,8 @@ func TestParsePublicKeys(t *testing.T) {
 		{"JSON repeated keys", `{"data":{"keys":[` + jsonString(k1) + `],"keys":[` + jsonString(k2) + `]}}`, nil, "data.keys appears more than once"},
 		{"JSON repeated data", `{"data":{"public_key":null},"data":{"public_key":` + jsonString(k2) + `}}`, nil, "data appears more than once"},
 		{"JSON repeated member in another object", `{"warnings":[{"a":1,"a":2}],"data":{"public_key":` + jsonString(k1) + `}}`, nil, "warnings[0].a appears more than once"},
+		{"JSON deep nesting elsewhere", `{"warnings":` + strings.Repeat("[", 5000) + strings.Repeat("]", 5000) + `,"data":{"public_key":` + jsonString(k1) + `}}`, []string{fp1}, ""},
+		{"JSON repeated member deep in a list", `{"warnings":[[{"x":{"a":1,"a":2}}]],"data":{"public_key":` + jsonString(k1) + `}}`, nil, "warnings[0][0].x.a appears more than once"},
 		{"JSON empty key list", `{"data":{"keys":[]}}`, nil, "data.keys is an empty list"},
 		{"JSON null public_key", `{"data":{"public_key":null}}`, nil, "data.public_key is null"},
 		{"JSON null data", `{"data":null}`, nil, "data is null"},

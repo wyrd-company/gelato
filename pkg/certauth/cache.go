@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -373,7 +374,7 @@ func publicKeyValues(body []byte) ([]keyValue, error) {
 	}
 	// Decoding keeps only the last of repeated members, so a repeat could
 	// hide a malformed value from the checks below. OpenBao repeats none.
-	if err := rejectRepeatedMembers(json.NewDecoder(bytes.NewReader(body)), ""); err != nil {
+	if err := rejectRepeatedMembers(json.NewDecoder(bytes.NewReader(body)), nil); err != nil {
 		return nil, err
 	}
 
@@ -429,9 +430,11 @@ func collectPublicKeys(object map[string]interface{}, path string, values *[]key
 }
 
 // rejectRepeatedMembers reads one JSON value from dec and fails if any object
-// in it, at any depth, has a member name more than once. path names the
-// value in errors.
-func rejectRepeatedMembers(dec *json.Decoder, path string) error {
+// in it, at any depth, has a member name more than once. path holds the
+// segments that lead to the value, a member name or an index such as "[0]";
+// they are joined only for an error, so deep nesting costs no more than the
+// path itself.
+func rejectRepeatedMembers(dec *json.Decoder, path []string) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
@@ -445,18 +448,17 @@ func rejectRepeatedMembers(dec *json.Decoder, path string) error {
 				return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 			}
 			name, _ := nameTok.(string)
-			at := path + name
 			if seen[name] {
-				return fmt.Errorf("%w: %s appears more than once", ErrInvalidCACertData, at)
+				return fmt.Errorf("%w: %s appears more than once", ErrInvalidCACertData, joinJSONPath(append(path, name)))
 			}
 			seen[name] = true
-			if err := rejectRepeatedMembers(dec, at+"."); err != nil {
+			if err := rejectRepeatedMembers(dec, append(path, name)); err != nil {
 				return err
 			}
 		}
 	case json.Delim('['):
 		for i := 0; dec.More(); i++ {
-			if err := rejectRepeatedMembers(dec, fmt.Sprintf("%s[%d].", strings.TrimSuffix(path, "."), i)); err != nil {
+			if err := rejectRepeatedMembers(dec, append(path, "["+strconv.Itoa(i)+"]")); err != nil {
 				return err
 			}
 		}
@@ -468,6 +470,18 @@ func rejectRepeatedMembers(dec *json.Decoder, path string) error {
 		return fmt.Errorf("%w: decode JSON: %v", ErrInvalidCACertData, err)
 	}
 	return nil
+}
+
+// joinJSONPath writes path segments as data.keys[1].
+func joinJSONPath(path []string) string {
+	var b strings.Builder
+	for i, segment := range path {
+		if i > 0 && !strings.HasPrefix(segment, "[") {
+			b.WriteByte('.')
+		}
+		b.WriteString(segment)
+	}
+	return b.String()
 }
 
 func keyString(value interface{}, at string) (string, error) {
