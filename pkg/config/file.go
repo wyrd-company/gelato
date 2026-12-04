@@ -179,12 +179,23 @@ openbao:
   enabled: {{ .OpenBao.Enabled }}
   # Full URL to the OpenBao SSH CA public key endpoint.
   public_key_url: "{{ .OpenBao.PublicKeyURL }}"
-  # Permit plaintext HTTP for the OpenBao CA endpoint. Use only for demos or
+  # More SSH CA public key endpoints to trust alongside public_key_url, such
+  # as another issuer's while you rotate the CA.
+  additional_public_key_urls:
+{{- range .OpenBao.AdditionalPublicKeyURLs }}
+    - "{{ . }}"
+{{- else }} []
+    # - "https://openbao:8200/v1/ssh/issuer/<issuer>/public_key"
+{{- end }}
+  # Permit plaintext HTTP for the OpenBao CA endpoints. Use only for demos or
   # trusted private networks.
   allow_insecure_http: {{ .OpenBao.AllowInsecureHTTP }}
+  # PEM file of the certificate authorities to trust for OpenBao's TLS
+  # certificate, in place of the system's. Relative to the data path.
+  ca_cert_path: "{{ .OpenBao.CACertPath }}"
   # How frequently Gelato refreshes the trusted CA public key.
   poll_interval: "{{ .OpenBao.PollInterval }}"
-  # HTTP timeout for polling OpenBao.
+  # HTTP timeout for polling OpenBao. 0 means the default, 5s.
   request_timeout: "{{ .OpenBao.RequestTimeout }}"
 
 # NATS admin and event configuration.

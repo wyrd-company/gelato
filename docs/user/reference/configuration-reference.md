@@ -377,16 +377,33 @@ Requires OpenBao-signed SSH certificates for SSH and NATS admin authentication. 
 The full URL of the OpenBao SSH CA public key endpoint. It is required while `openbao.enabled` is true, and must use `https` unless `openbao.allow_insecure_http` is true.
 
 - Type: string
-- Default: `http://openbao:8200/v1/ssh/public_key`
+- Default: `https://openbao:8200/v1/ssh/public_key`
 - Environment variable: `GELATO_OPENBAO_PUBLIC_KEY_URL`, or `SOFT_SERVE_OPENBAO_PUBLIC_KEY_URL` for compatibility
+
+### `openbao.additional_public_key_urls`
+
+Lists more OpenBao SSH CA public key endpoints, such as `https://openbao:8200/v1/ssh/issuer/<issuer>/public_key`, whose keys Gelato trusts alongside the key at `openbao.public_key_url`. Use it to keep trusting a CA's certificates while you rotate to another. Each URL follows the same rules as `openbao.public_key_url`.
+
+- Type: list of strings
+- Default: empty
+- Environment variable: `GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS`, or `SOFT_SERVE_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS` for compatibility
+- In the environment variable, separate the items with commas.
 
 ### `openbao.allow_insecure_http`
 
-Permits an `http` URL in `openbao.public_key_url`. Use it only for a local demo or a trusted private network.
+Permits an `http` URL in `openbao.public_key_url` and `openbao.additional_public_key_urls`. Use it only for a local demo or a trusted private network.
 
 - Type: boolean
 - Default: `false`
 - Environment variable: `GELATO_OPENBAO_ALLOW_INSECURE_HTTP`, or `SOFT_SERVE_OPENBAO_ALLOW_INSECURE_HTTP` for compatibility
+
+### `openbao.ca_cert_path`
+
+A PEM file of the certificate authorities Gelato trusts for the TLS certificate of the OpenBao server, in place of the system's. Set it when OpenBao's certificate comes from a private certificate authority. A relative path is resolved against the data path.
+
+- Type: string
+- Default: empty
+- Environment variable: `GELATO_OPENBAO_CA_CERT_PATH`, or `SOFT_SERVE_OPENBAO_CA_CERT_PATH` for compatibility
 
 ### `openbao.poll_interval`
 
@@ -398,7 +415,7 @@ How often Gelato fetches the CA public key again.
 
 ### `openbao.request_timeout`
 
-The timeout of each request to OpenBao.
+The timeout of each request to OpenBao. 0 means the default, 5s.
 
 - Type: duration, such as `90s`, `5m` or `1h30m`
 - Default: `5s`

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -149,6 +150,160 @@ func TestOpenBaoRequiresPublicKeyURLWhenEnabled(t *testing.T) {
 	cfg.OpenBao.PublicKeyURL = ""
 
 	is.True(cfg.Validate() != nil)
+}
+
+// TestOpenBaoDefaultURLUsesHTTPS checks that enabling OpenBao with the
+// default public key URL passes validation without allow_insecure_http.
+func TestOpenBaoDefaultURLUsesHTTPS(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	if got := cfg.OpenBao.PublicKeyURL; !strings.HasPrefix(got, "https://") {
+		t.Fatalf("default openbao.public_key_url = %q, want an https URL", got)
+	}
+	cfg.OpenBao.Enabled = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() with the default URL = %v, want nil", err)
+	}
+	if !strings.Contains(newConfigFile(DefaultConfig()), `public_key_url: "https://openbao:8200/v1/ssh/public_key"`) {
+		t.Error("the generated configuration file does not carry the https default URL")
+	}
+}
+
+// TestValidateOpenBaoURLs checks the rules shared by public_key_url and each
+// of additional_public_key_urls.
+func TestValidateOpenBaoURLs(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		url           string
+		allowInsecure bool
+		wantErr       string
+	}{
+		{name: "https", url: "https://openbao:8200/v1/ssh/public_key"},
+		{name: "http refused", url: "http://openbao:8200/v1/ssh/public_key", wantErr: "must use https unless allow_insecure_http"},
+		{name: "http allowed", url: "http://openbao:8200/v1/ssh/public_key", allowInsecure: true},
+		{name: "other scheme", url: "ftp://openbao/v1/ssh/public_key", allowInsecure: true, wantErr: "must use https"},
+		{name: "relative", url: "/v1/ssh/public_key", wantErr: "must be an absolute URL"},
+		{name: "empty hostname", url: "https://:8200/v1/ssh/public_key", wantErr: "must name a host"},
+		{name: "user information", url: "https://bao:s3cret@openbao:8200/v1/ssh/public_key", wantErr: "must not contain user information"},
+		{name: "unparseable", url: "https://open bao:8200/%zz", wantErr: "not a valid URL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, field := range []string{"public_key_url", "additional_public_key_urls"} {
+				cfg := DefaultConfig()
+				cfg.DataPath = t.TempDir()
+				cfg.OpenBao.Enabled = true
+				cfg.OpenBao.AllowInsecureHTTP = tt.allowInsecure
+				if field == "public_key_url" {
+					cfg.OpenBao.PublicKeyURL = tt.url
+				} else {
+					cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://openbao:8200/v1/ssh/issuer/a/public_key", tt.url}
+				}
+				err := cfg.Validate()
+				switch {
+				case tt.wantErr == "" && err != nil:
+					t.Errorf("%s: Validate() = %v, want nil", field, err)
+				case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), field)):
+					t.Errorf("%s: Validate() = %v, want an error naming %s and containing %q", field, err, field, tt.wantErr)
+				case err != nil && strings.Contains(err.Error(), "s3cret"):
+					t.Errorf("%s: Validate() = %v, which repeats the password", field, err)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenBaoRequestTimeout checks that a zero request timeout takes the
+// default and a negative one is refused while OpenBao is enabled.
+func TestOpenBaoRequestTimeout(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.OpenBao.Enabled = true
+	cfg.OpenBao.RequestTimeout = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OpenBao.RequestTimeout != DefaultOpenBaoRequestTimeout {
+		t.Errorf("request_timeout 0 became %s, want %s", cfg.OpenBao.RequestTimeout, DefaultOpenBaoRequestTimeout)
+	}
+
+	cfg.OpenBao.RequestTimeout = -time.Second
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request_timeout") {
+		t.Errorf("Validate() with a negative request_timeout = %v, want a request_timeout error", err)
+	}
+}
+
+// TestOpenBaoSettingsSurviveEnvironAndConfigFile checks that ca_cert_path,
+// resolved against the data path, and additional_public_key_urls reach a
+// hook process through Environ() and survive the configuration file.
+func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DataPath = t.TempDir()
+	cfg.OpenBao.Enabled = true
+	cfg.OpenBao.CACertPath = "openbao-ca.pem"
+	cfg.OpenBao.AdditionalPublicKeyURLs = []string{
+		"https://openbao:8200/v1/ssh/issuer/old/public_key",
+		" ",
+		"https://openbao:8200/v1/ssh/issuer/next/public_key",
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cfg.DataPath, "openbao-ca.pem"); cfg.OpenBao.CACertPath != want {
+		t.Fatalf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+	}
+	wantURLs := []string{
+		"https://openbao:8200/v1/ssh/issuer/old/public_key",
+		"https://openbao:8200/v1/ssh/issuer/next/public_key",
+	}
+	if !slices.Equal(cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Fatalf("additional_public_key_urls = %q, want %q", cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs)
+	}
+
+	for _, e := range cfg.Environ() {
+		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
+			t.Setenv(name, value)
+		}
+	}
+	fromEnv := DefaultConfig()
+	if err := fromEnv.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if fromEnv.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromEnv.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Errorf("from Environ(): ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+			fromEnv.OpenBao.CACertPath, fromEnv.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
+	}
+
+	if err := cfg.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	fromFile := &Config{DataPath: cfg.DataPath}
+	if err := fromFile.ParseFile(); err != nil {
+		t.Fatal(err)
+	}
+	if fromFile.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromFile.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
+		t.Errorf("from the configuration file: ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+			fromFile.OpenBao.CACertPath, fromFile.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
+	}
+}
+
+// TestGelatoOpenBaoEnvironmentVariables checks the GELATO_ names of the new
+// OpenBao settings.
+func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
+	dataPath := t.TempDir()
+	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
+	t.Setenv("GELATO_DATA_PATH", dataPath)
+	t.Setenv("GELATO_OPENBAO_CA_CERT_PATH", "certs/openbao.pem")
+	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/v1/ssh/issuer/a/public_key,https://b.example/v1/ssh/issuer/b/public_key")
+	cfg := DefaultConfig()
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dataPath, "certs/openbao.pem"); cfg.OpenBao.CACertPath != want {
+		t.Errorf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+	}
+	if got := len(cfg.OpenBao.AdditionalPublicKeyURLs); got != 2 {
+		t.Errorf("additional_public_key_urls = %q, want two URLs", cfg.OpenBao.AdditionalPublicKeyURLs)
+	}
 }
 
 func TestEnabledNATSAndRemotePushRequirePositiveDurations(t *testing.T) {
