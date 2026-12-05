@@ -31,6 +31,8 @@ The interface opens on **Repositories**, a list of the repositories you may read
 
 Open a repository with `enter`: it opens on its README. Press `tab` to reach **Files**, then `enter` on a file to read it, or `tab` again to reach **Commits** and `enter` on a commit to read its diff.
 
+In rendered Markdown, relative link destinations such as `../README.md` appear alongside their labels.
+
 ## Read a repository with commands
 
 The same information comes from SSH commands, for scripts and for terminals that cannot show the interface. Each prints its result and exits with status 0; when it fails, it prints `Error:` and the reason, such as `Error: repository not found`, and exits with status 1:
