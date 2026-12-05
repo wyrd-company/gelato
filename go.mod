@@ -42,7 +42,8 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
-	github.com/yuin/goldmark v1.8.7
+	github.com/yuin/goldmark v1.8.5
+	github.com/yuin/goldmark/v2 v2.1.16
 	go.uber.org/automaxprocs v1.6.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sync v0.25.0
