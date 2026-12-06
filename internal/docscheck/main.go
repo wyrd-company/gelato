@@ -37,10 +37,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/extension"
+	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -315,34 +315,46 @@ type link struct {
 // htmlURL matches the URL attributes of raw HTML in a page.
 var htmlURL = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*["']([^"']+)["']`)
 
-var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+// Goldmark v2 includes a separate HTML block closing line in the segments.
+// Skip those lines to preserve the existing link checks.
+var htmlBlockEnd = map[ast.HTMLBlockKind]*regexp.Regexp{
+	ast.HTMLBlockKind1: regexp.MustCompile(`(?i)</(?:script|pre|style|textarea)>`),
+	ast.HTMLBlockKind2: regexp.MustCompile(`-->`),
+	ast.HTMLBlockKind3: regexp.MustCompile(`\?>`),
+	ast.HTMLBlockKind4: regexp.MustCompile(`>`),
+	ast.HTMLBlockKind5: regexp.MustCompile(`\]\]>`),
+}
+
+var markdown = parser.New(parser.WithExtensions(extension.NewGFMParser()))
 
 // links returns the destinations of the page's links and images, outside
 // code.
 func (pg *page) links() []link {
 	var links []link
 	lineOf := func(offset int) int { return bytes.Count(pg.body[:offset], []byte("\n")) }
-	doc := markdown.Parser().Parse(text.NewReader(pg.body))
+	doc := markdown.Parse(pg.body)
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
 		switch n := n.(type) {
 		case *ast.Link:
-			links = append(links, link{string(n.Destination), lineOf(firstOffset(n))})
+			links = append(links, link{n.Destination.Str(pg.body), lineOf(firstOffset(n, pg.body))})
 		case *ast.Image:
-			links = append(links, link{string(n.Destination), lineOf(firstOffset(n))})
+			links = append(links, link{n.Destination.Str(pg.body), lineOf(firstOffset(n, pg.body))})
 		case *ast.RawHTML:
-			for i := 0; i < n.Segments.Len(); i++ {
-				s := n.Segments.At(i)
-				for _, m := range htmlURL.FindAllSubmatch(s.Value(pg.body), -1) {
+			for _, s := range n.Value.Indices() {
+				for _, m := range htmlURL.FindAllSubmatch(pg.body[s.Start:s.Stop], -1) {
 					links = append(links, link{string(m[1]), lineOf(s.Start)})
 				}
 			}
 		case *ast.HTMLBlock:
-			for i := 0; i < n.Lines().Len(); i++ {
-				s := n.Lines().At(i)
-				for _, m := range htmlURL.FindAllSubmatch(s.Value(pg.body), -1) {
+			segments := n.Value.Segments()
+			if end := htmlBlockEnd[n.HTMLBlockKind]; end != nil && len(segments) > 1 && end.Match(segments[len(segments)-1].Bytes(pg.body)) {
+				segments = segments[:len(segments)-1]
+			}
+			for _, s := range segments {
+				for _, m := range htmlURL.FindAllSubmatch(s.Bytes(pg.body), -1) {
 					links = append(links, link{string(m[1]), lineOf(s.Start)})
 				}
 			}
@@ -352,15 +364,26 @@ func (pg *page) links() []link {
 	return links
 }
 
-// firstOffset returns the offset of the first text inside n, or 0.
-func firstOffset(n ast.Node) int {
+// firstOffset returns the source offset of the first text or code inside n, or 0.
+func firstOffset(n ast.Node, source []byte) int {
 	offset := 0
 	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
-		if t, ok := c.(*ast.Text); ok && entering {
-			offset = t.Segment.Start
-			return ast.WalkStop, nil
+		if !entering {
+			return ast.WalkContinue, nil
 		}
-		return ast.WalkContinue, nil
+		pos := c.Pos()
+		if pos < 0 {
+			return ast.WalkContinue, nil
+		}
+		switch c := c.(type) {
+		case *ast.Text:
+			offset = pos
+		case *ast.CodeSpan:
+			offset = pos + codeSpanTrim(c.Value.Bytes(source))
+		default:
+			return ast.WalkContinue, nil
+		}
+		return ast.WalkStop, nil
 	})
 	return offset
 }
@@ -393,7 +416,7 @@ func readPage(file, rel string) (*page, error) {
 		line:    strings.Count(front, "\n") + 4,
 		anchors: map[string]bool{},
 	}
-	doc := markdown.Parser().Parse(text.NewReader(pg.body))
+	doc := markdown.Parse(pg.body)
 	counts := map[string]int{}
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if h, ok := n.(*ast.Heading); ok && entering {
@@ -420,13 +443,28 @@ func plainText(n ast.Node, source []byte) string {
 		}
 		switch c := c.(type) {
 		case *ast.Text:
-			b.Write(c.Segment.Value(source))
-		case *ast.String:
-			b.Write(c.Value)
+			b.Write(c.Value.Bytes(source))
+		case *ast.CodeSpan:
+			raw := c.Value.Bytes(source)
+			trim := codeSpanTrim(raw)
+			b.Write(raw[trim : len(raw)-trim])
 		}
 		return ast.WalkContinue, nil
 	})
 	return b.String()
+}
+
+// codeSpanTrim returns the bytes to trim at each end of a code span. The
+// source line endings are kept for existing heading anchors and diagnostics.
+func codeSpanTrim(raw []byte) int {
+	if len(raw) < 2 || util.IsBlank(raw) {
+		return 0
+	}
+	first, last := raw[0], raw[len(raw)-1]
+	if (first == ' ' || first == '\n') && (last == ' ' || last == '\n') {
+		return 1
+	}
+	return 0
 }
 
 // slugify returns a heading's anchor as GitHub and wyrd.foo make it: lower

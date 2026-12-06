@@ -99,6 +99,19 @@ func TestCheckPassesTheFixture(t *testing.T) {
 	}
 }
 
+func TestCheckMultilineMarkdown(t *testing.T) {
+	start := fixture["start.md"] + "\nA `multi\nline` span\n------------------\n\n" +
+		"[Link to the heading](#a-multiline-span)\n\n" +
+		"<!--\nA comment with a link-like attribute on the closing line.\n<a href=\"missing.md\"> -->\n"
+	problems, _, err := check(writeFixture(t, map[string]string{"start.md": start}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) > 0 {
+		t.Fatalf("problems in a valid folder:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
 func TestCheckFindsEachProblem(t *testing.T) {
 	start := fixture["start.md"]
 	docs := fixture["docs.yml"]
@@ -126,6 +139,21 @@ func TestCheckFindsEachProblem(t *testing.T) {
 			name:   "missing image",
 			change: map[string]string{"start.md": strings.Replace(start, "assets/demo.gif", "assets/demo.png", 1)},
 			want:   "start.md:8: link assets/demo.png names assets/demo.png, which docs.yml assets does not list",
+		},
+		{
+			name:   "broken link with a code label and an escaped destination",
+			change: map[string]string{"start.md": start + "\nSee [`the example`](missing.md?left=1&amp;right=2).\n"},
+			want:   "start.md:17: link missing.md?left=1&amp;right=2 names a page that does not exist",
+		},
+		{
+			name:   "broken link with a multiline code label",
+			change: map[string]string{"start.md": start + "\nSee [`\nexample `](missing.md).\n"},
+			want:   "start.md:18: link missing.md names a page that does not exist",
+		},
+		{
+			name:   "broken link in multiline inline HTML",
+			change: map[string]string{"start.md": start + "\nSee <a\n  href=\"missing.md\">the example</a>.\n"},
+			want:   "start.md:18: link missing.md names a page that does not exist",
 		},
 		{
 			name: "listed asset no page uses",
