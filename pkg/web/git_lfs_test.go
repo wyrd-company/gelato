@@ -464,6 +464,21 @@ func TestLFSCertificateTokenIsAuthorizedByRoute(t *testing.T) {
 	is.True(user == nil)
 	is.True(errors.Is(err, proto.ErrUserNotFound))
 
+	// Line breaks in the signature make the bearer token malformed.
+	signatureStart := strings.LastIndexByte(authorization, '.') + 1
+	for _, lineBreak := range []struct{ name, value string }{
+		{"carriage return", "\r"},
+		{"line feed", "\n"},
+	} {
+		t.Run(lineBreak.name+" in bearer token", func(t *testing.T) {
+			req := probe.Clone(probe.Context())
+			req.Header.Set("Authorization", authorization[:signatureStart]+lineBreak.value+authorization[signatureStart:])
+			if _, err := authenticate(req, repo.Name()); !errors.Is(err, ErrInvalidToken) {
+				t.Errorf("authenticate returned %v, want %v", err, ErrInvalidToken)
+			}
+		})
+	}
+
 	router := lfsTestRouter(ctx)
 	oid := strings.Repeat("c", 64)
 	for _, target := range withServiceNames("/shared-name.git/info/lfs/objects/basic/" + oid) {
