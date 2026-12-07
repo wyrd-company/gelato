@@ -22,7 +22,9 @@
       "matchDepNames": [
         "go-task/task"
       ],
-      "extractVersion": "^v(?<version>.+)$"
+      "extractVersion": "^v(?<version>.+)$",
+      "description": "Hold Go Task below 3.55.0 until task dev reliably rebuilds after source edits on Linux.",
+      "allowedVersions": "<3.55.0"
     },
     {
       "description": "Glamour requires chroma/v2 for syntax highlighting.",
