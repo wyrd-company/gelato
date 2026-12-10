@@ -7,9 +7,9 @@ runs:
       shell: bash
       working-directory: ${{ runner.temp }}
       run: |
-        curl -fsSL https://github.com/wyrd-company/intentional/releases/download/0.5.1/intentional-linux-x86_64.tar.gz \
+        curl -fsSL https://github.com/wyrd-company/intentional/releases/download/0.6.1/intentional-linux-x86_64.tar.gz \
           -o intentional-linux-x86_64.tar.gz
-        echo 'b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2  intentional-linux-x86_64.tar.gz' |
+        echo 'ead02e794b0c51558ec6df920abba436d457b155b3639cbb8501910a7ed6b30c  intentional-linux-x86_64.tar.gz' |
           sha256sum --check
         tar -xzf intentional-linux-x86_64.tar.gz intentional-linux-x86_64/intentional
         echo "$RUNNER_TEMP/intentional-linux-x86_64" >> "$GITHUB_PATH"
