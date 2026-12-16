@@ -39,7 +39,7 @@ jobs:
         run: |
           # renovate: datasource=github-releases depName=golangci/golangci-lint
           curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/25c5369a93aacb8cccea0d46e1569ca4a194564d/install.sh |
-            sh -s -- -b "$RUNNER_TEMP/bin" v2.15.0
+            sh -s -- -b "$RUNNER_TEMP/bin" v2.16.0
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Install Git LFS
