@@ -8,6 +8,8 @@ Open a [bug report or feature request](https://github.com/wyrd-company/gelato/is
 
 Open your Gelato checkout in a tool that supports [Dev Containers](https://containers.dev/) and let it build the repository's [devcontainer](.devcontainer/devcontainer.json). The container provides Go, Node.js, Docker, Task, and Python. Its setup script also installs Git LFS, golangci-lint, Intentional, and the Git hooks. The TypeScript tasks install their own dependencies.
 
+If you build from source outside the devcontainer, use the Go version in [go.mod](go.mod) or later.
+
 List the available tasks and start the server locally:
 
 ```sh
