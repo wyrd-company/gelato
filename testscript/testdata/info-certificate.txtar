@@ -16,9 +16,27 @@ csoft info
 cmp stdout server-admin.txt
 ! stderr .
 
+# Each of the reordered key exchanges still works when it is the client's only choice.
+[!windows] exec ssh -F ssh-config -i $CERT_ADMIN_KEY -p $SSH_PORT -o KexAlgorithms=curve25519-sha256 certadmin@localhost info
+[!windows] cmp stdout server-admin.txt
+[!windows] exec ssh -F ssh-config -i $CERT_ADMIN_KEY -p $SSH_PORT -o KexAlgorithms=ecdh-sha2-nistp256 certadmin@localhost info
+[!windows] cmp stdout server-admin.txt
+[!windows] exec ssh -F ssh-config -i $CERT_ADMIN_KEY -p $SSH_PORT -o KexAlgorithms=ecdh-sha2-nistp384 certadmin@localhost info
+[!windows] cmp stdout server-admin.txt
+[!windows] exec ssh -F ssh-config -i $CERT_ADMIN_KEY -p $SSH_PORT -o KexAlgorithms=ecdh-sha2-nistp521 certadmin@localhost info
+[!windows] cmp stdout server-admin.txt
+
 [windows] stopserver
 [windows] ! stderr .
 
+-- ssh-config --
+Host localhost
+  BatchMode yes
+  ConnectTimeout 5
+  GlobalKnownHostsFile /dev/null
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile ./known_hosts
 -- repo-admin.txt --
 Username: certrepoadmin
 Admin: false

@@ -234,6 +234,7 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			e.Setenv("USER3_AUTHORIZED_KEY", user3.AuthorizedKey())
 			e.Setenv("USER4_AUTHORIZED_KEY", user4.AuthorizedKey())
 			e.Setenv("ATTACKER_AUTHORIZED_KEY", attacker.AuthorizedKey())
+			e.Setenv("CERT_ADMIN_KEY", certAdminKey)
 			e.Setenv("OPENBAO_PUBLIC_KEY_URL", openbao.URL)
 			e.Setenv("SSH_KNOWN_HOSTS_FILE", filepath.Join(t.TempDir(), "known_hosts"))
 			e.Setenv("SSH_KNOWN_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
