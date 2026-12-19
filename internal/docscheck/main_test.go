@@ -151,6 +151,11 @@ func TestCheckFindsEachProblem(t *testing.T) {
 			want:   "start.md:18: link missing.md names a page that does not exist",
 		},
 		{
+			name:   "broken link with a blank multiline code label",
+			change: map[string]string{"start.md": start + "\nSee [`\n `](missing.md).\n"},
+			want:   "start.md:17: link missing.md names a page that does not exist",
+		},
+		{
 			name:   "broken link in multiline inline HTML",
 			change: map[string]string{"start.md": start + "\nSee <a\n  href=\"missing.md\">the example</a>.\n"},
 			want:   "start.md:18: link missing.md names a page that does not exist",
