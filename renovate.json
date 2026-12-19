@@ -27,19 +27,6 @@
       "allowedVersions": "<3.55.0"
     },
     {
-      "description": "Skip govulncheck v1.11.0 while its release documentation is unavailable.",
-      "matchDatasources": [
-        "go"
-      ],
-      "matchDepNames": [
-        "golang.org/x/vuln"
-      ],
-      "matchFileNames": [
-        ".github/workflows/dependency-audit.yml"
-      ],
-      "allowedVersions": "!/^v?1\\.11\\.0$/"
-    },
-    {
       "description": "Glamour requires chroma/v2 for syntax highlighting.",
       "matchManagers": [
         "gomod"

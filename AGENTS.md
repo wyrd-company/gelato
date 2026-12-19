@@ -54,3 +54,4 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 - Start the server locally with `task dev`.
 - Never run `go test` on a shared workspace host. `task test` and `task check` run the Go tests, on SQLite and PostgreSQL 17, in containers on a private network, and clean up after themselves; hosted CI sets `GELATO_TEST_HOST=1` to run them directly. For a package, `-run` or `-count`, run `task test:container -- ./pkg/git -run X -count=5`. See [Run the Go tests in a container](CONTRIBUTING.md#run-the-go-tests-in-a-container).
 - Run the same checks as CI with `task check`. Use `task --list` to see the available tasks.
+- When updating `golang.org/x/vuln` (govulncheck), assess the upstream tag history and changes when release notes are unavailable; the project has not consistently published release notes. Make the update decision from that evidence without requiring release notes for this dependency.

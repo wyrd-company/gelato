@@ -43,7 +43,7 @@ jobs:
           node-version: "26.15.0"
       - name: Install scanner and select the release image toolchain
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           image=$(awk 'NR == 1 && $1 == "FROM" {print $2}' Dockerfile)
           test -n "$image"
           version=$(docker run --rm --entrypoint go "$image" version | awk '{print $3}')
