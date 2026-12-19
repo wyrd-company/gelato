@@ -7,7 +7,7 @@ sudo git lfs install --system
 npm install --global --ignore-scripts lefthook@2.2.4
 
 curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/25c5369a93aacb8cccea0d46e1569ca4a194564d/install.sh |
-  sudo sh -s -- -b /usr/local/bin v2.15.0
+  sudo sh -s -- -b /usr/local/bin v2.16.0
 
 case "$(uname -m)" in
   x86_64) arch=x86_64; checksum=b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2 ;;
