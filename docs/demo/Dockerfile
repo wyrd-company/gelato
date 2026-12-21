@@ -3,7 +3,7 @@
 # recording and the seed run: OpenSSH, Git and the OpenBao CLI. Every input is
 # pinned. Renovate updates the image and package pins, and the Debian snapshot
 # moves with the package pins.
-FROM openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9 AS openbao
+FROM openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908 AS openbao
 
 FROM ghcr.io/charmbracelet/vhs:v0.12.1@sha256:ea49a6a1c529be83153e88321892b5585964418f0b9055e8c1e0d732194234a3
 
