@@ -9,7 +9,7 @@ pre-commit:
       stage_fixed: true
     - name: format-typescript
       root: packages/gelato-messages/
-      glob: "packages/gelato-messages/src/**/*.ts"
+      glob: "packages/gelato-messages/{src,test}/**/*.ts"
       run: task format -- {staged_files}
       stage_fixed: true
     - name: lint
