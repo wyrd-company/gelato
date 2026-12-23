@@ -1,0 +1,32 @@
+name: Build the Gelato messages package
+description: Compile the TypeScript package, pack it, and check the tarball's contents.
+inputs:
+  version:
+    description: Version of the gelato-messages release unit
+    required: true
+  output-directory:
+    description: Existing directory to write the npm tarball to
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build and pack the package
+      shell: bash
+      working-directory: packages/gelato-messages
+      env:
+        VERSION: ${{ inputs.version }}
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+      run: |
+        npm ci --ignore-scripts
+        npm run build
+        pack="$(npm pack --ignore-scripts --pack-destination "$OUTPUT_DIRECTORY" --json)"
+        echo "$pack"
+        jq -e --arg version "$VERSION" '
+          .[0].version == $version and
+          (.[0].files | map(.path) |
+            (index("dist/index.js") and index("dist/index.d.ts") and index("LICENSE") and index("README.md")) and
+            all(.[]; . == "package.json" or . == "LICENSE" or . == "README.md" or startswith("dist/")))
+        ' <<< "$pack" > /dev/null || {
+          echo "::error::The package must be version $VERSION and hold only its manifest, license, README and dist/."
+          exit 1
+        }

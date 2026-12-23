@@ -1,0 +1,26 @@
+name: Smoke test the Gelato candidate image
+description: Check the candidate image's version and labels, then start the server from it.
+inputs:
+  image:
+    description: Registry image name, such as ghcr.io/wyrd-company/gelato
+    required: true
+  digest:
+    description: Digest of the candidate manifest or index
+    required: true
+  image-ref:
+    description: Candidate image reference pinned by digest
+    required: true
+  version:
+    description: Expected version of the gelato release unit
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Test the candidate image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ inputs.digest }}
+        IMAGE_REF: ${{ inputs.image-ref }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/smoke.sh"
