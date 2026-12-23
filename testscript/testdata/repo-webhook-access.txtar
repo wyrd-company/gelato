@@ -27,8 +27,7 @@ u3soft repo create side-repo
 u3soft repo collab add side-repo user4 admin-access
 
 # Webhook 1 receives pushes. Webhooks 2 to 9 never fire and are there to
-# be changed and deleted. An update changes the events, because one that
-# leaves them unchanged fails on its own.
+# be changed and deleted.
 u3soft repo webhook create hooked $WH -e push
 u3soft repo webhook create hooked https://93.184.216.34/hook-2 -e branch_tag_delete
 u3soft repo webhook create hooked https://93.184.216.34/hook-3 -e branch_tag_delete
@@ -56,7 +55,7 @@ envmatch DELIVERY '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 stderr '^Error: unauthorized$'
 ! usoft repo webhook create hooked https://93.184.216.34/by-usoft-1 -e collaborator
 stderr '^Error: unauthorized$'
-! usoft repo webhook update hooked 2 --active false -e branch_tag_create
+! usoft repo webhook update hooked 2 --active false
 stderr '^Error: unauthorized$'
 ! usoft repo webhook delete hooked 2
 stderr '^Error: unauthorized$'
@@ -72,7 +71,7 @@ stderr '^Error: unauthorized$'
 stderr '^Error: unauthorized$'
 ! u2soft repo webhook create hooked https://93.184.216.34/by-u2soft-1 -e collaborator
 stderr '^Error: unauthorized$'
-! u2soft repo webhook update hooked 3 --active false -e branch_tag_create
+! u2soft repo webhook update hooked 3 --active false
 stderr '^Error: unauthorized$'
 ! u2soft repo webhook delete hooked 3
 stderr '^Error: unauthorized$'
@@ -89,7 +88,7 @@ stderr '^Error: unauthorized$'
 stderr '^Error: repository not found$'
 ! u4soft repo webhook create hooked https://93.184.216.34/by-u4soft-1 -e collaborator
 stderr '^Error: repository not found$'
-! u4soft repo webhook update hooked 4 --active false -e branch_tag_create
+! u4soft repo webhook update hooked 4 --active false
 stderr '^Error: repository not found$'
 ! u4soft repo webhook delete hooked 4
 stderr '^Error: repository not found$'
@@ -106,7 +105,7 @@ stderr '^Error: repository not found$'
 stderr '^Error: unauthorized$'
 ! xsoft repo webhook create hooked https://93.184.216.34/by-xsoft-1 -e collaborator
 stderr '^Error: unauthorized$'
-! xsoft repo webhook update hooked 5 --active false -e branch_tag_create
+! xsoft repo webhook update hooked 5 --active false
 stderr '^Error: unauthorized$'
 ! xsoft repo webhook delete hooked 5
 stderr '^Error: unauthorized$'
@@ -120,7 +119,7 @@ stderr '^Error: unauthorized$'
 stderr '^Error: unauthorized$'
 ! ksoft repo webhook create hooked https://93.184.216.34/by-ksoft-1 -e collaborator
 stderr '^Error: unauthorized$'
-! ksoft repo webhook update hooked 6 --active false -e branch_tag_create
+! ksoft repo webhook update hooked 6 --active false
 stderr '^Error: unauthorized$'
 ! ksoft repo webhook delete hooked 6
 stderr '^Error: unauthorized$'
@@ -141,7 +140,7 @@ stderr '^Error: sql: no rows in result set$'
 stderr '^Error: sql: no rows in result set$'
 ! u4soft repo webhook deliveries redeliver user4-repo 1 $DELIVERY
 stderr '^Error: sql: no rows in result set$'
-! u4soft repo webhook update user4-repo 7 --active false -e branch_tag_create
+! u4soft repo webhook update user4-repo 7 --active false
 stderr '^Error: sql: no rows in result set$'
 ! u4soft repo webhook delete user4-repo 7
 stderr '^Error: sql: no rows in result set$'
@@ -160,7 +159,7 @@ soft repo private hooked false
 stderr '^Error: unauthorized$'
 ! xsoft repo webhook create hooked https://93.184.216.34/by-xsoft-2 -e collaborator
 stderr '^Error: unauthorized$'
-! xsoft repo webhook update hooked 8 --active false -e branch_tag_create
+! xsoft repo webhook update hooked 8 --active false
 stderr '^Error: unauthorized$'
 ! xsoft repo webhook delete hooked 8
 stderr '^Error: unauthorized$'
@@ -174,7 +173,7 @@ stderr '^Error: unauthorized$'
 stderr '^Error: unauthorized$'
 ! ksoft repo webhook create hooked https://93.184.216.34/by-ksoft-2 -e collaborator
 stderr '^Error: unauthorized$'
-! ksoft repo webhook update hooked 9 --active false -e branch_tag_create
+! ksoft repo webhook update hooked 9 --active false
 stderr '^Error: unauthorized$'
 ! ksoft repo webhook delete hooked 9
 stderr '^Error: unauthorized$'
@@ -199,11 +198,11 @@ stdout -count=1 '✅'
 
 # The owner manages the webhooks.
 u3soft repo webhook create hooked https://93.184.216.34/by-owner -e collaborator
-u3soft repo webhook update hooked 2 --active false -e branch_tag_create
+u3soft repo webhook update hooked 2 --active false
 u3soft repo webhook delete hooked 3
 u3soft repo webhook list hooked
 stdout 'by-owner *│collaborator'
-stdout 'hook-2 *│branch_tag_create *│false'
+stdout 'hook-2 *│branch_tag_delete *│false'
 ! stdout 'hook-3 *│'
 u3soft repo webhook deliveries get hooked 1 $DELIVERY
 stdout 'Event: push'
@@ -214,7 +213,7 @@ stdout -count=2 '✅'
 # So do an admin collaborator and a server admin.
 soft2 repo webhook list hooked
 stdout '/webhook│push'
-soft2 repo webhook update hooked 4 --active false -e branch_tag_create
+soft2 repo webhook update hooked 4 --active false
 soft2 repo webhook delete hooked 5
 soft2 repo webhook deliveries list hooked 1
 stdout $DELIVERY
@@ -225,7 +224,7 @@ soft repo webhook delete hooked 6
 soft repo webhook deliveries get hooked 1 $DELIVERY
 stdout 'Event: push'
 soft repo webhook list hooked
-stdout 'hook-4 *│branch_tag_create *│false'
+stdout 'hook-4 *│branch_tag_delete *│false'
 ! stdout 'hook-5 *│'
 ! stdout 'hook-6 *│'
 
