@@ -1,0 +1,20 @@
+---
+gelato: major
+gelato-docs: minor
+---
+
+Gelato's configuration has one schema, which the file, the environment variables and the new command line flags all follow. An existing configuration still loads, with a warning that names the replacement for each old name. [Update an older configuration](https://wyrd.foo/docs/gelato/update-an-older-configuration/) gives the steps.
+
+**Breaking changes.**
+
+- The file is `config.yml` in the data path, with keys such as `ssh.listen-addr`. Gelato still reads `config.yaml` and keys with underscores, with a warning.
+- A key Gelato does not know stops it. Gelato ignored such a key before.
+- A file named by `GELATO_CONFIG_LOCATION` must exist. Gelato fell back to the file in the data path before.
+- `GELATO_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file. Gelato combined the two before, so put every administrator's key in one of them.
+- A `GELATO_` variable that is set but empty sets a string to the empty string, and is an error for any other type. Gelato ignored it before.
+- Git hooks receive the server's settings as `GELATO_` variables instead of `SOFT_SERVE_` ones. `SOFT_SERVE_REPO_NAME`, `SOFT_SERVE_REPO_PATH` and `SOFT_SERVE_USERNAME` stay.
+- A relative `log.path` is resolved against the data path, and a `log.path` from any source also receives the hook log.
+
+**Deprecated.** `SOFT_SERVE_` variables for settings, `GELATO_CONFIG_LOCATION`, lists separated by commas or newlines, and connection timeouts without a unit. Use `GELATO_` variables, `GELATO_CONFIG`, JSON arrays such as `["a","b"]`, and durations such as `10m`.
+
+**New.** `--config` (`-c`) and `GELATO_CONFIG` name the configuration file. Every setting has a flag, such as `--ssh-listen-addr`, except `db.data-source` and `nats.url`, which can hold a password. `gelato config validate` reports every mistake at once, and `gelato config show` prints the settings in effect with the source of each one, hiding passwords. `data-path`, `debug`, `verbose` and `no-color` can be set in the file.
