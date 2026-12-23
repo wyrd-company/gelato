@@ -29,18 +29,21 @@ Open a pull request against `main` or the active epic branch for work in an epic
 
 ## Check a change
 
-Run the full set of checks before opening a pull request:
+Run the `ci` workflow checks locally before opening a pull request:
 
 ```sh
 task check
 ```
 
+`task check` includes the Go suite on SQLite and PostgreSQL 17. The [`ci` workflow](.github/workflows/ci.yml) runs the SQLite suite on the hosted runner and the PostgreSQL suite in a separate job backed by a PostgreSQL 17 service container. A failure in either job fails CI. The dependency audit, Release, and Publish to wyrd.foo workflows run additional pull request checks when their respective paths change.
+
 ### Run the Go tests in a container
 
-Use the container runner on shared workspaces. It runs the Go suite on SQLite and PostgreSQL 17 and removes its containers, network and volumes on exit. It requires Docker and Python 3. To run the whole test suite or focus on one Go package:
+Use the container runner on shared workspaces. It runs the Go suite on SQLite and PostgreSQL 17 and removes its containers, network and volumes on exit. It requires Docker and Python 3. Use `task test` for both Go suites and the TypeScript tests, or run just the PostgreSQL suite or a single Go package:
 
 ```sh
 task test
+task test:container -- --suite postgres
 task test:container -- ./pkg/git
 ```
 
