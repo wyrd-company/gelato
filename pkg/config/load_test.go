@@ -572,7 +572,7 @@ func TestShow(t *testing.T) {
 		"  data-source: <redacted> # "+file+":3\n",
 		"  url: <redacted> # GELATO_NATS_URL\n",
 		"  public-url: <redacted> # --http-public-url\n",
-		"      - <redacted> # http.public-url\n",
+		"      - https://git.example # http.public-url\n",
 		"  client-allowed-hosts: # "+file+":5\n",
 		"  idle-timeout: 10m # default\n",
 	)
@@ -582,7 +582,6 @@ func TestShow(t *testing.T) {
 	filled := strings.NewReplacer(
 		"data-source: <redacted>", "data-source: postgres://db/gelato",
 		"public-url: <redacted>", "public-url: https://git.example",
-		"- <redacted>", "- https://git.example",
 	).Replace(out)
 	if err := ValidateYAML([]byte(filled)); err != nil {
 		t.Errorf("the output is not a valid configuration file: %v\n%s", err, out)

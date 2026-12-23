@@ -178,6 +178,7 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 		{file: "ssh: {public-url: \"ssh://git.example.org:22x\"}", flag: "--ssh-public-url=ssh://git.example.org", err: "ssh.public-url (FILE): want a URL such as ssh://"},
 		{file: "git: {public-url: \"git://git.example.org:94x8\"}", flag: "--git-public-url=git://git.example.org", err: "git.public-url (FILE): want a URL such as git://"},
 		{file: "http: {cors: {allowed-origins: [\"*\", https//app.example.org]}}", flag: "--http-cors-allowed-origins=[]", err: "http.cors.allowed-origins (FILE): entry 1 is not an origin"},
+		{file: "http: {cors: {allowed-origins: [\"https://app.example.org/\"]}}", flag: "--http-cors-allowed-origins=[\"https://app.example.org\"]", err: "http.cors.allowed-origins (FILE): entry 0 is not an origin"},
 		{file: "nats: {url: \"nats://nats:42x2\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): is not a valid server URL"},
 		{file: "nats: {url: \"nats://a, ws://b\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): mixes WebSocket servers"},
 		{file: "db: {driver: postgres, data-source: \"postgres://db:54x2/gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
@@ -358,18 +359,57 @@ func TestPublicURLs(t *testing.T) {
 	}
 }
 
-// TestAllowedOrigins checks that an entry that can match no browser's Origin
-// header because it is malformed is refused.
+// TestAllowedOrigins checks that an entry that is not written as a browser
+// writes its Origin header, and so can match none, is refused.
 func TestAllowedOrigins(t *testing.T) {
 	for _, origin := range []string{"*", "null", "", "https://app.example.org", "http://localhost:3000", "http://[::1]:3000", "app://localhost"} {
 		if err := checkOrigin(origin); err != nil {
 			t.Errorf("checkOrigin(%q) = %v", origin, err)
 		}
 	}
-	for _, origin := range []string{"app.example.org", "localhost:3000", "https//app.example.org", "https://:443", "https://app.example.org:443x", "https://app.example.org:65536"} {
+	for _, origin := range []string{
+		"app.example.org", "localhost:3000", "https//app.example.org", "https://:443", "https://app.example.org:443x", "https://app.example.org:65536",
+		"https://app.example.org/", "https://app.example.org/app", "https://app.example.org?", "https://app.example.org?a=b", "https://app.example.org#", "https://app.example.org#a", "https://bot:s3cret@app.example.org",
+		"https://App.example.org", "HTTPS://app.example.org", "https://app.example.org:443", "http://app.example.org:80", "https://app.example.org:",
+	} {
 		if err := checkOrigin(origin); err == nil {
 			t.Errorf("checkOrigin(%q) accepted the origin", origin)
+		} else {
+			wantNone(t, err.Error(), "s3cret")
 		}
+	}
+}
+
+// TestPublicOriginIsAllowed checks that the server allows the origin of its
+// public URL, whatever else the URL holds, and that a hook and a new
+// configuration file accept what the server hands them.
+func TestPublicOriginIsAllowed(t *testing.T) {
+	for publicURL, want := range map[string]string{
+		"":                               "",
+		"https://git.example.org":        "https://git.example.org",
+		"https://git.example.org/gelato": "https://git.example.org",
+		"https://git.example.org/a/?b#c": "https://git.example.org",
+		"https://Git.example.org:443/":   "https://git.example.org",
+		"http://git.example.org:443":     "http://git.example.org:443",
+		"http://[::1]:80/gelato":         "http://[::1]",
+		"http://[fe80::1%25eth0]:3000":   "http://[fe80::1%25eth0]:3000",
+		"https://bücher.example/gelato":  "https://b%C3%BCcher.example",
+	} {
+		t.Run(publicURL, func(t *testing.T) {
+			clearEnv(t)
+			dir := t.TempDir()
+			cfg := mustLoad(t, "--data-path", dir, "--http-public-url="+publicURL, "--http-cors-allowed-origins=[]")
+			if got := cfg.HTTP.CORS.AllowedOrigins; !slices.Equal(got, []string{want}) {
+				t.Errorf("allowed origins = %q, want %q", got, want)
+			}
+			if err := ValidateYAML([]byte(newConfigFile(cfg))); err != nil {
+				t.Errorf("the new configuration file is not valid: %v", err)
+			}
+			setenv(t, cfg.Environ())
+			if hook := mustLoad(t); !slices.Equal(hook.HTTP.CORS.AllowedOrigins, []string{want}) {
+				t.Errorf("a hook's allowed origins = %q, want %q", hook.HTTP.CORS.AllowedOrigins, want)
+			}
+		})
 	}
 }
 
@@ -647,7 +687,7 @@ func TestShowHidesOnlyCredentials(t *testing.T) {
 	t.Setenv("GELATO_NATS_URL", "nats://localhost:4222")
 	wantAll(t, show(t, mustLoad(t, "--http-public-url=http://localhost:23232/@org")),
 		"  public-url: http://localhost:23232/@org # --http-public-url\n",
-		"      - http://localhost:23232/@org # http.public-url\n",
+		"    allowed-origins: # default\n      - http://localhost:23232\n",
 		"  url: <redacted> # GELATO_NATS_URL\n",
 	)
 }

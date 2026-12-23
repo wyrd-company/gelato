@@ -22,7 +22,7 @@ func yamlString(s string) string {
 	return strings.TrimSuffix(string(b), "\n")
 }
 
-var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration. The configuration reference describes each
+var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString, "publicOrigin": publicOrigin}).Parse(`# Gelato server configuration. The configuration reference describes each
 # setting. "gelato config validate" checks this file.
 
 # The name of the server.
@@ -148,7 +148,7 @@ http:
        - "Access-Control-Allow-Origin"
     # The allowed cross-origin URLs
     allowed-origins:
-       - {{ yamlString .HTTP.PublicURL }} # always allowed
+       - {{ yamlString (publicOrigin .HTTP.PublicURL) }} # always allowed
        # - "https://example.com"
     # The allowed cross-origin methods
     allowed-methods:

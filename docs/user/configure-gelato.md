@@ -89,7 +89,7 @@ ssh:
   listen-addr: :2222 # GELATO_SSH_LISTEN_ADDR
 ```
 
-The values are the ones the server uses: a relative path shows as an absolute one, and `http.cors.allowed-origins` includes `http.public-url`.
+The values are the ones the server uses: a relative path shows as an absolute one, and `http.cors.allowed-origins` includes the origin of `http.public-url`.
 
 Both commands also read the environment and the flags you give them, so run them with the same ones as the server. They do not start the server or contact another service. A setting that can hold a password shows as `<redacted>`.
 

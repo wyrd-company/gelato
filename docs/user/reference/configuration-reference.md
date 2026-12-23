@@ -287,7 +287,7 @@ The request headers a cross-origin request may use.
 
 #### `http.cors.allowed-origins`
 
-The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Gelato always allows `http.public-url` as well.
+The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Write each origin as a browser sends it: a lower-case scheme and host, and a port only if it is not the default, with no path or trailing slash. Gelato always allows the origin of `http.public-url` as well.
 
 - Type: list of strings
 - Default: `["http://localhost:23232"]`

@@ -149,10 +149,30 @@ func checkOrigin(origin string) error {
 		return nil
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" || u.Hostname() == "" || !validPort(u) {
-		return errors.New("is not an origin such as https://app.example.org, or *")
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || !validPort(u) || origin != serializeOrigin(u) {
+		return errors.New("is not an origin such as https://app.example.org, or *; write a lower-case scheme and host, and a port only if it is not the default, with nothing after them, not even a slash")
 	}
 	return nil
+}
+
+// serializeOrigin returns the origin of a URL as a browser writes it in an
+// Origin header, which the server compares with each allowed origin as text.
+func serializeOrigin(u *url.URL) string {
+	host, port := strings.ToLower(u.Host), u.Port()
+	if port == "" || u.Scheme == "http" && port == "80" || u.Scheme == "https" && port == "443" {
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: host}).String()
+}
+
+// publicOrigin returns the origin of http.public-url, or "", which matches no
+// request, when that names none.
+func publicOrigin(publicURL string) string {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return ""
+	}
+	return serializeOrigin(u)
 }
 
 // checkSchedule checks the schedule of a job. An empty one means the default.

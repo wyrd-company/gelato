@@ -365,8 +365,8 @@ type Config struct {
 	// set holds the values Load read, by key, as their sources gave them.
 	set map[string]value
 
-	// addedOrigin is true when validate put http.public-url in front of
-	// http.cors.allowed-origins.
+	// addedOrigin is true when validate put the origin of http.public-url
+	// in front of http.cors.allowed-origins.
 	addedOrigin bool
 }
 
@@ -706,8 +706,8 @@ func (c *Config) validate() []problem {
 
 	c.InitialAdminKeys = pks
 
-	if !slices.Contains(c.HTTP.CORS.AllowedOrigins, c.HTTP.PublicURL) {
-		c.HTTP.CORS.AllowedOrigins = append([]string{c.HTTP.PublicURL}, c.HTTP.CORS.AllowedOrigins...)
+	if origin := publicOrigin(c.HTTP.PublicURL); !slices.Contains(c.HTTP.CORS.AllowedOrigins, origin) {
+		c.HTTP.CORS.AllowedOrigins = append([]string{origin}, c.HTTP.CORS.AllowedOrigins...)
 		c.addedOrigin = true
 	}
 

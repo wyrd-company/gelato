@@ -178,7 +178,7 @@
               "x-legacy-separator": ","
             },
             "allowed-origins": {
-              "description": "The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Gelato always allows `http.public-url` as well.",
+              "description": "The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Write each origin as a browser sends it: a lower-case scheme and host, and a port only if it is not the default, with no path or trailing slash. Gelato always allows the origin of `http.public-url` as well.",
               "type": "array",
               "items": {
                 "type": "string"
