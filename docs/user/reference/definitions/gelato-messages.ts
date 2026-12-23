@@ -51,6 +51,7 @@ export interface AdminRequestBase {
   requestId: string;
   action: AdminAction;
   target?: string;
+  /** RFC 3339 date and time, because the payload is JSON. */
   timestamp: string;
 }
 
@@ -122,7 +123,11 @@ export interface RepositoryEvent {
   newSha?: string;
   /** Authenticated account or SSH certificate username. Omitted for scheduled mirror pulls. */
   actor?: string;
-  timestamp: string;
+  /**
+   * When Gelato published the event. MessagePack carries it as a timestamp,
+   * which decodes to a Date with millisecond precision.
+   */
+  timestamp: Date;
 }
 
 export function encodeAdminEnvelope(envelope: AdminEnvelope): Uint8Array {

@@ -553,7 +553,6 @@ func serviceRpc(w http.ResponseWriter, r *http.Request) {
 	cmd.Env = append(cmd.Env, []string{
 		"SOFT_SERVE_REPO_NAME=" + repoName,
 		"SOFT_SERVE_REPO_PATH=" + dir,
-		"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
 	}...)
 	if user != nil {
 		cmd.Env = append(cmd.Env, []string{
@@ -655,7 +654,6 @@ func getInfoRefs(w http.ResponseWriter, r *http.Request) {
 		cmd.Env = append(cmd.Env, []string{
 			"SOFT_SERVE_REPO_NAME=" + repoName,
 			"SOFT_SERVE_REPO_PATH=" + dir,
-			"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
 		}...)
 		if user != nil {
 			cmd.Env = append(cmd.Env, []string{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"charm.land/log/v2"
@@ -141,6 +142,9 @@ func (c *httpClient) performOperation(ctx context.Context, objects []Pointer, dc
 	}
 
 	for _, object := range result.Objects {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if object.Error != nil {
 			objectError := errors.New(object.Error.Message)
 			logger.Debugf("Error on object %v: %v", object.Pointer, objectError)
@@ -188,18 +192,19 @@ func (c *httpClient) performOperation(ctx context.Context, objects []Pointer, dc
 				}
 			}
 		} else {
-			link, ok := object.Actions[ActionDownload]
-			if !ok {
-				logger.Debugf("%+v", object)
-				return errors.New("missing action 'download'")
+			var content io.ReadCloser
+			var objectError error
+			link := object.Actions[ActionDownload]
+			if link == nil || link.Href == "" {
+				objectError = errors.New("missing action 'download'")
+			} else {
+				content, objectError = transferAdapter.Download(ctx, object.Pointer, link)
+				if objectError != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 
-			content, err := transferAdapter.Download(ctx, object.Pointer, link)
-			if err != nil {
-				return err
-			}
-
-			if err := dc(object.Pointer, content, nil); err != nil {
+			if err := dc(object.Pointer, content, objectError); err != nil {
 				return err
 			}
 		}

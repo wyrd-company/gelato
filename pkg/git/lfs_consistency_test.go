@@ -264,7 +264,7 @@ func (c countingStorage) Put(name string, r io.Reader) (int64, error) {
 	return n, err
 }
 
-// TestLFSTransferUploadSizeLimit checks lfs.max_object_bytes over SSH, for a
+// TestLFSTransferUploadSizeLimit checks lfs.max-object-bytes over SSH, for a
 // user signed in with a plain key and a certificate identity: an upload
 // batch naming a larger object is refused, an upload declaring a larger size
 // is refused without storing anything, an upload sending more than it
@@ -307,7 +307,7 @@ func TestLFSTransferUploadSizeLimit(t *testing.T) {
 
 // TestLFSTransferUploadSizeLimitAcknowledgesStoredObjects checks, for a user
 // signed in with a plain key and a certificate identity, that an object
-// already stored is acknowledged after lfs.max_object_bytes is lowered below
+// already stored is acknowledged after lfs.max-object-bytes is lowered below
 // its size: an upload batch answers noop and put-object succeeds. An object
 // that is not stored is still refused.
 func TestLFSTransferUploadSizeLimitAcknowledgesStoredObjects(t *testing.T) {

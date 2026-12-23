@@ -22,10 +22,10 @@ Add these settings to the container's `docker run` command and start it again. `
 
 ```bash
   --env GELATO_REMOTE_PUSH_ENABLED=true \
-  --env GELATO_SSH_CLIENT_ALLOWED_HOSTS=git.example.com \
+  --env 'GELATO_SSH_CLIENT_ALLOWED_HOSTS=["git.example.com"]' \
 ```
 
-[`remote_push.enabled`](reference/configuration-reference.md#remote_pushenabled) turns remote push on for every imported repository. [`ssh.client_allowed_hosts`](reference/configuration-reference.md#sshclient_allowed_hosts) lets people who are not server administrators import from that host, and lets their repositories push to it. Gelato records the remote's host key the first time it connects, and refuses a changed one, as [`ssh.client_strict_host_key_checking`](reference/configuration-reference.md#sshclient_strict_host_key_checking) says.
+[`remote-push.enabled`](reference/configuration-reference.md#remote-pushenabled) turns remote push on for every imported repository. [`ssh.client-allowed-hosts`](reference/configuration-reference.md#sshclient-allowed-hosts) lets people who are not server administrators import from that host, and lets their repositories push to it. Gelato records the remote's host key the first time it connects, and refuses a changed one, as [`ssh.client-strict-host-key-checking`](reference/configuration-reference.md#sshclient-strict-host-key-checking) says.
 
 ## Import the repository
 
@@ -49,6 +49,6 @@ git push
 git ls-remote ssh://git@git.example.com/example/api.git refs/heads/main
 ```
 
-The remote's `main` shows the commit you pushed. Gelato pushes in the background, so the remote catches up a moment after your push ends, and Gelato publishes a `repository.remote.pushed` [repository event](reference/nats-message-reference.md#repository-events) when the push succeeds. A refused or failed push leaves the change in Gelato. Each push must finish within [`remote_push.timeout`](reference/configuration-reference.md#remote_pushtimeout), five minutes by default, counted from checking the remote, through waiting for a mirror pull of the repository that is running, to the push itself; Gelato stops one that takes longer. The push runs in a process of its own, which logs why a push failed, was refused or stopped to the hook log, `log/hooks.log` in Gelato's data path (`/gelato/log/hooks.log` in the container image), not to the server's own output. Setting `GELATO_LOG_PATH` sends these lines, with the server's, to that file instead.
+The remote's `main` shows the commit you pushed. Gelato pushes in the background, so the remote catches up a moment after your push ends, and Gelato publishes a `repository.remote.pushed` [repository event](reference/nats-message-reference.md#repository-events) when the push succeeds. A refused or failed push leaves the change in Gelato. Each push must finish within [`remote-push.timeout`](reference/configuration-reference.md#remote-pushtimeout), five minutes by default, counted from checking the remote, through waiting for a mirror pull of the repository that is running, to the push itself; Gelato stops one that takes longer. The push runs in a process of its own, which logs why a push failed, was refused or stopped to the hook log, `log/hooks.log` in Gelato's data path (`/gelato/log/hooks.log` in the container image), not to the server's own output. Setting [`log.path`](reference/configuration-reference.md#logpath) sends these lines, with the server's, to that file instead.
 
 Gelato checks the remote again before every push, with the access of the repository's owner, as [How Gelato checks remotes](remote-checks.md) explains.

@@ -29,22 +29,6 @@ func TestParseMultipleKeys(t *testing.T) {
 	})
 }
 
-func TestMergeInitAdminKeys(t *testing.T) {
-	is := is.New(t)
-	is.NoErr(os.Setenv("SOFT_SERVE_INITIAL_ADMIN_KEYS", "testdata/k1.pub"))
-	t.Cleanup(func() { is.NoErr(os.Unsetenv("SOFT_SERVE_INITIAL_ADMIN_KEYS")) })
-	cfg := &Config{
-		DataPath:         t.TempDir(),
-		InitialAdminKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxIobhwtfdwN7m1TFt9wx3PsfvcAkISGPxmbmbauST8 a@b"},
-	}
-	is.NoErr(cfg.WriteConfig())
-	is.NoErr(cfg.Parse())
-	is.Equal(cfg.InitialAdminKeys, []string{
-		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINMwLvyV3ouVrTysUYGoJdl5Vgn5BACKov+n9PlzfPwH",
-		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxIobhwtfdwN7m1TFt9wx3PsfvcAkISGPxmbmbauST8",
-	})
-}
-
 func TestValidateInitAdminKeys(t *testing.T) {
 	is := is.New(t)
 	cfg := &Config{
@@ -55,34 +39,10 @@ func TestValidateInitAdminKeys(t *testing.T) {
 			"",
 		},
 	}
-	is.NoErr(cfg.WriteConfig())
-	is.NoErr(cfg.Parse())
+	is.NoErr(cfg.Validate())
 	is.Equal(cfg.InitialAdminKeys, []string{
 		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINMwLvyV3ouVrTysUYGoJdl5Vgn5BACKov+n9PlzfPwH",
 	})
-}
-
-func TestCustomConfigLocation(t *testing.T) {
-	is := is.New(t)
-	td := t.TempDir()
-	t.Cleanup(func() {
-		is.NoErr(os.Unsetenv("SOFT_SERVE_CONFIG_LOCATION"))
-	})
-
-	// Test that we get data from the custom file location, and not from the data dir.
-	is.NoErr(os.Setenv("SOFT_SERVE_CONFIG_LOCATION", "testdata/config.yaml"))
-	is.NoErr(os.Setenv("SOFT_SERVE_DATA_PATH", td))
-	cfg := DefaultConfig()
-	is.NoErr(cfg.Parse())
-	is.Equal(cfg.Name, "Test server name")
-	// If we unset the custom location, then use the default location.
-	is.NoErr(os.Unsetenv("SOFT_SERVE_CONFIG_LOCATION"))
-	cfg = DefaultConfig()
-	is.Equal(cfg.Name, "Gelato")
-	// Test that if the custom config location doesn't exist, default to datapath config.
-	is.NoErr(os.Setenv("SOFT_SERVE_CONFIG_LOCATION", "testdata/config_nonexistent.yaml"))
-	cfg = DefaultConfig()
-	is.Equal(cfg.Name, "Gelato")
 }
 
 func TestParseMultipleHeaders(t *testing.T) {
@@ -154,24 +114,24 @@ func TestOpenBaoRequiresPublicKeyURLWhenEnabled(t *testing.T) {
 }
 
 // TestOpenBaoDefaultURLUsesHTTPS checks that enabling OpenBao with the
-// default public key URL passes validation without allow_insecure_http.
+// default public key URL passes validation without allow-insecure-http.
 func TestOpenBaoDefaultURLUsesHTTPS(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DataPath = t.TempDir()
 	if got := cfg.OpenBao.PublicKeyURL; !strings.HasPrefix(got, "https://") {
-		t.Fatalf("default openbao.public_key_url = %q, want an https URL", got)
+		t.Fatalf("default openbao.public-key-url = %q, want an https URL", got)
 	}
 	cfg.OpenBao.Enabled = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() with the default URL = %v, want nil", err)
 	}
-	if !strings.Contains(newConfigFile(DefaultConfig()), `public_key_url: "https://openbao:8200/v1/ssh/public_key"`) {
+	if !strings.Contains(newConfigFile(DefaultConfig()), `public-key-url: "https://openbao:8200/v1/ssh/public_key"`) {
 		t.Error("the generated configuration file does not carry the https default URL")
 	}
 }
 
-// TestValidateOpenBaoURLs checks the rules shared by public_key_url and each
-// of additional_public_key_urls.
+// TestValidateOpenBaoURLs checks the rules shared by public-key-url and each
+// of additional-public-key-urls.
 func TestValidateOpenBaoURLs(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
@@ -180,21 +140,22 @@ func TestValidateOpenBaoURLs(t *testing.T) {
 		wantErr       string
 	}{
 		{name: "https", url: "https://openbao:8200/v1/ssh/public_key"},
-		{name: "http refused", url: "http://openbao:8200/v1/ssh/public_key", wantErr: "must use https unless allow_insecure_http"},
+		{name: "http refused", url: "http://openbao:8200/v1/ssh/public_key", wantErr: "must use https unless openbao.allow-insecure-http"},
 		{name: "http allowed", url: "http://openbao:8200/v1/ssh/public_key", allowInsecure: true},
 		{name: "other scheme", url: "ftp://openbao/v1/ssh/public_key", allowInsecure: true, wantErr: "must use https"},
 		{name: "relative", url: "/v1/ssh/public_key", wantErr: "must be an absolute URL"},
 		{name: "empty hostname", url: "https://:8200/v1/ssh/public_key", wantErr: "must name a host"},
+		{name: "port out of range", url: "https://openbao:65536/v1/ssh/public_key", wantErr: "names a port that is not between 1 and 65535"},
 		{name: "user information", url: "https://bao:s3cret@openbao:8200/v1/ssh/public_key", wantErr: "must not contain user information"},
 		{name: "unparseable", url: "https://open bao:8200/%zz", wantErr: "not a valid URL"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, field := range []string{"public_key_url", "additional_public_key_urls"} {
+			for _, field := range []string{"public-key-url", "additional-public-key-urls"} {
 				cfg := DefaultConfig()
 				cfg.DataPath = t.TempDir()
 				cfg.OpenBao.Enabled = true
 				cfg.OpenBao.AllowInsecureHTTP = tt.allowInsecure
-				if field == "public_key_url" {
+				if field == "public-key-url" {
 					cfg.OpenBao.PublicKeyURL = tt.url
 				} else {
 					cfg.OpenBao.AdditionalPublicKeyURLs = []string{"https://openbao:8200/v1/ssh/issuer/a/public_key", tt.url}
@@ -221,7 +182,7 @@ func TestOpenBaoBlankAdditionalURLRefused(t *testing.T) {
 		cfg.DataPath = t.TempDir()
 		cfg.OpenBao.Enabled = true
 		cfg.OpenBao.AdditionalPublicKeyURLs = list
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "additional_public_key_urls: entry") || !strings.Contains(err.Error(), "is blank") {
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "additional-public-key-urls: entry") || !strings.Contains(err.Error(), "is blank") {
 			t.Errorf("Validate() with %q = %v, want a blank entry error", list, err)
 		}
 	}
@@ -229,7 +190,6 @@ func TestOpenBaoBlankAdditionalURLRefused(t *testing.T) {
 	// Through the environment too: a list of one blank string must not
 	// replace the list from the configuration file with nothing.
 	dataPath := t.TempDir()
-	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
 	t.Setenv("GELATO_DATA_PATH", dataPath)
 	t.Setenv("GELATO_OPENBAO_ENABLED", "true")
 	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `[" "]`)
@@ -249,17 +209,17 @@ func TestOpenBaoRequestTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.OpenBao.RequestTimeout != DefaultOpenBaoRequestTimeout {
-		t.Errorf("request_timeout 0 became %s, want %s", cfg.OpenBao.RequestTimeout, DefaultOpenBaoRequestTimeout)
+		t.Errorf("request-timeout 0 became %s, want %s", cfg.OpenBao.RequestTimeout, DefaultOpenBaoRequestTimeout)
 	}
 
 	cfg.OpenBao.RequestTimeout = -time.Second
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request_timeout") {
-		t.Errorf("Validate() with a negative request_timeout = %v, want a request_timeout error", err)
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request-timeout") {
+		t.Errorf("Validate() with a negative request-timeout = %v, want a request-timeout error", err)
 	}
 }
 
-// TestOpenBaoSettingsSurviveEnvironAndConfigFile checks that ca_cert_path,
-// resolved against the data path, and additional_public_key_urls reach a
+// TestOpenBaoSettingsSurviveEnvironAndConfigFile checks that ca-cert-path,
+// resolved against the data path, and additional-public-key-urls reach a
 // hook process through Environ() and survive the configuration file.
 func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 	cfg := DefaultConfig()
@@ -277,39 +237,34 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := filepath.Join(cfg.DataPath, "certs/open\"bao\\ca\u0085.pem"); cfg.OpenBao.CACertPath != want {
-		t.Fatalf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+		t.Fatalf("ca-cert-path = %q, want %q", cfg.OpenBao.CACertPath, want)
 	}
 	wantURLs := []string{
 		"https://openbao:8200/v1/ssh/issuer/old/public_key",
 		"https://openbao:8200/v1/ssh/issuer/a,b/public_key",
 	}
 	if !slices.Equal(cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
-		t.Fatalf("additional_public_key_urls = %q, want %q", cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs)
+		t.Fatalf("additional-public-key-urls = %q, want %q", cfg.OpenBao.AdditionalPublicKeyURLs, wantURLs)
 	}
 
-	for _, e := range cfg.Environ() {
-		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
-			t.Setenv(name, value)
-		}
-	}
+	setenv(t, cfg.Environ())
 	fromEnv := DefaultConfig()
 	if err := fromEnv.ParseEnv(); err != nil {
 		t.Fatal(err)
 	}
 	if fromEnv.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromEnv.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
-		t.Errorf("from Environ(): ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+		t.Errorf("from Environ(): ca-cert-path %q, additional-public-key-urls %q; want %q, %q",
 			fromEnv.OpenBao.CACertPath, fromEnv.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
 	}
 
 	if err := cfg.WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
-	fromFile := &Config{DataPath: cfg.DataPath}
-	if err := fromFile.ParseFile(); err != nil {
-		t.Fatal(err)
-	}
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", cfg.DataPath)
+	fromFile := mustLoad(t)
 	if fromFile.OpenBao.CACertPath != cfg.OpenBao.CACertPath || !slices.Equal(fromFile.OpenBao.AdditionalPublicKeyURLs, wantURLs) {
-		t.Errorf("from the configuration file: ca_cert_path %q, additional_public_key_urls %q; want %q, %q",
+		t.Errorf("from the configuration file: ca-cert-path %q, additional-public-key-urls %q; want %q, %q",
 			fromFile.OpenBao.CACertPath, fromFile.OpenBao.AdditionalPublicKeyURLs, cfg.OpenBao.CACertPath, wantURLs)
 	}
 }
@@ -318,7 +273,6 @@ func TestOpenBaoSettingsSurviveEnvironAndConfigFile(t *testing.T) {
 // OpenBao settings, and that the URL list is read only as a JSON array.
 func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 	dataPath := t.TempDir()
-	t.Setenv("SOFT_SERVE_DATA_PATH", dataPath)
 	t.Setenv("GELATO_DATA_PATH", dataPath)
 	t.Setenv("GELATO_OPENBAO_CA_CERT_PATH", "certs/openbao.pem")
 	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", `["https://a.example/v1/ssh/issuer/a/public_key","https://b.example/v1/ssh/issuer/b/public_key"]`)
@@ -327,10 +281,10 @@ func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := filepath.Join(dataPath, "certs/openbao.pem"); cfg.OpenBao.CACertPath != want {
-		t.Errorf("ca_cert_path = %q, want %q", cfg.OpenBao.CACertPath, want)
+		t.Errorf("ca-cert-path = %q, want %q", cfg.OpenBao.CACertPath, want)
 	}
 	if got := len(cfg.OpenBao.AdditionalPublicKeyURLs); got != 2 {
-		t.Errorf("additional_public_key_urls = %q, want two URLs", cfg.OpenBao.AdditionalPublicKeyURLs)
+		t.Errorf("additional-public-key-urls = %q, want two URLs", cfg.OpenBao.AdditionalPublicKeyURLs)
 	}
 
 	// An explicit empty list clears a list from the configuration file.
@@ -341,7 +295,7 @@ func TestGelatoOpenBaoEnvironmentVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cfg.OpenBao.AdditionalPublicKeyURLs) != 0 {
-		t.Errorf("additional_public_key_urls after [] = %q, want empty", cfg.OpenBao.AdditionalPublicKeyURLs)
+		t.Errorf("additional-public-key-urls after [] = %q, want empty", cfg.OpenBao.AdditionalPublicKeyURLs)
 	}
 
 	t.Setenv("GELATO_OPENBAO_ADDITIONAL_PUBLIC_KEY_URLS", "https://a.example/k,https://b.example/k")
@@ -384,7 +338,7 @@ func TestRemoteFetchTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := cfg.RemoteFetch.Timeout; got != 10*time.Minute {
-		t.Errorf("default remote_fetch.timeout = %s, want 10m", got)
+		t.Errorf("default remote-fetch.timeout = %s, want 10m", got)
 	}
 
 	// A configuration without the setting gets the default.
@@ -393,12 +347,12 @@ func TestRemoteFetchTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := cfg.RemoteFetch.Timeout; got != DefaultRemoteFetchTimeout {
-		t.Errorf("remote_fetch.timeout from zero = %s, want %s", got, DefaultRemoteFetchTimeout)
+		t.Errorf("remote-fetch.timeout from zero = %s, want %s", got, DefaultRemoteFetchTimeout)
 	}
 
 	cfg.RemoteFetch.Timeout = -time.Second
 	if err := cfg.Validate(); err == nil {
-		t.Error("Validate() with a negative remote_fetch.timeout: expected error")
+		t.Error("Validate() with a negative remote-fetch.timeout: expected error")
 	}
 	// A configuration that was not validated still has a limit.
 	if got := (RemoteFetchConfig{}).Limit(); got != DefaultRemoteFetchTimeout {
@@ -415,7 +369,7 @@ func TestRemoteFetchTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := cfg.RemoteFetch.Timeout; got != 90*time.Second {
-		t.Errorf("remote_fetch.timeout from GELATO_REMOTE_FETCH_TIMEOUT = %s, want 1m30s", got)
+		t.Errorf("remote-fetch.timeout from GELATO_REMOTE_FETCH_TIMEOUT = %s, want 1m30s", got)
 	}
 }
 
@@ -518,11 +472,7 @@ func TestAllowedHostsSurviveEnvironAndConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, e := range cfg.Environ() {
-		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
-			t.Setenv(name, value)
-		}
-	}
+	setenv(t, cfg.Environ())
 	fromEnv := DefaultConfig()
 	if err := fromEnv.ParseEnv(); err != nil {
 		t.Fatal(err)
@@ -534,10 +484,9 @@ func TestAllowedHostsSurviveEnvironAndConfigFile(t *testing.T) {
 	if err := cfg.WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
-	fromFile := &Config{DataPath: cfg.DataPath}
-	if err := fromFile.ParseFile(); err != nil {
-		t.Fatal(err)
-	}
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", cfg.DataPath)
+	fromFile := mustLoad(t)
 	if got, want := fromFile.SSH.ClientAllowedHosts, cfg.SSH.ClientAllowedHosts; !slices.Equal(got, want) {
 		t.Errorf("allowed hosts from the configuration file = %q, want %q", got, want)
 	}
@@ -634,11 +583,7 @@ func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, e := range cfg.Environ() {
-		if name, value, ok := strings.Cut(e, "="); ok && strings.HasPrefix(name, "SOFT_SERVE_") {
-			t.Setenv(name, value)
-		}
-	}
+	setenv(t, cfg.Environ())
 	fromEnv := DefaultConfig()
 	if err := fromEnv.ParseEnv(); err != nil {
 		t.Fatal(err)
@@ -650,10 +595,9 @@ func TestLFSMaxObjectBytesSurvivesEnvironAndConfigFile(t *testing.T) {
 	if err := cfg.WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
-	fromFile := &Config{DataPath: cfg.DataPath}
-	if err := fromFile.ParseFile(); err != nil {
-		t.Fatal(err)
-	}
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", cfg.DataPath)
+	fromFile := mustLoad(t)
 	if got := fromFile.LFS.MaxObjectBytes; got != 12345 {
 		t.Errorf("limit from the configuration file = %d, want 12345", got)
 	}

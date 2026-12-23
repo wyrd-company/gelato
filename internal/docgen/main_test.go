@@ -14,29 +14,25 @@ import (
 
 const repoRoot = "../.."
 
-func TestGenerateCoversEverySettingTheHooksReceive(t *testing.T) {
+func TestGenerateCoversEverySetting(t *testing.T) {
 	files, err := generate(repoRoot)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := string(files[configPage])
-
-	// Environ lists the settings Gelato passes to its Git hooks. It is kept
-	// by hand, apart from the generator, so it cross-checks the walk of the
-	// Config struct.
-	var checked int
-	for _, kv := range (&config.Config{}).Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if name == config.CompatEnvPrefix+"BIN_PATH" {
-			continue // the binary's path, not a setting
-		}
-		if !strings.Contains(page, "`"+name+"`") {
-			t.Errorf("the configuration reference does not list %s", name)
-		}
-		checked++
+	settings := config.Settings()
+	if len(settings) < 40 {
+		t.Fatalf("only %d settings", len(settings))
 	}
-	if checked < 40 {
-		t.Fatalf("checked only %d variables; Environ changed shape", checked)
+	for _, s := range settings {
+		for _, want := range []string{"# `" + s.Key + "`\n", "`" + s.EnvVar() + "`", "`" + s.CompatEnvVar() + "`"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("the configuration reference does not list %q", want)
+			}
+		}
+		if flag := s.Flag(); flag != "" && (!strings.Contains(page, "- Flag: `--"+flag+"`\n") || !strings.Contains(string(files[commandLinePage]), "| `--"+flag+"` |")) {
+			t.Errorf("the reference does not list --%s", flag)
+		}
 	}
 }
 
@@ -62,7 +58,7 @@ func TestGenerateWritesEachPageWithFrontMatter(t *testing.T) {
 }
 
 func TestSSHAvailabilityNamesTheOpenBaoCommands(t *testing.T) {
-	cfg, err := loadConfigReference(repoRoot)
+	cfg, err := loadConfigReference()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,14 +214,68 @@ func TestPublicCommandsNeedADescription(t *testing.T) {
 	}
 }
 
-func TestCheckNamesRejectsASharedEnvironmentVariable(t *testing.T) {
-	r := &configReference{keys: map[string]setting{
-		"server.listen_addr": {key: "server.listen_addr", env: "SERVER_LISTEN_ADDR"},
-		"server_listen.addr": {key: "server_listen.addr", env: "SERVER_LISTEN_ADDR"},
-	}}
-	err := r.checkNames()
-	if err == nil || !strings.Contains(err.Error(), "GELATO_SERVER_LISTEN_ADDR") {
-		t.Fatalf("err = %v, want a shared GELATO_SERVER_LISTEN_ADDR", err)
+func TestCheckNamesRejectsSharedAndReservedNames(t *testing.T) {
+	setting := func(key string) config.Setting {
+		return config.Setting{Key: key, Schema: config.SettingSchema{Description: "A setting."}}
+	}
+	for _, tt := range []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"server.listen-addr", "server-listen.addr"}, "GELATO_SERVER_LISTEN_ADDR"},
+		{[]string{"config"}, "GELATO_CONFIG"},
+		{[]string{"config.location"}, "GELATO_CONFIG_LOCATION"},
+		{[]string{"help"}, "--help"},
+		{[]string{"version"}, "--version"},
+	} {
+		var settings []config.Setting
+		for _, key := range tt.keys {
+			settings = append(settings, setting(key))
+		}
+		if err := checkNames(settings); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q: err = %v, want a shared %s", tt.keys, err, tt.want)
+		}
+	}
+	if err := checkNames([]config.Setting{{Key: "bare"}}); err == nil || !strings.Contains(err.Error(), "no description") {
+		t.Errorf("err = %v, want a missing description", err)
+	}
+}
+
+func TestCheckCommandFlagsRejectsAHiddenConfigurationFlag(t *testing.T) {
+	tool := func(flag string) *cobra.Command {
+		root := &cobra.Command{Use: "tool"}
+		root.PersistentFlags().String("name", "", "the name")
+		sub := &cobra.Command{Use: "sub", Short: "A command", Run: func(*cobra.Command, []string) {}}
+		sub.Flags().String(flag, "", "a flag of its own")
+		root.AddCommand(sub)
+		return root
+	}
+	if err := checkCommandFlags(tool("other")); err != nil {
+		t.Errorf("err = %v, want none", err)
+	}
+	if err := checkCommandFlags(tool("name")); err == nil || !strings.Contains(err.Error(), "--name") {
+		t.Errorf("err = %v, want a hidden --name", err)
+	}
+}
+
+func TestCheckExamplesChecksPagesAndFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "docs/user/good.md", "# Page\n\n```yaml\nssh:\n  listen-addr: \":22\"\n```\n\n```bash\nnot: checked\n```\n")
+	writeFile(t, root, "docs/user/examples/good.yml", "name: Gelato\n")
+	if err := checkExamples(root); err != nil {
+		t.Fatalf("err = %v, want none", err)
+	}
+	writeFile(t, root, "docs/user/bad.md", "# Page\n\n1. Step:\n\n   ```yaml\n   ssh:\n     listen_addr: \":22\"\n   ```\n")
+	writeFile(t, root, "docs/user/examples/bad.yml", "colour-scheme: Gelato\n")
+	writeFile(t, root, "docs/user/examples/null.yml", "ssh: {enabled: null}\n")
+	err := checkExamples(root)
+	if err == nil {
+		t.Fatal("no error for two invalid examples")
+	}
+	for _, want := range []string{"bad.md", "ssh.listen_addr", "bad.yml", `unknown key "colour-scheme"`, "null.yml", "ssh.enabled"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
 	}
 }
 

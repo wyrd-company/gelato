@@ -8,14 +8,14 @@ Gelato receives admin commands, which manage repositories, branches and tags, an
 
 A client sends an admin command as a NATS request to the subject of its action and receives the admin response on the request's reply subject. Gelato refuses a command that arrives on any other subject, so NATS subject permissions can limit which actions a client may run. Gelato publishes each repository event on two subjects, so that a subscriber can follow a repository path or an event type with a wildcard: `gelato.events.repo.platform.>` receives every event of the repositories under `platform/`, and `gelato.events.type.repository.added.>` receives every `repository.added` event.
 
-Every message carries the NATS header `Content-Type: application/vnd.msgpack`. The examples below use the default subject prefix `gelato`, which the setting [`nats.subject_prefix`](configuration-reference.md) changes.
+Every message carries the NATS header `Content-Type: application/vnd.msgpack`. The examples below use the default subject prefix `gelato`, which the setting [`nats.subject-prefix`](configuration-reference.md) changes.
 
 ## Subjects
 
 | Messages | Subject | Example |
 | --- | --- | --- |
 | Admin command | `<prefix>.admin.<action>` | `gelato.admin.repo.branch` |
-| Admin commands Gelato receives, in the queue group set by [`nats.admin_queue`](configuration-reference.md) (default `gelato-admin`) | `<prefix>.admin.repo.*` | `gelato.admin.repo.*` |
+| Admin commands Gelato receives, in the queue group set by [`nats.admin-queue`](configuration-reference.md) (default `gelato-admin`) | `<prefix>.admin.repo.*` | `gelato.admin.repo.*` |
 | Repository event, by repository | `<prefix>.events.repo.<repository-tokens>.<event-type>` | `gelato.events.repo.platform.api.repository.added` |
 | Repository event, by type | `<prefix>.events.type.<event-type>.<repository-tokens>` | `gelato.events.type.repository.added.platform.api` |
 
@@ -47,11 +47,11 @@ Gelato checks a command in this order, and replies with `ok` false and the reaso
 
 1. The message has the header `Content-Type: application/vnd.msgpack`.
 2. The payload has an `action`, a `requestId` and a `timestamp`.
-3. The timestamp is within `nats.request_max_skew` of the server's clock.
+3. The timestamp is within `nats.request-max-skew` of the server's clock.
 4. The certificate is a user certificate, signed by the OpenBao SSH CA Gelato trusts, and valid now.
 5. A principal of the certificate grants admin access, such as `role:admin`.
 6. The signature verifies against the payload with the certificate's key.
-7. No earlier command used the same `requestId` within `nats.request_max_skew`.
+7. No earlier command used the same `requestId` within `nats.request-max-skew`.
 8. The command arrived on the subject of the action its payload names.
 
 It is encoded as a MessagePack map:
@@ -82,10 +82,10 @@ Subject: `gelato.admin.repo.branch`. The signed payload is a JSON object:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
+| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request-max-skew`. The response repeats it. |
 | `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
-| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
+| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request-max-skew` of the server's clock. |
 | `repository` | string | The path of the repository. It is required. |
 | `operation` | string | What to do: `list`, the default, `default`, `create`, or `delete`, also spelled `remove` or `rm`. Letter case does not matter. |
 | `branch` | string | The branch name. `create` and `delete` require it. With `default`, it sets the default branch; without it, `default` returns the current default branch. |
@@ -101,10 +101,10 @@ Subject: `gelato.admin.repo.create`. The signed payload is a JSON object:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
+| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request-max-skew`. The response repeats it. |
 | `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
-| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
+| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request-max-skew` of the server's clock. |
 | `repository` | string | The path of the repository to create. It is required. |
 | `projectName` | string | The repository's project name. |
 | `description` | string | The repository's description. |
@@ -125,10 +125,10 @@ Subject: `gelato.admin.repo.rename`. The signed payload is a JSON object:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
+| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request-max-skew`. The response repeats it. |
 | `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
-| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
+| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request-max-skew` of the server's clock. |
 | `repository` | string | The path of the repository to rename. It is required. |
 | `newName` | string | The repository's new path. It is required. |
 
@@ -142,10 +142,10 @@ Subject: `gelato.admin.repo.tag`. The signed payload is a JSON object:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request_max_skew`. The response repeats it. |
+| `requestId` | string | Identifies the command. It is required, and must not repeat within `nats.request-max-skew`. The response repeats it. |
 | `action` | string | The action to run, such as `repo.create`. It is required. Send the command to this action's subject: Gelato refuses it on any other. |
 | `target` | string | Reserved. Gelato ignores it. |
-| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request_max_skew` of the server's clock. |
+| `timestamp` | string (RFC 3339 date and time) | When the client made the command. It is required, and must be within `nats.request-max-skew` of the server's clock. |
 | `repository` | string | The path of the repository. It is required. |
 | `operation` | string | What to do: `list`, the default, `create`, or `delete`, also spelled `remove` or `rm`. Letter case does not matter. |
 | `tag` | string | The tag name. `create` and `delete` require it. |

@@ -1,0 +1,458 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:wyrd-company:gelato:configuration:v1",
+  "title": "Gelato configuration",
+  "description": "Gelato reads its settings from these sources, from lowest to highest precedence. A value from a later source replaces the value from an earlier one, and a list replaces the whole earlier list:\n\n1. The built-in defaults.\n2. The configuration file.\n3. `SOFT_SERVE_` environment variables, which are deprecated.\n4. `GELATO_` environment variables.\n5. Command line flags.\n\n`gelato config show` prints the values in effect, such as absolute paths, and the source of each one. `gelato config validate` checks them without starting the server.\n\n## Configuration file\n\nThe configuration file is YAML, with the keys on this page. Gelato looks for it in this order:\n\n1. The path given with `--config` or `-c`.\n2. The path in the `GELATO_CONFIG` environment variable.\n3. `config.yml` in the data path.\n\nGelato stops when it cannot read a file that you name in either of the first two ways, or when the name is empty. The file in the data path is optional: when there is none, `gelato serve` writes one that holds the defaults.\n\nGelato finds the data path from `--data-path`, `GELATO_DATA_PATH` or the default before it looks for the file. A `data-path` in the file decides where Gelato stores its data, but not where it looks for the file.\n\nGelato stops when the file holds a key it does not know. Each key needs a value: `null` or nothing after the colon is an error, also for a section such as `ssh`, so remove or comment out a key you do not set. Each value needs the type this page gives it, so put a string that looks like a number or a boolean in quotes: `name: \"123\"`.\n\n## Environment variables and flags\n\nEach setting has one environment variable and one flag, both named after its key. `ssh.listen-addr` is `GELATO_SSH_LISTEN_ADDR` and `--ssh-listen-addr`. Gelato ignores a `GELATO_` variable that names no setting.\n\nA setting that can hold a password has no flag, because other users of the machine can read a command line. `gelato config show` prints such a setting as `<redacted>`, and no error or log repeats it.\n\nWrite a list as a JSON array of strings, such as `[\"a\",\"b\"]`. `[]` is an empty list. To turn a boolean off with a flag, write `--ssh-enabled=false`. An environment variable that is set but empty sets a string to the empty string, and is an error for any other type.\n\n## Paths\n\nA leading `~/` in a path is your home directory. Gelato stops when it cannot find that directory, such as when `HOME` is not set. A relative path is resolved against the data path, whichever source sets it, unless the setting says otherwise.\n\n## Errors\n\nGelato checks each source before it combines them, so a mistake in the file stops Gelato even when a variable or a flag sets the same key. It also checks the combined settings. It reports every problem together, with the key and the source that set it, except one that depends on a value that is itself wrong. `gelato config validate` also reports a flag that Gelato does not know together with the other problems. The other commands report such a flag alone, before they read the configuration, and every command does so for a flag that lacks its value.\n\n## Deprecated names\n\nGelato still reads these names and values. It logs a warning with the replacement for each one it finds:\n\n- `config.yaml` in the data path, when there is no `config.yml`.\n- Keys written with underscores, such as `ssh.listen_addr`.\n- `SOFT_SERVE_` variables for the settings. An empty one counts as not set.\n- `GELATO_CONFIG_LOCATION` and `SOFT_SERVE_CONFIG_LOCATION`, for `GELATO_CONFIG`.\n- Lists separated by commas or newlines in the environment variables that say so on this page.\n- Connection timeouts written as a whole number of seconds.\n- `yes`, `no`, `on` and `off` for a boolean in the file.\n- The deprecated forms of single settings that this page lists.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "The name of the server, which its interfaces show.",
+      "type": "string",
+      "default": "Gelato"
+    },
+    "data-path": {
+      "description": "The directory where Gelato stores its data. In the configuration file, a relative path is resolved against the file's folder; elsewhere, against the working directory. One server uses a data path, with its database, at a time: a server started on a data path another running server holds stops with an error naming it.",
+      "type": "string",
+      "minLength": 1,
+      "default": "data"
+    },
+    "ssh": {
+      "description": "The configuration for the SSH server.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns the SSH server on or off.",
+          "type": "boolean",
+          "default": true
+        },
+        "listen-addr": {
+          "description": "The address on which the SSH server listens, as `host:port`.",
+          "type": "string",
+          "default": ":23231"
+        },
+        "public-url": {
+          "description": "The public URL of the SSH server, which Gelato shows in clone commands and help. It must be an `ssh` URL that names a host.",
+          "type": "string",
+          "default": "ssh://localhost:23231"
+        },
+        "key-path": {
+          "description": "The path to the SSH server's private host key. Gelato creates the key when the file does not exist. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": "ssh/gelato_host_ed25519"
+        },
+        "client-key-path": {
+          "description": "The path to the private key Gelato uses to authenticate to SSH remotes. Gelato creates the key when the file does not exist. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": "ssh/gelato_client_ed25519"
+        },
+        "client-strict-host-key-checking": {
+          "description": "The `StrictHostKeyChecking` value the server's ssh client uses when it imports from, syncs or pushes to an ssh remote: `accept-new` (record a host key on first contact, refuse a changed one) or `yes` (only hosts already in `known_hosts`).",
+          "type": "string",
+          "default": "accept-new",
+          "enum": [
+            "accept-new",
+            "yes"
+          ],
+          "x-legacy-empty": true
+        },
+        "client-allowed-hosts": {
+          "description": "Lists the ssh hosts repositories may be imported from, mirrored from or pushed to. The server's client key is presented to each of them. Entries are hostnames, IP addresses or CIDR ranges, each with an optional port. A hostname entry allows remotes that name that host; an address or CIDR entry allows only remotes written as an IP address inside it. When the list is set, it applies to everyone, server admins included. When the list is empty, only a server admin may import from an ssh remote. Mirror syncs and remote pushes then use a repository's stored ssh remotes with its owner's current access: they run when the owner is a server admin, and when the repository has no owning user, as a repository created by a user signed in with a certificate has. Other repositories' syncs and pushes to ssh remotes are skipped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "x-legacy-separator": ","
+        },
+        "max-timeout": {
+          "description": "The longest a connection may last. 0 means no limit.",
+          "$ref": "#/$defs/duration",
+          "default": "0",
+          "x-legacy-seconds": true
+        },
+        "idle-timeout": {
+          "description": "How long a connection may be idle before Gelato closes it. 0 means no limit.",
+          "$ref": "#/$defs/duration",
+          "default": "10m",
+          "x-legacy-seconds": true
+        }
+      }
+    },
+    "git": {
+      "description": "The configuration for the Git daemon.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns the Git daemon on or off.",
+          "type": "boolean",
+          "default": true
+        },
+        "listen-addr": {
+          "description": "The address on which the Git daemon listens, as `host:port`.",
+          "type": "string",
+          "default": ":9418"
+        },
+        "public-url": {
+          "description": "The public URL of the Git daemon, which Gelato shows in clone commands. It must be a `git` URL that names a host.",
+          "type": "string",
+          "default": "git://localhost"
+        },
+        "max-timeout": {
+          "description": "The longest a connection may last. 0 means no limit.",
+          "$ref": "#/$defs/duration",
+          "default": "0",
+          "x-legacy-seconds": true
+        },
+        "idle-timeout": {
+          "description": "How long a connection may be idle before Gelato closes it.",
+          "$ref": "#/$defs/duration",
+          "default": "3s",
+          "x-legacy-seconds": true
+        },
+        "max-connections": {
+          "description": "The maximum number of concurrent connections.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 32
+        }
+      }
+    },
+    "http": {
+      "description": "The configuration for the HTTP server.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns the HTTP server on or off.",
+          "type": "boolean",
+          "default": true
+        },
+        "listen-addr": {
+          "description": "The address on which the HTTP server listens, as `host:port`.",
+          "type": "string",
+          "default": ":23232"
+        },
+        "tls-key-path": {
+          "description": "The path to the TLS private key. The HTTP server serves TLS when this and `http.tls-cert-path` are set. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": "",
+          "x-legacy-blank": true
+        },
+        "tls-cert-path": {
+          "description": "The path to the TLS certificate. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": "",
+          "x-legacy-blank": true
+        },
+        "public-url": {
+          "description": "The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. It must be an `http` or `https` URL that names a host. Use `https://` when the server is behind TLS.",
+          "type": "string",
+          "default": "http://localhost:23232"
+        },
+        "cors": {
+          "description": "The cross-origin configuration for the HTTP server.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowed-headers": {
+              "description": "The request headers a cross-origin request may use.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "Accept",
+                "Accept-Language",
+                "Content-Language",
+                "Content-Type",
+                "Origin",
+                "X-Requested-With",
+                "User-Agent",
+                "Authorization",
+                "Access-Control-Request-Method",
+                "Access-Control-Allow-Origin"
+              ],
+              "x-legacy-separator": ","
+            },
+            "allowed-origins": {
+              "description": "The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Write each origin as a browser sends it: a lower-case scheme and host, and a port only if it is not the default, with no path or trailing slash. Gelato always allows the origin of `http.public-url` as well.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "http://localhost:23232"
+              ],
+              "x-legacy-separator": ","
+            },
+            "allowed-methods": {
+              "description": "The methods a cross-origin request may use.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "GET",
+                "HEAD",
+                "POST",
+                "PUT",
+                "OPTIONS"
+              ],
+              "x-legacy-separator": ","
+            }
+          }
+        }
+      }
+    },
+    "stats": {
+      "description": "The configuration for the stats server.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns the stats server, which serves Prometheus metrics at `/metrics`, on or off.",
+          "type": "boolean",
+          "default": true
+        },
+        "listen-addr": {
+          "description": "The address on which the stats server listens, as `host:port`.",
+          "type": "string",
+          "default": "localhost:23233"
+        }
+      }
+    },
+    "log": {
+      "description": "The logger configuration.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "description": "The format of the logs: `json`, `logfmt` or `text`.",
+          "type": "string",
+          "default": "text",
+          "enum": [
+            "json",
+            "logfmt",
+            "text"
+          ],
+          "x-legacy-ignore-case": true,
+          "x-legacy-empty": true
+        },
+        "time-format": {
+          "description": "The format of each log entry's time, as a Go time layout such as `2006-01-02 15:04:05`.",
+          "type": "string",
+          "default": "2006-01-02 15:04:05"
+        },
+        "path": {
+          "description": "The file Gelato appends its logs to, creating any missing parent directories. When it is empty, Gelato writes its logs to standard error. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "db": {
+      "description": "The database configuration.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "description": "The database driver: `sqlite` or `postgres`.",
+          "type": "string",
+          "default": "sqlite",
+          "enum": [
+            "sqlite",
+            "postgres"
+          ]
+        },
+        "data-source": {
+          "description": "The database data source name: a file path with options for SQLite, or a connection string for PostgreSQL. A relative SQLite path is resolved against the data path. Keep foreign keys turned on for SQLite. SQLite write transactions acquire the write lock at the start and use the configured busy timeout. Gelato treats an unset or deferred SQLite transaction lock mode as immediate. To keep a PostgreSQL password out of this setting, name a password file with `passfile` in the connection string.",
+          "type": "string",
+          "minLength": 1,
+          "default": "gelato.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+          "x-secret": true
+        }
+      }
+    },
+    "lfs": {
+      "description": "The configuration for Git LFS.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns Git LFS on or off.",
+          "type": "boolean",
+          "default": true
+        },
+        "ssh-enabled": {
+          "description": "Turns the Git LFS SSH transfer protocol on or off. It applies only while `lfs.enabled` is true.",
+          "type": "boolean",
+          "default": false
+        },
+        "max-object-bytes": {
+          "description": "The largest Git LFS object, in bytes, an upload over HTTP or SSH may store. A larger upload is refused, but an object already stored is still acknowledged. Imports and mirror syncs are not limited by it. `0` means the default, 1073741824 (1 GiB). With the `postgres` driver it can be at most 2147483647.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 1073741824
+        }
+      }
+    },
+    "jobs": {
+      "description": "The configuration for scheduled jobs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mirror-pull": {
+          "description": "The schedule of mirror pulls, as a cron expression such as `*/10 * * * *` or a descriptor such as `@every 10m`.",
+          "type": "string",
+          "default": "@every 10m"
+        }
+      }
+    },
+    "openbao": {
+      "description": "Configures SSH certificate trust.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Requires OpenBao-signed SSH certificates for SSH and NATS admin authentication. While it is true, Gelato refuses plain SSH public keys and keyboard-interactive login, and the SSH commands that manage users, keys and tokens are not available.",
+          "type": "boolean",
+          "default": false
+        },
+        "public-key-url": {
+          "description": "The full URL of the OpenBao SSH CA public key endpoint. It is required while `openbao.enabled` is true, and must use `https` unless `openbao.allow-insecure-http` is true.",
+          "type": "string",
+          "default": "https://openbao:8200/v1/ssh/public_key"
+        },
+        "additional-public-key-urls": {
+          "description": "Lists more OpenBao SSH CA public key endpoints, such as `https://openbao:8200/v1/ssh/issuer/<issuer>/public_key`, whose keys Gelato trusts alongside the key at `openbao.public-key-url`. Use it to keep trusting a CA's certificates while you rotate to another. Each URL follows the same rules as `openbao.public-key-url`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "allow-insecure-http": {
+          "description": "Permits an `http` URL in `openbao.public-key-url` and `openbao.additional-public-key-urls`. Use it only for a local demo or a trusted private network.",
+          "type": "boolean",
+          "default": false
+        },
+        "ca-cert-path": {
+          "description": "A PEM file of the certificate authorities Gelato trusts for the TLS certificate of the OpenBao server, in place of the system's. Set it when OpenBao's certificate comes from a private certificate authority. A relative path is resolved against the data path.",
+          "type": "string",
+          "default": ""
+        },
+        "poll-interval": {
+          "description": "How often Gelato fetches the CA public key again.",
+          "$ref": "#/$defs/duration",
+          "default": "1m"
+        },
+        "request-timeout": {
+          "description": "The timeout of each request to OpenBao. 0 means the default, 5s.",
+          "$ref": "#/$defs/duration",
+          "default": "5s"
+        }
+      }
+    },
+    "nats": {
+      "description": "Configures admin requests and event publishing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turns on NATS admin commands and repository events.",
+          "type": "boolean",
+          "default": false
+        },
+        "url": {
+          "description": "The URL of the NATS server, or several separated by commas. Each one names a host, and either all of them or none of them use WebSocket (`ws` or `wss`). It may hold credentials, as in `nats://<user>:<password>@<host>:4222`. Percent-encode special characters in them.",
+          "type": "string",
+          "default": "nats://localhost:4222",
+          "x-secret": true
+        },
+        "subject-prefix": {
+          "description": "The first part of every subject on which Gelato receives admin commands and publishes repository events.",
+          "type": "string",
+          "default": "gelato"
+        },
+        "admin-queue": {
+          "description": "The NATS queue group in which Gelato servers receive admin commands, so that one server handles each command. Each server in the group needs its own data path and database: one server uses a data path at a time.",
+          "type": "string",
+          "default": "gelato-admin"
+        },
+        "request-max-skew": {
+          "description": "How far an admin command's timestamp may be from the server's clock, in either direction. Gelato also refuses a repeated `requestId` within this time. It must be greater than zero while `nats.enabled` is true.",
+          "$ref": "#/$defs/duration",
+          "default": "5m"
+        }
+      }
+    },
+    "remote-push": {
+      "description": "Configures push-on-update behavior for imported repositories.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Pushes each ref update to an imported repository back to the repository's first remote: Gelato pushes the updated ref, or deletes it there, and forces the push for a mirror.",
+          "type": "boolean",
+          "default": false
+        },
+        "timeout": {
+          "description": "The longest each remote push may take, from checking the remote through waiting for a running mirror sync of the repository to the push itself. Gelato stops a push that takes longer. It must be greater than zero while `remote-push.enabled` is true.",
+          "$ref": "#/$defs/duration",
+          "default": "5m"
+        }
+      }
+    },
+    "remote-fetch": {
+      "description": "Configures fetches from other Git servers for imports and mirror syncs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout": {
+          "description": "The longest a repository import, or a mirror sync of one repository, may take, from checking the remotes, hostname lookups included, to fetching Git LFS objects. Gelato stops one that takes longer and removes what a stopped import created. Zero means the default, 10 minutes.",
+          "$ref": "#/$defs/duration",
+          "default": "10m"
+        }
+      }
+    },
+    "initial-admin-keys": {
+      "description": "The public keys of the server's administrators. Each entry is an SSH public key in authorized_keys format, or the path of a file that holds one. A relative path is resolved against the working directory. Gelato ignores entries it cannot read as a key.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "x-legacy-separator": "\n"
+    },
+    "debug": {
+      "description": "Turns on debug logging.",
+      "type": "boolean",
+      "default": false
+    },
+    "verbose": {
+      "description": "Adds verbose debug output. It applies only while `debug` is true.",
+      "type": "boolean",
+      "default": false
+    },
+    "no-color": {
+      "description": "Turns off colour in the terminal interface that the SSH server serves. When the `NO_COLOR` environment variable is set, also to an empty value, this is true whatever any other source says.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "duration": {
+      "description": "A length of time as numbers with units, such as `90s`, `5m` or `1h30m`. The units are `ns`, `us`, `ms`, `s`, `m` and `h`, and `0` needs none.",
+      "type": [
+        "string",
+        "integer"
+      ],
+      "minimum": 0,
+      "maximum": 0,
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
+    }
+  }
+}

@@ -39,19 +39,13 @@ var (
 		PersistentPostRunE: cmd.CloseDBContext,
 		RunE: func(c *cobra.Command, _ []string) error {
 			ctx := c.Context()
-			cfg := config.DefaultConfig()
-			if cfg.Exist() {
-				if err := cfg.ParseFile(); err != nil {
-					return fmt.Errorf("parse config file: %w", err)
-				}
-			} else {
-				if err := cfg.WriteConfig(); err != nil {
+			cfg := config.FromContext(ctx)
+			if cfg.File() == "" {
+				defaults := config.DefaultConfig()
+				defaults.DataPath = cfg.DataPath
+				if err := defaults.WriteConfig(); err != nil {
 					return fmt.Errorf("write config file: %w", err)
 				}
-			}
-
-			if err := cfg.ParseEnv(); err != nil {
-				return fmt.Errorf("parse environment variables: %w", err)
 			}
 
 			// Create custom hooks directory if it doesn't exist

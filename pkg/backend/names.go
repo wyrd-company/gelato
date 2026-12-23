@@ -29,7 +29,7 @@ const (
 	claimChange nameClaim = iota
 	// claimImport is held by an import from the moment it claims the name
 	// until it has finished or removed what it created, which can take as
-	// long as remote_fetch.timeout. Another operation on the name is
+	// long as remote-fetch.timeout. Another operation on the name is
 	// refused rather than kept waiting.
 	claimImport
 	// claimUse is held by an operation that writes to an existing

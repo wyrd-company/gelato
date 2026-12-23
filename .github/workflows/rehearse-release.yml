@@ -1,0 +1,89 @@
+# Runs the release chain's image and npm build and smoke actions on pull
+# requests, against a registry on the runner. It publishes nothing.
+name: Rehearse the release builds
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rehearse-release.yml"
+      - ".github/actions/**"
+      - ".intentional/config.yml"
+      - ".intentional/release-model.json"
+      - ".dockerignore"
+      - "Dockerfile"
+      - "packages/gelato-messages/**"
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Rehearse the image
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+        ports:
+          - "5000:5000"
+    env:
+      IMAGE: localhost:5000/wyrd-company/gelato
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/intentional-release/install
+
+      - id: version
+        run: echo "version=$(bash .github/actions/intentional-release/builds/version.sh gelato)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/build-image
+        with:
+          image: ${{ env.IMAGE }}
+          tag: candidate-${{ github.sha }}
+          version: ${{ steps.version.outputs.version }}
+          digest-file: ${{ runner.temp }}/digest
+
+      - id: digest
+        run: |
+          bash .github/actions/intentional-release/builds/stage-image.sh \
+            "$IMAGE" "candidate-$GITHUB_SHA" "$RUNNER_TEMP/digest" "$RUNNER_TEMP/staged"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/smoke-image
+        with:
+          image: ${{ env.IMAGE }}
+          digest: ${{ steps.digest.outputs.digest }}
+          image-ref: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
+          version: ${{ steps.version.outputs.version }}
+
+  npm:
+    name: Rehearse the npm package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/intentional-release/install
+
+      - id: version
+        run: |
+          echo "version=$(bash .github/actions/intentional-release/builds/version.sh gelato-messages)" >> "$GITHUB_OUTPUT"
+          mkdir "$RUNNER_TEMP/staged"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+
+      - uses: ./.github/actions/build-npm
+        with:
+          version: ${{ steps.version.outputs.version }}
+          output-directory: ${{ runner.temp }}/staged
+
+      - name: Install the packed tarball
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/actions/intentional-release/download/smoke-npm.sh

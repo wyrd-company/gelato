@@ -11,13 +11,13 @@ tasks:
     desc: Check TypeScript formatting, changing nothing
     deps: [install]
     cmds:
-      - npm exec --no -- prettier --check "src/**/*.ts"
+      - npm exec --no -- prettier --check "{src,test}/**/*.ts"
 
   format:
     desc: Format the TypeScript source files
     deps: [install]
     cmds:
-      - npm exec --no -- prettier --write {{if .CLI_ARGS_LIST}}{{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}{{else}}"src/**/*.ts"{{end}}
+      - npm exec --no -- prettier --write {{if .CLI_ARGS_LIST}}{{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}{{else}}"{src,test}/**/*.ts"{{end}}
 
   build:
     desc: Build and pack the npm package

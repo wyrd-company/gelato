@@ -1,11 +1,12 @@
-# The recorder for `task demo`. The VHS image brings VHS, ttyd, ffmpeg,
-# Chromium and the DejaVu Sans Mono font. This image adds the clients the
-# recording and the seed run: OpenSSH, Git and the OpenBao CLI. Every input is
-# pinned. Renovate updates the image and package pins, and the Debian snapshot
-# moves with the package pins.
+# The recorder for `task demo` adds OpenSSH, Git and the OpenBao CLI to the VHS image.
+# The Debian snapshot moves with the package pins.
 FROM openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908 AS openbao
 
-FROM ghcr.io/charmbracelet/vhs:v0.12.1@sha256:ea49a6a1c529be83153e88321892b5585964418f0b9055e8c1e0d732194234a3
+FROM ghcr.io/charmbracelet/vhs:v2.0.1@sha256:fa3ee7d3a83ff04336b62cb9071ba81ad6a8ef3f55942d15b3d3cc40252b961c
+
+# Use the pinned OpenBao image's CA bundle for the Debian snapshot's HTTPS endpoint.
+COPY --from=openbao /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 # The VHS image is Debian trixie. APT reads only the trixie archives as they
 # were at DEBIAN_SNAPSHOT on snapshot.debian.org, so the two clients and every

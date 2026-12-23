@@ -220,7 +220,7 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	}
 	remote := remotes[0]
 
-	// remote_push.timeout bounds the whole push: the check of the remote,
+	// remote-push.timeout bounds the whole push: the check of the remote,
 	// which looks its hostname up, the wait for a mirror sync and the push
 	// itself. At the limit the push's whole git process group is stopped,
 	// ssh included, so a remote that accepts the connection and then stalls
@@ -236,7 +236,7 @@ func (d *Backend) pushUpdatedRef(ctx context.Context, repo proto.Repository, arg
 	// otherwise.
 	stopped := func(err error, step string) error {
 		if errors.Is(pushCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("remote push: stopped at remote_push.timeout (%s) while %s: %w", d.cfg.RemotePush.Timeout, step, pushCtx.Err())
+			return fmt.Errorf("remote push: stopped at remote-push.timeout (%s) while %s: %w", d.cfg.RemotePush.Timeout, step, pushCtx.Err())
 		}
 		return err
 	}

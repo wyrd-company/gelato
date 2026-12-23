@@ -1,7 +1,7 @@
 # vi: set ft=conf
 
 # An import from a remote that accepts the connection and then stalls stops
-# at remote_fetch.timeout, returns an error saying so and leaves nothing
+# at remote-fetch.timeout, returns an error saying so and leaves nothing
 # behind.
 
 [windows] skip 'uses OpenSSH through git'

@@ -39,7 +39,7 @@ for await (const msg of sub) {
 }
 ```
 
-Set `servers` to your NATS server, and replace `gelato` with the server's [`nats.subject_prefix`](reference/configuration-reference.md#natssubject_prefix) if it has another. Run it:
+Set `servers` to your NATS server, and replace `gelato` with the server's [`nats.subject-prefix`](reference/configuration-reference.md#natssubject-prefix) if it has another. Run it:
 
 ```bash
 node watch-events.ts

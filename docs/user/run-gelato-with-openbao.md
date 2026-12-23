@@ -55,7 +55,7 @@ docker run --detach --name gelato --restart unless-stopped \
 
 `<host>` is the name people use to reach Gelato. Gelato shows the two public URLs in clone commands.
 
-The image keeps everything in `/gelato`: the repositories, the SQLite database, the server's SSH host key and the `config.yaml` it writes on first start. The ports it serves are:
+The image keeps everything in `/gelato`: the repositories, the SQLite database, the server's SSH host key and the `config.yml` it writes on first start. The ports it serves are:
 
 | Port | Service |
 | --- | --- |
@@ -64,13 +64,13 @@ The image keeps everything in `/gelato`: the repositories, the SQLite database, 
 | `9418` | The Git daemon, for anonymous reads |
 | `23233` | Prometheus metrics, on `localhost` inside the container unless `GELATO_STATS_LISTEN_ADDR` sets another address, such as `:23233` |
 
-Every setting has a `GELATO_` environment variable, listed in the [configuration reference](reference/configuration-reference.md). Gelato refuses an `http` URL for OpenBao unless [`openbao.allow_insecure_http`](reference/configuration-reference.md#openbaoallow_insecure_http) is true, which suits only a local test or a trusted private network.
+Every setting has a `GELATO_` environment variable, listed in the [configuration reference](reference/configuration-reference.md). [Configure Gelato](configure-gelato.md) shows how to use the configuration file and check your settings. Gelato refuses an `http` URL for OpenBao unless [`openbao.allow-insecure-http`](reference/configuration-reference.md#openbaoallow-insecure-http) is true, which suits only a local test or a trusted private network.
 
 Gelato trusts whichever keys OpenBao's endpoint returns, so it checks the connection strictly. It needs TLS 1.3, does not follow redirects, and refuses a URL with a user name or password in it. It reads at most 64 KiB, and refuses the whole answer if any line in it is not a plain SSH public key or a `#` comment. If a check fails, Gelato does not start. If one fails while Gelato is running, Gelato logs the error and keeps trusting the keys it already had.
 
 ### Trust a private certificate authority
 
-If OpenBao's TLS certificate comes from your own certificate authority, give Gelato that authority's certificate in a PEM file. Put the file in the data volume, or mount it, and set [`openbao.ca_cert_path`](reference/configuration-reference.md#openbaoca_cert_path) to its path. A relative path is resolved against `/gelato`:
+If OpenBao's TLS certificate comes from your own certificate authority, give Gelato that authority's certificate in a PEM file. Put the file in the data volume, or mount it, and set [`openbao.ca-cert-path`](reference/configuration-reference.md#openbaoca-cert-path) to its path. A relative path is resolved against `/gelato`:
 
 ```bash
   --volume /etc/ssl/openbao-ca.pem:/etc/gelato/openbao-ca.pem:ro \
@@ -106,7 +106,7 @@ If other services will send Gelato [admin commands](send-admin-commands.md) or f
   --env GELATO_NATS_URL=nats://<nats-host>:4222 \
 ```
 
-`<nats-host>` is your NATS server. Gelato then receives admin commands on `gelato.admin.repo.*` and publishes events under `gelato.events.`; [`nats.subject_prefix`](reference/configuration-reference.md#natssubject_prefix) changes the `gelato` part.
+`<nats-host>` is your NATS server. Gelato then receives admin commands on `gelato.admin.repo.*` and publishes events under `gelato.events.`; [`nats.subject-prefix`](reference/configuration-reference.md#natssubject-prefix) changes the `gelato` part.
 
 ## Sign a certificate for yourself
 
@@ -157,7 +157,7 @@ They save the certificate next to their private key, with the same name and `-ce
 
 ## Rotate the certificate authority
 
-OpenBao's `ssh/public_key` endpoint returns only the key of the default issuer. If you replace the default issuer, Gelato stops trusting the old key at its next successful poll, within [`openbao.poll_interval`](reference/configuration-reference.md#openbaopoll_interval), and refuses every certificate the old key signed, though they have not expired. To avoid that, list both issuers in [`openbao.additional_public_key_urls`](reference/configuration-reference.md#openbaoadditional_public_key_urls) while you rotate. Gelato trusts every key at `openbao.public_key_url` and at each of those URLs.
+OpenBao's `ssh/public_key` endpoint returns only the key of the default issuer. If you replace the default issuer, Gelato stops trusting the old key at its next successful poll, within [`openbao.poll-interval`](reference/configuration-reference.md#openbaopoll-interval), and refuses every certificate the old key signed, though they have not expired. To avoid that, list both issuers in [`openbao.additional-public-key-urls`](reference/configuration-reference.md#openbaoadditional-public-key-urls) while you rotate. Gelato trusts every key at `openbao.public-key-url` and at each of those URLs.
 
 Gelato reads its settings only when it starts. A container keeps the environment it was created with, so `docker restart` does not apply a changed `--env`. To change a setting, remove the container and run the `docker run` command from [Run the container](#run-the-container) again, with the same `gelato-data` volume and the changed `--env`:
 

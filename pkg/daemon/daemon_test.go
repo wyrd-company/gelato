@@ -2,8 +2,7 @@ package daemon
 
 import (
 	"context"
-	"fmt"
-	"log"
+	"errors"
 	"net"
 	"os"
 	"strings"
@@ -20,102 +19,91 @@ import (
 	"github.com/wyrd-company/gelato/pkg/store"
 	"github.com/wyrd-company/gelato/pkg/store/database"
 	"github.com/wyrd-company/gelato/pkg/test"
+	"github.com/wyrd-company/gelato/pkg/test/testdb"
 	_ "modernc.org/sqlite" // sqlite driver
 )
 
-var (
-	testDaemon  *GitDaemon
-	testBackend *backend.Backend
-	testDB      *db.DB
-	testData    string
-)
+func startTestDaemon(t *testing.T) (*GitDaemon, *db.DB) {
+	t.Helper()
 
-func TestMain(m *testing.M) {
-	tmp, err := os.MkdirTemp("", "soft-serve-test")
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer os.RemoveAll(tmp)
-	ctx := context.TODO()
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
 	cfg := config.DefaultConfig()
-	cfg.DataPath = tmp
+	if err := cfg.ParseEnv(); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Git.MaxConnections = 3
-	cfg.Git.MaxTimeout = 100
-	cfg.Git.IdleTimeout = 1
-	cfg.Git.ListenAddr = fmt.Sprintf(":%d", test.RandomPort())
-	if err := cfg.Validate(); err != nil {
-		log.Fatal(err)
-	}
-	ctx = config.WithContext(ctx, cfg)
-	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer dbx.Close() //nolint: errcheck
+	cfg.Git.MaxTimeout = 100 * time.Second
+	cfg.Git.IdleTimeout = time.Second
+	ctx := config.WithContext(t.Context(), cfg)
+	dbx := testdb.Open(ctx, t, cfg)
 	if err := migrate.Migrate(ctx, dbx); err != nil {
-		log.Fatal(err)
+		t.Fatal(err)
 	}
 	datastore := database.New(ctx, dbx)
 	ctx = store.WithContext(ctx, datastore)
 	be := backend.New(ctx, cfg, dbx, datastore)
-	testBackend = be
-	testDB = dbx
-	testData = tmp
 	ctx = backend.WithContext(ctx, be)
+
+	// Keep the socket bound from port allocation through serving.
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Git.ListenAddr = listener.Addr().String()
 	d, err := NewGitDaemon(ctx)
 	if err != nil {
-		log.Fatal(err)
+		_ = listener.Close()
+		t.Fatal(err)
 	}
-	testDaemon = d
-	go d.ListenAndServe() //nolint:errcheck
-	code := m.Run()
-	os.Unsetenv("SOFT_SERVE_DATA_PATH")
-	os.Unsetenv("SOFT_SERVE_GIT_MAX_CONNECTIONS")
-	os.Unsetenv("SOFT_SERVE_GIT_MAX_TIMEOUT")
-	os.Unsetenv("SOFT_SERVE_GIT_IDLE_TIMEOUT")
-	os.Unsetenv("SOFT_SERVE_GIT_LISTEN_ADDR")
-	_ = d.Close()
-	_ = dbx.Close()
-	os.Exit(code)
+	served := make(chan error, 1)
+	go func() { served <- d.Serve(listener) }()
+	t.Cleanup(func() {
+		// Stop the accept loop before waiting for its handlers to finish.
+		_ = listener.Close()
+		if err := <-served; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("serve daemon: %v", err)
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := d.Shutdown(shutdownCtx); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("shut down daemon: %v", err)
+		}
+	})
+	return d, dbx
 }
 
 func TestIdleTimeout(t *testing.T) {
-	var err error
-	var c net.Conn
-	var tries int
+	d, _ := startTestDaemon(t)
 	var dialer net.Dialer
-	for {
-		c, err = dialer.DialContext(t.Context(), "tcp", testDaemon.addr)
-		if err != nil && tries >= 3 {
-			t.Fatalf("failed to connect to daemon after %d tries: %v", tries, err)
-		}
-		tries++
-		if testDaemon.conns.Size() != 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	c, err := dialer.DialContext(t.Context(), "tcp", d.addr)
+	if err != nil {
+		t.Fatalf("failed to connect to daemon: %v", err)
 	}
-	time.Sleep(2 * time.Second)
+	defer c.Close() //nolint:errcheck
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	_, err = readPktline(c)
-	if err == nil {
-		t.Errorf("expected error, got nil")
+	if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("expected the daemon to end the idle connection, got %v", err)
 	}
 }
 
 // requestUploadPack asks the daemon for a repository and returns the first
 // line of its answer, or the error it sent.
-func requestUploadPack(t *testing.T, repo string) string {
+func requestUploadPack(t *testing.T, d *GitDaemon, repo string) string {
 	t.Helper()
 	// The test daemon takes few connections at once; wait until those of
 	// earlier requests are closed.
-	for deadline := time.Now().Add(5 * time.Second); testDaemon.conns.Size() > 0; {
+	for deadline := time.Now().Add(5 * time.Second); d.conns.Size() > 0; {
 		if time.Now().After(deadline) {
-			t.Fatalf("the daemon still has %d connections", testDaemon.conns.Size())
+			t.Fatalf("the daemon still has %d connections", d.conns.Size())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	var dialer net.Dialer
-	c, err := dialer.DialContext(t.Context(), "tcp", testDaemon.addr)
+	c, err := dialer.DialContext(t.Context(), "tcp", d.addr)
 	if err != nil {
 		t.Fatalf("failed to connect to daemon: %v", err)
 	}
@@ -133,25 +121,26 @@ func requestUploadPack(t *testing.T, repo string) string {
 // The daemon's callers are anonymous: a missing repository and a private one
 // get the same answer, and a public one is served.
 func TestInvalidRepo(t *testing.T) {
+	d, _ := startTestDaemon(t)
 	ctx := t.Context()
-	owner, err := testBackend.CreateUser(ctx, "owner", proto.UserOptions{})
+	owner, err := d.be.CreateUser(ctx, "owner", proto.UserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, private := range map[string]bool{"private": true, "public": false} {
-		if _, err := testBackend.CreateRepository(ctx, name, owner, proto.RepositoryOptions{Private: private}); err != nil {
+		if _, err := d.be.CreateRepository(ctx, name, owner, proto.RepositoryOptions{Private: private}); err != nil {
 			t.Fatalf("create %s repository: %v", name, err)
 		}
 	}
 
 	want := git.ErrNotAuthed.Error()
 	for _, repo := range []string{"test", "private", "../escape", "private/../private"} {
-		if got := requestUploadPack(t, repo); got != want {
+		if got := requestUploadPack(t, d, repo); got != want {
 			t.Errorf("%s: got %q, want %q", repo, got, want)
 		}
 	}
 
-	if got := requestUploadPack(t, "public"); got == want || got == git.ErrInvalidRepo.Error() {
+	if got := requestUploadPack(t, d, "public"); got == want || got == git.ErrInvalidRepo.Error() {
 		t.Errorf("public repository refused: %q", got)
 	}
 }
@@ -170,28 +159,29 @@ func readPktline(c net.Conn) (string, error) {
 // that directory's name is refused, as for a repository that does not exist,
 // while "dshared" is served under its names.
 func TestDaemonServesTheRepositoryDecidedFor(t *testing.T) {
+	d, dbx := startTestDaemon(t)
 	ctx := t.Context()
-	owner, err := testBackend.CreateUser(ctx, "downer", proto.UserOptions{})
+	owner, err := d.be.CreateUser(ctx, "downer", proto.UserOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testBackend.CreateRepository(ctx, "dshared", owner, proto.RepositoryOptions{}); err != nil {
+	if _, err := d.be.CreateRepository(ctx, "dshared", owner, proto.RepositoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testBackend.CreateRepository(ctx, "dsecond", owner, proto.RepositoryOptions{Private: true}); err != nil {
+	if _, err := d.be.CreateRepository(ctx, "dsecond", owner, proto.RepositoryOptions{Private: true}); err != nil {
 		t.Fatal(err)
 	}
-	test.StoreRepositoryUnder(t, ctx, testDB, testData, "dsecond", "dshared.git", "dshared.git.git")
+	test.StoreRepositoryUnder(t, ctx, dbx, d.cfg.DataPath, "dsecond", "dshared.git", "dshared.git.git")
 
 	// requestUploadPack asks for "/NAME.git".
 	want := git.ErrNotAuthed.Error()
 	for _, repo := range []string{"dshared", "/dshared"} {
-		if got := requestUploadPack(t, repo); got == want || got == git.ErrInvalidRepo.Error() {
+		if got := requestUploadPack(t, d, repo); got == want || got == git.ErrInvalidRepo.Error() {
 			t.Errorf("%s.git: refused with %q, want it served", repo, got)
 		}
 	}
 	for _, repo := range []string{"dshared.git", "/dshared.git", "dshared.git.git"} {
-		if got := requestUploadPack(t, repo); got != want {
+		if got := requestUploadPack(t, d, repo); got != want {
 			t.Errorf("%s.git: got %q, want %q", repo, got, want)
 		}
 	}

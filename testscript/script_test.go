@@ -73,7 +73,30 @@ func TestMain(m *testing.M) {
 }
 
 func TestScript(t *testing.T) {
-	runScripts(t, "./testdata", nil)
+	root := t.TempDir()
+	repo := filepath.Join(root, "source.git")
+	test.CommitFilesToBareRepository(t, repo, map[string]string{
+		".gitignore": "build/\n",
+		"README.md":  "# Wizard Tutorial\n",
+	})
+	commit := test.CommitToBareRepository(t, repo, "CHANGELOG", "Initial changelog\n")
+	stamp := strings.TrimSpace(test.RunGit(t, repo, "show", "-s", "--format=%ct", commit))
+	seconds, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dumb Git HTTP serves the bare repository and its generated ref index.
+	test.RunGit(t, repo, "update-server-info")
+	fixture := httptest.NewServer(http.FileServer(http.Dir(root)))
+	t.Cleanup(fixture.Close)
+	runScripts(t, "./testdata", func(e *testscript.Env) error {
+		e.Setenv("GELATO_TEST_GIT_HTTP_PORT", strconv.Itoa(fixture.Listener.Addr().(*net.TCPAddr).Port))
+		e.Setenv("GIT_FIXTURE_URL", fixture.URL+"/source.git")
+		e.Setenv("GIT_FIXTURE_COMMIT", commit)
+		e.Setenv("GIT_FIXTURE_DATE", time.Unix(seconds, 0).UTC().Format(time.UnixDate))
+		return nil
+	})
 }
 
 func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
@@ -160,6 +183,12 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 		UpdateScripts:       *update,
 		ContinueOnError:     *keepGoing,
 		RequireExplicitExec: true,
+		Condition: func(name string) (bool, error) {
+			if name == "github-import" {
+				return os.Getenv("GELATO_TEST_GITHUB_IMPORT") == "1", nil
+			}
+			return false, fmt.Errorf("unknown condition %q", name)
+		},
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"expect-event":           cmdExpectEvent,
 			"soft":                   cmdSoft("admin", admin1.Signer()),
@@ -243,19 +272,6 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			e.Setenv("SOFT_SERVE_TESTRUN", "1")
 			e.Setenv("SOFT_SERVE_TEST_READY_DIR", data)
 
-			// This will disable the default lipgloss renderer colors
-			e.Setenv("SOFT_SERVE_NO_COLOR", "1")
-
-			// Soft Serve debug environment variables
-			for _, env := range []string{
-				"SOFT_SERVE_DEBUG",
-				"SOFT_SERVE_VERBOSE",
-			} {
-				if v, ok := os.LookupEnv(env); ok {
-					e.Setenv(env, v)
-				}
-			}
-
 			// TODO: test different configs
 			cfg := config.DefaultConfig()
 			cfg.DataPath = data
@@ -268,8 +284,9 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			cfg.HTTP.PublicURL = "http://" + httpListen
 			cfg.Stats.ListenAddr = statsListen
 			cfg.LFS.Enabled = true
+			cfg.NoColor = true
 
-			// Parse os SOFT_SERVE environment variables
+			// Parse os GELATO environment variables
 			if err := cfg.ParseEnv(); err != nil {
 				return err
 			}
@@ -291,8 +308,13 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 				if len(parts) != 2 {
 					e.T().Fatal("invalid environment variable", env)
 				}
-				e.Setenv(parts[0], parts[1])
+				// Environ tells a hook to read no file; the server reads its own.
+				if parts[0] != "GELATO_CONFIG" {
+					e.Setenv(parts[0], parts[1])
+				}
 			}
+			// Environ gives a hook a log file; the server logs to stderr.
+			e.Setenv("GELATO_LOG_PATH", "")
 
 			if setup != nil {
 				return setup(e)
@@ -607,11 +629,11 @@ func cmdStoreRepo(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: storerepo NAME STORED DIR")
 	}
 	cfg := config.DefaultConfig()
-	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
-	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+	cfg.DataPath = ts.Getenv("GELATO_DATA_PATH")
+	if v := ts.Getenv("GELATO_DB_DRIVER"); v != "" {
 		cfg.DB.Driver = v
 	}
-	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+	if v := ts.Getenv("GELATO_DB_DATA_SOURCE"); v != "" {
 		cfg.DB.DataSource = v
 	}
 	ts.Check(cfg.Validate())
@@ -639,11 +661,11 @@ func cmdStoredRepo(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: [!] storedrepo NAME")
 	}
 	cfg := config.DefaultConfig()
-	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
-	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+	cfg.DataPath = ts.Getenv("GELATO_DATA_PATH")
+	if v := ts.Getenv("GELATO_DB_DRIVER"); v != "" {
 		cfg.DB.Driver = v
 	}
-	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+	if v := ts.Getenv("GELATO_DB_DATA_SOURCE"); v != "" {
 		cfg.DB.DataSource = v
 	}
 	ts.Check(cfg.Validate())

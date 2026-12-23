@@ -34,9 +34,11 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 ```tree
 .
 ├── cmd/soft/                   # Builds the gelato binary, including the serve, browse, and hook commands
+├── docs/decisions/             # Decision records
+├── docs/specifications/        # Specifications and their definitions; the server embeds the configuration schema
 ├── docs/user/reference/        # Generated reference pages and message definition copies; never edit by hand
 ├── git/                        # Repository and Git object helpers shared across the server
-├── internal/docgen/            # Generates docs/user/reference/ from the commands, configuration and messages
+├── internal/docgen/            # Generates docs/user/reference/ from the commands, configuration schema and messages
 ├── pkg/
 │   ├── backend/hooks.go        # Receive hooks and remote pushes
 │   ├── certauth/               # OpenBao trust and certificate principal interpretation
@@ -49,10 +51,12 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 └── testscript/                 # End-to-end scripts exercising the gelato binary
 ```
 
-- Check Go and TypeScript message definitions against each other when either changes. CI checks each package separately.
+- Check Go and TypeScript message definitions against each other when either changes. The tests compare them only for repository events, through `packages/gelato-messages/testdata/repository-events.json`: the Go test checks the file against Gelato's encoder, and the TypeScript test decodes it.
+- Add or change a setting in both `docs/specifications/configuration.schema.v1.json` and `pkg/config/config.go`. The template in `pkg/config/file.go` writes the first `config.yml`; update it when it holds the setting.
 - Run `task docs:generate` after changing a command, a flag, a setting, a message definition or their doc comments, and commit the result. `task check` fails until the reference matches the source.
 - Start the server locally with `task dev`.
-- Never run `go test` on a shared workspace host. `task test` and `task check` run the Go tests, on SQLite and PostgreSQL 17, in containers on a private network, and clean up after themselves; hosted CI sets `GELATO_TEST_HOST=1` to run them directly. For a package, `-run` or `-count`, run `task test:container -- ./pkg/git -run X -count=5`. See [Run the Go tests in a container](CONTRIBUTING.md#run-the-go-tests-in-a-container).
-- Run the same checks as CI with `task check`. Use `task --list` to see the available tasks.
+- Never edit the release chain files listed in `.toha.json` by hand. Apply the template again, as [Change the release workflows](CONTRIBUTING.md#change-the-release-workflows) describes. `.github/actions/intentional/action.yml` holds the Intentional CLI pin, which Renovate moves.
+- Never run `go test` on a shared workspace host. `task test` and `task check` run the SQLite and PostgreSQL 17 suites in containers on a private network and clean up after themselves. Hosted CI sets `GELATO_TEST_HOST=1` to run the SQLite suite directly and runs the PostgreSQL 17 suite in a separate job. For a package, `-run` or `-count`, run `task test:container -- ./pkg/git -run X -count=5`. See [Run the Go tests in a container](CONTRIBUTING.md#run-the-go-tests-in-a-container).
+- Run the `ci` workflow checks locally with `task check`. Use `task --list` to see the available tasks.
 - When updating `golang.org/x/vuln` (govulncheck), assess the upstream tag history and changes when release notes are unavailable; the project has not consistently published release notes. Make the update decision from that evidence without requiring release notes for this dependency.
 - `github.com/charmbracelet/x/ansi` does not publish release notes. Review the changes between the upstream version tags and use that comparison to decide whether to accept the update.

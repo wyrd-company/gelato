@@ -24,10 +24,10 @@ func NewLogger(cfg *config.Config) (*log.Logger, *os.File, error) {
 	})
 
 	switch {
-	case config.IsVerbose():
+	case cfg.IsVerbose():
 		logger.SetReportCaller(true)
 		fallthrough
-	case config.IsDebug():
+	case cfg.IsDebug():
 		logger.SetLevel(log.DebugLevel)
 	}
 

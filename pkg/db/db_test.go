@@ -74,3 +74,17 @@ func TestOpenSQLiteDataSources(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenDoesNotRepeatThePassword checks the error for a data source that the
+// driver cannot read.
+func TestOpenDoesNotRepeatThePassword(t *testing.T) {
+	for _, dsn := range []string{"postgres://gelato:s3cret@db:54x2/gelato", "host=db password=a s3cret user=gelato"} {
+		_, err := Open(context.Background(), "postgres", dsn)
+		if err == nil {
+			t.Fatal("Open() accepted the data source")
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("a password in %q", err)
+		}
+	}
+}

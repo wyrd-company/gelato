@@ -48,7 +48,7 @@ var (
 	// server: an anonymous caller or a certificate identity. A lock belongs to
 	// a stored user.
 	errNoLockOwner = fmt.Errorf("%w: locks need a user account on this server", transfer.ErrForbidden)
-	// errTooLarge refuses an object larger than lfs.max_object_bytes.
+	// errTooLarge refuses an object larger than lfs.max-object-bytes.
 	errTooLarge = fmt.Errorf("%w: object is larger than this server accepts", transfer.ErrForbidden)
 )
 

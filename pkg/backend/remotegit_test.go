@@ -103,7 +103,7 @@ func TestRunRemoteGitStopsTheWholeCommand(t *testing.T) {
 
 // TestImportRepositoryStopsAtTheTimeLimit checks that an import from a
 // remote that accepts the connection and then stalls stops at
-// remote_fetch.timeout, returns an error saying so, and leaves nothing
+// remote-fetch.timeout, returns an error saying so, and leaves nothing
 // behind: no repository, no directory and no process still connected to the
 // remote. Importers of both kinds are checked, server admins and, with the
 // remote's host allowed, users who are not.
@@ -124,7 +124,7 @@ func TestImportRepositoryStopsAtTheTimeLimit(t *testing.T) {
 
 	be, cfg := newImportBackend(t)
 	if got := cfg.RemoteFetch.Limit(); got != 2*time.Second {
-		t.Fatalf("remote_fetch.timeout = %s, want 2s", got)
+		t.Fatalf("remote-fetch.timeout = %s, want 2s", got)
 	}
 	for _, admin := range []bool{true, false} {
 		for kind, user := range importers(t, be, admin) {
@@ -189,7 +189,7 @@ func stallLFS(t *testing.T) (build func(lfs.Endpoint) lfs.Client, requests func(
 // TestImportRepositoryLFSFetchStopsAtTheTimeLimit checks that the time limit
 // covers an import's LFS fetch too: an import whose clone succeeds but whose
 // LFS server accepts the request and then stalls stops at
-// remote_fetch.timeout and leaves no repository, directory or LFS storage
+// remote-fetch.timeout and leaves no repository, directory or LFS storage
 // behind, for a database admin and a certificate admin.
 func TestImportRepositoryLFSFetchStopsAtTheTimeLimit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
@@ -267,7 +267,7 @@ func stallLookups(t *testing.T) func() int {
 
 // TestImportRepositoryTimeLimitCoversRemoteChecks checks that the time limit
 // starts before the import checks its remote and LFS endpoint: an import
-// whose hostname lookup never answers stops at remote_fetch.timeout with the
+// whose hostname lookup never answers stops at remote-fetch.timeout with the
 // timeout error and leaves nothing behind, for importers of both kinds,
 // admins and not.
 func TestImportRepositoryTimeLimitCoversRemoteChecks(t *testing.T) {

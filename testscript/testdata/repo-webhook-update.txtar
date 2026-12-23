@@ -1,0 +1,29 @@
+# vi: set ft=conf
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft repo create hooked
+soft repo webhook create hooked https://93.184.216.34/original -e push
+
+soft repo webhook update hooked 1 --url https://93.184.216.34/updated
+soft repo webhook list hooked
+stdout 'https://93\.184\.216\.34/updated *│push *│true'
+
+soft repo webhook update hooked 1 --secret updated-test-secret
+soft repo webhook update hooked 1 --content-type form
+
+soft repo webhook update hooked 1 --active false
+soft repo webhook list hooked
+stdout '/updated *│push *│false'
+
+soft repo webhook update hooked 1 -e push -e branch_tag_create
+soft repo webhook list hooked
+stdout '/updated *│(push,branch_tag_create|branch_tag_create,push) *│false'
+
+soft repo webhook update hooked 1 -e push
+soft repo webhook list hooked
+stdout '/updated *│push *│false'
+
+[windows] stopserver
+[windows] ! stderr .

@@ -3,7 +3,7 @@
 [windows] dos2unix err1.txt err2.txt err3.txt errauth.txt errrepo.txt download-bad-oid.pkt upload-bad-oid.pkt write.pkt check.pkt locks.pkt unlock.pkt
 
 # enable ssh lfs transfer
-env SOFT_SERVE_LFS_SSH_ENABLED=true
+env GELATO_LFS_SSH_ENABLED=true
 # start soft serve
 exec soft serve &
 # wait for SSH server to start

@@ -8,7 +8,7 @@
 env GELATO_OPENBAO_ENABLED=true
 env GELATO_OPENBAO_PUBLIC_KEY_URL=$OPENBAO_PUBLIC_KEY_URL
 env GELATO_OPENBAO_ALLOW_INSECURE_HTTP=true
-env SOFT_SERVE_LFS_SSH_ENABLED=true
+env GELATO_LFS_SSH_ENABLED=true
 exec soft serve &
 # wait for SSH server to start
 ensureserverrunning SSH_PORT

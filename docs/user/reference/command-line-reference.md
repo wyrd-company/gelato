@@ -21,10 +21,65 @@ gelato <command>
 | --- | --- |
 | `admin` | Administrate the server. |
 | `browse` | Browse a repository. |
+| `config` | Check and print the configuration. |
 | `serve` | Start the server. |
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
+| `-c`, `--config` | string | none | Read the configuration from this file (default config.yml in the data path). Applies to the subcommands too. |
+| `--data-path` | string | `data` | The directory where Gelato stores its data. Applies to the subcommands too. |
+| `--db-driver` | string | `sqlite` | The database driver: `sqlite` or `postgres`. Applies to the subcommands too. |
+| `--debug` | boolean | `false` | Turns on debug logging. Applies to the subcommands too. |
+| `--git-enabled` | boolean | `true` | Turns the Git daemon on or off. Applies to the subcommands too. |
+| `--git-idle-timeout` | duration | `3s` | How long a connection may be idle before Gelato closes it. Applies to the subcommands too. |
+| `--git-listen-addr` | string | `:9418` | The address on which the Git daemon listens, as `host:port`. Applies to the subcommands too. |
+| `--git-max-connections` | integer | `32` | The maximum number of concurrent connections. Applies to the subcommands too. |
+| `--git-max-timeout` | duration | `0` | The longest a connection may last. Applies to the subcommands too. |
+| `--git-public-url` | string | `git://localhost` | The public URL of the Git daemon, which Gelato shows in clone commands. Applies to the subcommands too. |
+| `--http-cors-allowed-headers` | JSON array of strings | `["Accept","Accept-Language","Content-Language","Content-Type","Origin","X-Requested-With","User-Agent","Authorization","Access-Control-Request-Method","Access-Control-Allow-Origin"]` | The request headers a cross-origin request may use. Applies to the subcommands too. |
+| `--http-cors-allowed-methods` | JSON array of strings | `["GET","HEAD","POST","PUT","OPTIONS"]` | The methods a cross-origin request may use. Applies to the subcommands too. |
+| `--http-cors-allowed-origins` | JSON array of strings | `["http://localhost:23232"]` | The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Applies to the subcommands too. |
+| `--http-enabled` | boolean | `true` | Turns the HTTP server on or off. Applies to the subcommands too. |
+| `--http-listen-addr` | string | `:23232` | The address on which the HTTP server listens, as `host:port`. Applies to the subcommands too. |
+| `--http-public-url` | string | `http://localhost:23232` | The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. Applies to the subcommands too. |
+| `--http-tls-cert-path` | string | none | The path to the TLS certificate. Applies to the subcommands too. |
+| `--http-tls-key-path` | string | none | The path to the TLS private key. Applies to the subcommands too. |
+| `--initial-admin-keys` | JSON array of strings | none | The public keys of the server's administrators. Applies to the subcommands too. |
+| `--jobs-mirror-pull` | string | `@every 10m` | The schedule of mirror pulls, as a cron expression such as `*/10 * * * *` or a descriptor such as `@every 10m`. Applies to the subcommands too. |
+| `--lfs-enabled` | boolean | `true` | Turns Git LFS on or off. Applies to the subcommands too. |
+| `--lfs-max-object-bytes` | integer | `1073741824` | The largest Git LFS object, in bytes, an upload over HTTP or SSH may store. Applies to the subcommands too. |
+| `--lfs-ssh-enabled` | boolean | `false` | Turns the Git LFS SSH transfer protocol on or off. Applies to the subcommands too. |
+| `--log-format` | string | `text` | The format of the logs: `json`, `logfmt` or `text`. Applies to the subcommands too. |
+| `--log-path` | string | none | The file Gelato appends its logs to, creating any missing parent directories. Applies to the subcommands too. |
+| `--log-time-format` | string | `2006-01-02 15:04:05` | The format of each log entry's time, as a Go time layout such as `2006-01-02 15:04:05`. Applies to the subcommands too. |
+| `--name` | string | `Gelato` | The name of the server, which its interfaces show. Applies to the subcommands too. |
+| `--nats-admin-queue` | string | `gelato-admin` | The NATS queue group in which Gelato servers receive admin commands, so that one server handles each command. Applies to the subcommands too. |
+| `--nats-enabled` | boolean | `false` | Turns on NATS admin commands and repository events. Applies to the subcommands too. |
+| `--nats-request-max-skew` | duration | `5m` | How far an admin command's timestamp may be from the server's clock, in either direction. Applies to the subcommands too. |
+| `--nats-subject-prefix` | string | `gelato` | The first part of every subject on which Gelato receives admin commands and publishes repository events. Applies to the subcommands too. |
+| `--no-color` | boolean | `false` | Turns off colour in the terminal interface that the SSH server serves. Applies to the subcommands too. |
+| `--openbao-additional-public-key-urls` | JSON array of strings | none | Lists more OpenBao SSH CA public key endpoints, such as `https://openbao:8200/v1/ssh/issuer/<issuer>/public_key`, whose keys Gelato trusts alongside the key at `openbao.public-key-url`. Applies to the subcommands too. |
+| `--openbao-allow-insecure-http` | boolean | `false` | Permits an `http` URL in `openbao.public-key-url` and `openbao.additional-public-key-urls`. Applies to the subcommands too. |
+| `--openbao-ca-cert-path` | string | none | A PEM file of the certificate authorities Gelato trusts for the TLS certificate of the OpenBao server, in place of the system's. Applies to the subcommands too. |
+| `--openbao-enabled` | boolean | `false` | Requires OpenBao-signed SSH certificates for SSH and NATS admin authentication. Applies to the subcommands too. |
+| `--openbao-poll-interval` | duration | `1m` | How often Gelato fetches the CA public key again. Applies to the subcommands too. |
+| `--openbao-public-key-url` | string | `https://openbao:8200/v1/ssh/public_key` | The full URL of the OpenBao SSH CA public key endpoint. Applies to the subcommands too. |
+| `--openbao-request-timeout` | duration | `5s` | The timeout of each request to OpenBao. Applies to the subcommands too. |
+| `--remote-fetch-timeout` | duration | `10m` | The longest a repository import, or a mirror sync of one repository, may take, from checking the remotes, hostname lookups included, to fetching Git LFS objects. Applies to the subcommands too. |
+| `--remote-push-enabled` | boolean | `false` | Pushes each ref update to an imported repository back to the repository's first remote: Gelato pushes the updated ref, or deletes it there, and forces the push for a mirror. Applies to the subcommands too. |
+| `--remote-push-timeout` | duration | `5m` | The longest each remote push may take, from checking the remote through waiting for a running mirror sync of the repository to the push itself. Applies to the subcommands too. |
+| `--ssh-client-allowed-hosts` | JSON array of strings | none | Lists the ssh hosts repositories may be imported from, mirrored from or pushed to. Applies to the subcommands too. |
+| `--ssh-client-key-path` | string | `ssh/gelato_client_ed25519` | The path to the private key Gelato uses to authenticate to SSH remotes. Applies to the subcommands too. |
+| `--ssh-client-strict-host-key-checking` | string | `accept-new` | The `StrictHostKeyChecking` value the server's ssh client uses when it imports from, syncs or pushes to an ssh remote: `accept-new` (record a host key on first contact, refuse a changed one) or `yes` (only hosts already in `known_hosts`). Applies to the subcommands too. |
+| `--ssh-enabled` | boolean | `true` | Turns the SSH server on or off. Applies to the subcommands too. |
+| `--ssh-idle-timeout` | duration | `10m` | How long a connection may be idle before Gelato closes it. Applies to the subcommands too. |
+| `--ssh-key-path` | string | `ssh/gelato_host_ed25519` | The path to the SSH server's private host key. Applies to the subcommands too. |
+| `--ssh-listen-addr` | string | `:23231` | The address on which the SSH server listens, as `host:port`. Applies to the subcommands too. |
+| `--ssh-max-timeout` | duration | `0` | The longest a connection may last. Applies to the subcommands too. |
+| `--ssh-public-url` | string | `ssh://localhost:23231` | The public URL of the SSH server, which Gelato shows in clone commands and help. Applies to the subcommands too. |
+| `--stats-enabled` | boolean | `true` | Turns the stats server, which serves Prometheus metrics at `/metrics`, on or off. Applies to the subcommands too. |
+| `--stats-listen-addr` | string | `localhost:23233` | The address on which the stats server listens, as `host:port`. Applies to the subcommands too. |
+| `--verbose` | boolean | `false` | Adds verbose debug output. Applies to the subcommands too. |
 | `-v`, `--version` | boolean | `false` | Version for gelato. |
 
 ## `gelato admin`
@@ -46,7 +101,7 @@ gelato admin <command>
 Migrate the database to the latest version.
 
 ```text
-gelato admin migrate
+gelato admin migrate [flags]
 ```
 
 ## `gelato admin rollback`
@@ -54,7 +109,7 @@ gelato admin migrate
 Rollback the database to the previous version.
 
 ```text
-gelato admin rollback
+gelato admin rollback [flags]
 ```
 
 ## `gelato admin sync-hooks`
@@ -62,7 +117,7 @@ gelato admin rollback
 Update repository hooks.
 
 ```text
-gelato admin sync-hooks
+gelato admin sync-hooks [flags]
 ```
 
 ## `gelato browse`
@@ -70,7 +125,36 @@ gelato admin sync-hooks
 Browse a repository in a terminal interface: the Git repository at PATH, or in the current directory.
 
 ```text
-gelato browse [PATH]
+gelato browse [PATH] [flags]
+```
+
+## `gelato config`
+
+Check and print the configuration.
+
+```text
+gelato config <command>
+```
+
+| Command | Description |
+| --- | --- |
+| `show` | Print the settings in effect. |
+| `validate` | Check the configuration. |
+
+## `gelato config show`
+
+Print the settings in effect as a configuration file, with the source of each one in a comment. A value that may hold a password is printed as `<redacted>`.
+
+```text
+gelato config show [flags]
+```
+
+## `gelato config validate`
+
+Check the configuration file, environment variables and flags, and report every problem. It exits with an error when there is one.
+
+```text
+gelato config validate [flags]
 ```
 
 ## `gelato serve`

@@ -211,7 +211,7 @@ func (p *renameHolder) PublishRepositoryEvent(_ context.Context, event messages.
 }
 
 // TestImportTimeLimitCoversWaitingForItsName checks that an import waiting
-// for a rename of its name to finish stops at remote_fetch.timeout, with the
+// for a rename of its name to finish stops at remote-fetch.timeout, with the
 // timeout error, while the rename is still running; and leaves the rename's
 // result alone. Database and certificate admins are checked.
 func TestImportTimeLimitCoversWaitingForItsName(t *testing.T) {

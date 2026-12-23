@@ -405,7 +405,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// TestLFSUploadSizeLimit checks lfs.max_object_bytes over HTTP: an upload
+// TestLFSUploadSizeLimit checks lfs.max-object-bytes over HTTP: an upload
 // batch answers 413 for a larger object and offers an upload for one at the
 // limit, and a basic upload of a larger object answers 413 and stores
 // nothing, reading no more than one byte past the limit when the request
@@ -578,7 +578,7 @@ func TestLFSUploadsWithConcurrentLockWrites(t *testing.T) {
 	}
 }
 
-// TestLFSBasicUploadAtLargestLimit checks that with lfs.max_object_bytes at
+// TestLFSBasicUploadAtLargestLimit checks that with lfs.max-object-bytes at
 // the largest value SQLite accepts, a basic upload with no Content-Length
 // stores a matching object.
 func TestLFSBasicUploadAtLargestLimit(t *testing.T) {
@@ -599,7 +599,7 @@ func TestLFSBasicUploadAtLargestLimit(t *testing.T) {
 }
 
 // TestLFSUploadSizeLimitAcknowledgesStoredObjects checks that an object
-// already stored is acknowledged after lfs.max_object_bytes is lowered below
+// already stored is acknowledged after lfs.max-object-bytes is lowered below
 // its size: an upload batch asks for no transfer and reports no error, and
 // a basic upload of it succeeds. An object that is not stored is still
 // refused.

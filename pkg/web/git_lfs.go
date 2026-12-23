@@ -412,7 +412,7 @@ func serviceLfsBasicUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // errObjectTooLarge is the message for an object larger than
-// lfs.max_object_bytes.
+// lfs.max-object-bytes.
 const errObjectTooLarge = "object is larger than this server accepts"
 
 // uploadBody keeps the first error reading an upload's body, so an upload

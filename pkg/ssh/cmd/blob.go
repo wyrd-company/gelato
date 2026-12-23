@@ -2,11 +2,11 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 	"github.com/wyrd-company/gelato/git"
 	"github.com/wyrd-company/gelato/pkg/access"
+	"github.com/wyrd-company/gelato/pkg/config"
 	"github.com/wyrd-company/gelato/pkg/ui/common"
 	"github.com/wyrd-company/gelato/pkg/ui/styles"
 )
@@ -16,10 +16,6 @@ func blobCommand() *cobra.Command {
 	var linenumber bool
 	var color bool
 	var raw bool
-	var noColor bool
-	if testrun, ok := os.LookupEnv("SOFT_SERVE_NO_COLOR"); ok && testrun == "1" {
-		noColor = true
-	}
 
 	styles := styles.DefaultStyles()
 	cmd := &cobra.Command{
@@ -30,6 +26,7 @@ func blobCommand() *cobra.Command {
 		PersistentPreRunE: requireRepo(access.ReadOnlyAccess),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
+			color := color && !config.FromContext(ctx).NoColor
 			ref := ""
 			fp := ""
 			switch len(args) {
@@ -86,7 +83,7 @@ func blobCommand() *cobra.Command {
 					return fmt.Errorf("binary file: use --raw to print")
 				}
 			} else {
-				if color && !noColor {
+				if color {
 					c, err = common.FormatHighlight(fp, c)
 					if err != nil {
 						return err
@@ -94,7 +91,7 @@ func blobCommand() *cobra.Command {
 				}
 
 				if linenumber {
-					c, _ = common.FormatLineNumber(styles, c, color && !noColor)
+					c, _ = common.FormatLineNumber(styles, c, color)
 				}
 
 				cmd.Println(c)

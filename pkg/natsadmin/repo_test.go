@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,6 +146,24 @@ func (r *eventRecorder) Events() []messages.RepositoryEvent {
 	return append([]messages.RepositoryEvent(nil), r.events...)
 }
 
+// wantAdded checks that the server published one repository.added event for
+// each of the names, in order, and no others, and returns them.
+func (h *adminHarness) wantAdded(t *testing.T, names ...string) []messages.RepositoryEvent {
+	t.Helper()
+	var added []messages.RepositoryEvent
+	var got []string
+	for _, e := range h.published.Events() {
+		if e.Type == messages.EventRepositoryAdded {
+			added = append(added, e)
+			got = append(got, e.Repository)
+		}
+	}
+	if !slices.Equal(got, names) {
+		t.Fatalf("repository.added events for %q, want %q", got, names)
+	}
+	return added
+}
+
 // certificate returns a key signed by the harness CA for the principals.
 func (h *adminHarness) certificate(t *testing.T, principals ...string) (gossh.Signer, *gossh.Certificate) {
 	t.Helper()
@@ -252,6 +271,9 @@ func TestRepoCreateWithAdminCertificate(t *testing.T) {
 	if repo.IsPrivate() || repo.IsHidden() {
 		t.Errorf("private = %t, hidden = %t; want a public, visible repository by default", repo.IsPrivate(), repo.IsHidden())
 	}
+	if e := h.wantAdded(t, "repo1")[0]; e.Remote != "" || e.Actor != "certadmin" {
+		t.Errorf("event remote = %q, actor = %q; want none, certadmin", e.Remote, e.Actor)
+	}
 
 	resp = h.request(t, admin, adminCert, messages.ActionRepoRename, map[string]interface{}{
 		"repository": "repo1",
@@ -311,6 +333,9 @@ func TestRepoImportWithAdminCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repository after import: %v", err)
 	}
+	if e := h.wantAdded(t, "imported")[0]; e.Remote != remote || e.Actor != "certadmin" {
+		t.Errorf("event remote = %q, actor = %q; want %q, certadmin", e.Remote, e.Actor, remote)
+	}
 	if got := repo.UserID(); got != 0 {
 		t.Errorf("owner user ID = %d, want 0 (no owning user)", got)
 	}
@@ -361,6 +386,7 @@ func TestRepoImportFailureReturnsError(t *testing.T) {
 	if _, err := h.be.Repository(h.ctx, "broken"); err == nil {
 		t.Error("failed import left a repository behind")
 	}
+	h.wantAdded(t)
 
 	// The subscriber still serves the next request.
 	resp = h.request(t, admin, adminCert, messages.ActionRepoCreate, map[string]interface{}{
@@ -373,7 +399,7 @@ func TestRepoImportFailureReturnsError(t *testing.T) {
 
 // TestRepoImportStopsAtTheTimeLimit checks that an import over NATS from a
 // remote that accepts the connection and then stalls stops at
-// remote_fetch.timeout with an error response saying so, leaves nothing
+// remote-fetch.timeout with an error response saying so, leaves nothing
 // behind, and lets the admin subscriber go on to the next request.
 func TestRepoImportStopsAtTheTimeLimit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {

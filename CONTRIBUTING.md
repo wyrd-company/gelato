@@ -29,18 +29,21 @@ Open a pull request against `main` or the active epic branch for work in an epic
 
 ## Check a change
 
-Run the full set of checks before opening a pull request:
+Run the `ci` workflow checks locally before opening a pull request:
 
 ```sh
 task check
 ```
 
+`task check` includes the Go suite on SQLite and PostgreSQL 17. The [`ci` workflow](.github/workflows/ci.yml) runs the SQLite suite on the hosted runner and the PostgreSQL suite in a separate job backed by a PostgreSQL 17 service container. A failure in either job fails CI. The dependency audit, **Rehearse the release builds**, and **Publish to wyrd.foo** workflows run additional pull request checks when their respective paths change.
+
 ### Run the Go tests in a container
 
-Use the container runner on shared workspaces. It runs the Go suite on SQLite and PostgreSQL 17 and removes its containers, network and volumes on exit. It requires Docker and Python 3. To run the whole test suite or focus on one Go package:
+Use the container runner on shared workspaces. It runs the Go suite on SQLite and PostgreSQL 17 and removes its containers, network and volumes on exit. It requires Docker and Python 3. Use `task test` for both Go suites and the TypeScript tests, or run just the PostgreSQL suite or a single Go package:
 
 ```sh
 task test
+task test:container -- --suite postgres
 task test:container -- ./pkg/git
 ```
 
@@ -64,18 +67,28 @@ Review the generated Markdown under [`.intentional/intents/`](.intentional/inten
 
 ## Cut a release
 
-Use [Intentional's release workflow](https://wyrd.foo/docs/intentional/usage/#preview-the-plan) from an approved source on `main` with the full tag history.
+[Intentional Release](https://intentional.foo/docs/release/release-chain/) versions, builds, tests, and publishes Gelato in GitHub Actions. You merge one pull request to release. Do not create or push version tags by hand.
 
-1. Check the pending intents and save the release plan before applying it. Keep the plan file outside the checkout so you can use the same plan to create the tags.
-2. Preview and apply the release. Review the versions, changelogs, and consumed intents against the plan. Run `task check` and land the resulting release commit on `main`.
-3. At the landed commit, give Intentional the saved plan to create the annotated tags. Before pushing them, check that commit from a wyrd.foo checkout with `task validate:repo -- <gelato checkout> --ref <release SHA>`. It exits 0. Leave `--strict` off. When the plan releases `gelato`, a warning that the new server version's GitHub Release is missing is expected.
-4. Push every identity tag from that plan in one `git push`. The names are `gelato@<version>`, `gelato-messages@<version>`, and `gelato-docs@<version>` for whichever units are releasing. One push is required because the Release workflow runs `intentional verify`, and that check needs every identity tag from the plan on the remote when the workflow fetches.
-5. Check the **Release** workflow for the tags you pushed.
+1. Merge pull requests with change intents into `main`. After `ci` passes there, the **Version** workflow ([`version.yml`](.github/workflows/version.yml)) opens or updates a release pull request from `intentional-release/next`. It applies the pending intents to the versions and changelogs.
+2. Review the versions and changelogs in the release pull request. GitHub holds its checks until someone with write access selects **Approve workflows to run**. Merge it when the checks pass and you want to release.
+3. After `ci` passes for the merged commit, **Version** creates the tags and starts the **Release** workflow ([`release.yml`](.github/workflows/release.yml)). No further approval is needed. **Release** builds the candidates, smoke tests them, and publishes whichever units are releasing:
 
-   - `gelato` publishes the image to GHCR, then creates the server's GitHub Release.
-   - `gelato-messages` publishes the package to npmjs through trusted publishing, then creates the package's GitHub Release.
-   - `gelato-docs` is a tag-only release. Successful server and docs release runs trigger **Publish to wyrd.foo** for the tagged commit.
+   - `gelato` moves the tested image digest to its version tag on GHCR, and for a stable version also to `<major>.<minor>`, `latest`, and, from 1.0.0, `<major>`. It then publishes the server's GitHub Release and, once that is public, the documentation.
+   - `gelato-messages` publishes the package to npmjs through trusted publishing, then publishes the package's GitHub Release.
+   - `gelato-docs` publishes the documentation to wyrd.foo. It has no GitHub Release. In a release that also carries `gelato`, the documentation is published once, after the server's GitHub Release.
 
-6. Check the same commit again from a wyrd.foo checkout with `task validate:repo -- <gelato checkout> --ref <release SHA> --strict`. It exits 0. Leave `--offline` off. The check uses the GitHub Release for the server version recorded in that commit, and it does not wait. When the plan releases `gelato`, run the check after the workflow publishes that Release. When the plan releases only docs or npm, that Release is the one already published for the server version in the commit.
+4. Check that the **Release** run succeeds. If a job fails, fix the cause and select **Re-run failed jobs** in that run. If the fix needs a new commit, run **Abandon release** from `main` with the version tag, then ship a newer version. See [Recover a release](https://intentional.foo/docs/release/recover-standalone/).
+
+One release runs at a time. Intents that land during a release wait for the next one.
 
 To republish the documentation, open **Actions**, select **Publish to wyrd.foo**, and run it from `main`. Set `ref` to a `gelato@<version>` tag, a `gelato-docs@<version>` tag, or a full commit SHA on `main`. To feature Gelato on the wyrd.foo front page, enable `feature` and optionally set `feature-product`, `feature-days`, and `feature-reason`.
+
+### Change the release workflows
+
+The [release chain template](https://github.com/wyrd-company/intentional-release#adopting-the-release-chain-template) writes the files listed in [`.toha.json`](.toha.json). Do not edit them by hand. To take a newer template, run this with Toha 0.6.0 or later. Add `--reanswer` to change the recorded answers.
+
+```sh
+toha apply gh:wyrd-company/intentional-release#templates/release-chain . --update
+```
+
+The build and smoke test actions (`build-image`, `smoke-image`, and `build-npm` under [`.github/actions/`](.github/actions/)) and the release hooks ([`github-release.yml`](.github/workflows/github-release.yml) and [`publish-docs.yml`](.github/workflows/publish-docs.yml)) are Gelato's own. **Rehearse the release builds** runs the actions on pull requests that change them, without publishing.

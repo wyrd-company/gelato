@@ -100,14 +100,14 @@ type SSHSignature struct {
 //
 //  1. The message has the header `Content-Type: application/vnd.msgpack`.
 //  2. The payload has an `action`, a `requestId` and a `timestamp`.
-//  3. The timestamp is within `nats.request_max_skew` of the server's clock.
+//  3. The timestamp is within `nats.request-max-skew` of the server's clock.
 //  4. The certificate is a user certificate, signed by the OpenBao SSH CA
 //     Gelato trusts, and valid now.
 //  5. A principal of the certificate grants admin access, such as
 //     `role:admin`.
 //  6. The signature verifies against the payload with the certificate's key.
 //  7. No earlier command used the same `requestId` within
-//     `nats.request_max_skew`.
+//     `nats.request-max-skew`.
 //  8. The command arrived on the subject of the action its payload names.
 type AdminEnvelope struct {
 	// Payload is the action's request as UTF-8 JSON. The signature covers
@@ -126,7 +126,7 @@ type AdminEnvelope struct {
 // AdminRequestBase holds the fields that every admin command's payload has.
 type AdminRequestBase struct {
 	// RequestID identifies the command. It is required, and must not repeat
-	// within `nats.request_max_skew`. The response repeats it.
+	// within `nats.request-max-skew`. The response repeats it.
 	RequestID string `json:"requestId,omitempty"`
 
 	// Action is the action to run, such as `repo.create`. It is required.
@@ -138,7 +138,7 @@ type AdminRequestBase struct {
 	Target string `json:"target,omitempty"`
 
 	// Timestamp is when the client made the command. It is required, and
-	// must be within `nats.request_max_skew` of the server's clock.
+	// must be within `nats.request-max-skew` of the server's clock.
 	Timestamp time.Time `json:"timestamp"`
 }
 

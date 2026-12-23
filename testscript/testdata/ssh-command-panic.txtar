@@ -4,7 +4,7 @@
 # short error. The client sees no detail of the failure; the server logs the
 # panic and its stack, and keeps serving.
 
-env SOFT_SERVE_LOG_PATH=$WORK/server.log
+env GELATO_LOG_PATH=$WORK/server.log
 exec soft serve &
 ensureserverrunning SSH_PORT
 

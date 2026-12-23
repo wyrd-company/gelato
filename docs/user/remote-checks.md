@@ -20,7 +20,7 @@ Connecting to the checked address holds only while the server reaches remotes di
 
 ## Remotes over SSH
 
-Gelato signs in to an `ssh` remote, including the `user@host:path` form, with its own client key. Rather than checking addresses, it asks whether the host is one an administrator chose, in [`ssh.client_allowed_hosts`](reference/configuration-reference.md#sshclient_allowed_hosts):
+Gelato signs in to an `ssh` remote, including the `user@host:path` form, with its own client key. Rather than checking addresses, it asks whether the host is one an administrator chose, in [`ssh.client-allowed-hosts`](reference/configuration-reference.md#sshclient-allowed-hosts):
 
 - While the list is empty, only server administrators may import from `ssh` remotes.
 - Once the list is set, every remote must match an entry, for everyone. A hostname entry matches remotes that name that host as written, ignoring letter case; `git.example.com.` with a trailing dot is a different entry. An address or network entry, such as `10.0.0.0/8:2222`, matches only remotes written as an IP address inside it, because Gelato looks no name up to compare.
@@ -35,6 +35,6 @@ Gelato also refuses a remote that the server's Git configuration would send else
 
 ## When the checks run
 
-Gelato checks the remote when a repository is imported, with the access of the person importing it. It checks the stored remotes again before every mirror pull and every remote push, with the current access of the repository's owner, because a stored URL can predate the rules in force. A repository created by someone signed in with a certificate has no owning user, and Gelato treats it as a server administrator's. A pull or push whose remote fails the check is skipped. The server's log says why for a pull. A remote push runs in a process of its own, which writes why to the hook log, `log/hooks.log` in Gelato's data path, unless `GELATO_LOG_PATH` names another file.
+Gelato checks the remote when a repository is imported, with the access of the person importing it. It checks the stored remotes again before every mirror pull and every remote push, with the current access of the repository's owner, because a stored URL can predate the rules in force. A repository created by someone signed in with a certificate has no owning user, and Gelato treats it as a server administrator's. A pull or push whose remote fails the check is skipped. The server's log says why for a pull. A remote push runs in a process of its own, which writes why to the hook log, `log/hooks.log` in Gelato's data path, unless [`log.path`](reference/configuration-reference.md#logpath) names another file.
 
 The checks need Git 2.37 or newer on the server, the first release that can make Git connect to a checked address. With an older Git, imports answer `imports are disabled on this server`, mirror pulls and remote pushes do not run, and the server log says why at startup. The container image ships a newer Git.

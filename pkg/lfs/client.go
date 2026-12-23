@@ -5,7 +5,8 @@ import (
 	"io"
 )
 
-// DownloadCallback gets called for every requested LFS object to process its content
+// DownloadCallback processes an object's content or an error for that object.
+// Returning an error stops the download.
 type DownloadCallback func(p Pointer, content io.ReadCloser, objectError error) error
 
 // UploadCallback gets called for every requested LFS object to provide its content

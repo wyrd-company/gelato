@@ -181,7 +181,7 @@ func (s *Server) start(bound listeners) error {
 
 	if s.Config.NATS.Enabled && s.NATSServer != nil {
 		errg.Go(func() error {
-			s.logger.Print("Starting NATS admin server", "url", s.Config.NATS.URL, "subject", s.Config.NATS.SubjectPrefix+".admin.repo.*")
+			s.logger.Print("Starting NATS admin server", "url", s.Config.NATS.Servers(), "subject", s.Config.NATS.SubjectPrefix+".admin.repo.*")
 			return s.NATSServer.Start()
 		})
 	}
