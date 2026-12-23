@@ -134,6 +134,7 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 	if err != nil {
 		return nil, nil, err
 	}
+	d.publishRepositoryAdded(ctx, r, opts)
 	return r, held, nil
 }
 
@@ -143,7 +144,8 @@ func (d *Backend) createRepository(ctx context.Context, name string, user proto.
 // removed in the transaction that records the repository, which finishes
 // the create, and an import's gets the repository's ID, for the import to
 // remove when it has finished (see importRepository). On failure it removes
-// the directory, and then the record.
+// the directory, and then the record. It publishes no event: the caller does
+// once the create or import has finished (see publishRepositoryAdded).
 func (d *Backend) registerRepository(ctx context.Context, name string, user proto.User, opts proto.RepositoryOptions, change int64, kind string) (proto.Repository, error) {
 	rp := d.repoPath(name)
 
@@ -211,8 +213,13 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 		return nil, err
 	}
 
-	r := &repo{path: rp, repo: m}
+	return &repo{path: rp, repo: m}, nil
+}
 
+// publishRepositoryAdded publishes the event for a repository whose create
+// or import has finished. The caller still holds the repository's name, so
+// no event of a later rename comes first.
+func (d *Backend) publishRepositoryAdded(ctx context.Context, r proto.Repository, opts proto.RepositoryOptions) {
 	source, _ := events.RepositorySourceFromContext(ctx)
 	d.publishRepositoryEvent(ctx, messages.RepositoryEvent{
 		Type:        messages.EventRepositoryAdded,
@@ -221,8 +228,6 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 		Remote:      source.Remote,
 		Mirror:      opts.Mirror || source.Mirror,
 	})
-
-	return r, nil
 }
 
 // ImportRepository imports a repository from remote.
@@ -604,12 +609,13 @@ func (d *Backend) importRepository(ctx, fetchCtx context.Context, user proto.Use
 	// import fails, and this call removes what it made (see the deferred
 	// removal above). If the server exits first, the next one to start
 	// drops the record and the repository's row and LFS storage, and leaves
-	// the directory as it is.
+	// the directory as it is. Only a finished import is announced.
 	done := func() (proto.Repository, error) {
 		if err := d.store.DeleteRepositoryChange(ctx, d.db, imp.change); err != nil {
 			d.logger.Error("failed to remove the record of the import", "name", imp.name, "err", err)
 			return nil, db.WrapError(err)
 		}
+		d.publishRepositoryAdded(ctx, r, imp.opts)
 		return r, nil
 	}
 
