@@ -31,7 +31,7 @@ type WebhookStore interface {
 	GetWebhookEventsByWebhookID(ctx context.Context, h db.Handler, webhookID int64) ([]models.WebhookEvent, error)
 	// CreateWebhookEvents creates webhook events for a webhook.
 	CreateWebhookEvents(ctx context.Context, h db.Handler, webhookID int64, events []int) error
-	// DeleteWebhookEventsByWebhookID deletes all webhook events for a webhook.
+	// DeleteWebhookEventsByID deletes the given webhook events. An empty list is a no-op.
 	DeleteWebhookEventsByID(ctx context.Context, h db.Handler, ids []int64) error
 
 	// GetWebhookDeliveryByID returns a webhook delivery by its ID.
