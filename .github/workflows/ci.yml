@@ -48,7 +48,7 @@ jobs:
           sudo apt-get install -y git-lfs
           git lfs install --system
 
-      - uses: ./.github/actions/setup-intentional
+      - uses: ./.github/actions/intentional-release/install
 
       # The hosted runner is the disposable machine, so the SQLite tests run on it
       # directly; elsewhere task check runs them in containers.

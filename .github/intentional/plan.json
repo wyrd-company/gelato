@@ -1,0 +1,66 @@
+{
+  "targets": {
+    "npm": {
+      "kind": "npm",
+      "release_unit": "gelato-messages",
+      "follows": [],
+      "consumer_path": {
+        "packages": [
+          "@wyrd-company/gelato-messages"
+        ],
+        "registry": "https://registry.npmjs.org"
+      }
+    },
+    "ghcr": {
+      "kind": "ghcr",
+      "release_unit": "gelato",
+      "follows": [],
+      "consumer_path": {
+        "image": "wyrd-company/gelato",
+        "registry": "ghcr.io"
+      }
+    }
+  },
+  "hooks": {
+    "server-release": {
+      "release_unit": "gelato",
+      "follows": [
+        "ghcr"
+      ],
+      "tag_input": "tag"
+    },
+    "messages-release": {
+      "release_unit": "gelato-messages",
+      "follows": [
+        "npm"
+      ],
+      "tag_input": "tag"
+    },
+    "product-page": {
+      "release_unit": "gelato",
+      "follows": [
+        "ghcr"
+      ],
+      "tag_input": "ref"
+    },
+    "docs": {
+      "release_unit": "gelato-docs",
+      "follows": [
+        "ghcr"
+      ],
+      "tag_input": "ref"
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:npm": "smoke.yml",
+    "smoked:ghcr": "smoke.yml",
+    "published:npm": "publish-npm.yml",
+    "published:ghcr": "publish-ghcr.yml",
+    "ran:server-release": "github-release.yml",
+    "ran:messages-release": "github-release.yml",
+    "ran:product-page": "publish-docs.yml",
+    "ran:docs": "publish-docs.yml"
+  }
+}
