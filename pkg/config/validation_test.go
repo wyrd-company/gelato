@@ -171,6 +171,13 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 		{file: "data-path: 'a\"b'", flag: "--data-path=DIR", err: "data-path (FILE): must not contain double quotes"},
 		{file: "openbao: {public-key-url: not a url}", flag: "--openbao-public-key-url=https://openbao/k", err: "openbao.public-key-url (FILE): "},
 		{file: "openbao: {additional-public-key-urls: [\"\"]}", flag: "--openbao-additional-public-key-urls=[]", err: "openbao.additional-public-key-urls (FILE): entry 0 is blank"},
+		{file: "openbao: {public-key-url: \"https://openbao:99999/k\"}", flag: "--openbao-public-key-url=https://openbao/k", err: "openbao.public-key-url (FILE): \"https://openbao:99999/k\" names a port"},
+		{file: "openbao: {additional-public-key-urls: [\"https://openbao:82x0/k\"]}", flag: "--openbao-additional-public-key-urls=[]", err: "openbao.additional-public-key-urls (FILE): not a valid URL"},
+		{file: "http: {public-url: \"https://git.example.org:443x\"}", flag: "--http-public-url=https://git.example.org", err: "http.public-url (FILE): want a URL such as https://"},
+		{file: "http: {public-url: https//git.example.org}", env: "GELATO_HTTP_PUBLIC_URL=https://git.example.org", err: "http.public-url (FILE): want a URL such as https://"},
+		{file: "ssh: {public-url: \"ssh://git.example.org:22x\"}", flag: "--ssh-public-url=ssh://git.example.org", err: "ssh.public-url (FILE): want a URL such as ssh://"},
+		{file: "git: {public-url: \"git://git.example.org:94x8\"}", flag: "--git-public-url=git://git.example.org", err: "git.public-url (FILE): want a URL such as git://"},
+		{file: "http: {cors: {allowed-origins: [\"*\", https//app.example.org]}}", flag: "--http-cors-allowed-origins=[]", err: "http.cors.allowed-origins (FILE): entry 1 is not an origin"},
 		{file: "nats: {url: \"nats://nats:42x2\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): is not a valid server URL"},
 		{file: "nats: {url: \"nats://a, ws://b\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): mixes WebSocket servers"},
 		{file: "db: {driver: postgres, data-source: \"postgres://db:54x2/gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
@@ -291,6 +298,77 @@ func TestListenAddresses(t *testing.T) {
 			t.Errorf("checkListenAddr(%q) accepted the address", addr)
 		} else {
 			wantAll(t, err.Error(), want, strconv.Quote(addr))
+		}
+	}
+}
+
+// TestPublicURLs checks that a public URL that clients cannot use is refused
+// by itself, from each kind of source, and that no error repeats a password.
+func TestPublicURLs(t *testing.T) {
+	urls := map[string]struct{ valid, invalid []string }{
+		"ssh.public-url": {
+			valid:   []string{"", "ssh://localhost:23231", "ssh://git@git.example.org", "ssh://[::1]:22/"},
+			invalid: []string{"git.example.org", "git@git.example.org:", "https://git.example.org", "ssh//git.example.org", "ssh://:23231", "ssh://git.example.org:s3cret"},
+		},
+		"git.public-url": {
+			valid:   []string{"", "git://localhost", "git://git.example.org:9418"},
+			invalid: []string{"git.example.org", "https://git.example.org", "git:git.example.org", "git://git.example.org:0"},
+		},
+		"http.public-url": {
+			valid:   []string{"", "http://localhost:23232", "https://git.example.org/", "https://example.org/git", "http://[::1]:23232/@org", "HTTPS://git.example.org", "https://bot:s3cret@git.example.org"},
+			invalid: []string{" ", "/git", "git.example.org", "localhost:23232", "https//git.example.org", "https:git.example.org", "https:///git", "https://:443", "https://git example.org", "https://git.example.org:443x", "https://git.example.org:65536", "ssh://git.example.org", "https://bot:s3cret/x@git.example.org"},
+		},
+	}
+	for key, tt := range urls {
+		s := settings[slices.IndexFunc(settings, func(s Setting) bool { return s.Key == key })]
+		section, _, _ := strings.Cut(key, ".")
+		// load gives the URL in one kind of source.
+		load := func(t *testing.T, kind, raw string) error {
+			clearEnv(t)
+			dir := t.TempDir()
+			t.Setenv("GELATO_DATA_PATH", dir)
+			var args []string
+			switch kind {
+			case "file":
+				writeFile(t, dir, FileName, section+": {public-url: "+strconv.Quote(raw)+"}\n")
+			case "variable":
+				t.Setenv(s.EnvVar(), raw)
+			case "flag":
+				args = []string{"--" + s.Flag() + "=" + raw}
+			}
+			_, _, err := Load(parseFlags(t, args...))
+			return err
+		}
+		for _, kind := range []string{"file", "variable", "flag"} {
+			for _, raw := range tt.valid {
+				if err := load(t, kind, raw); err != nil {
+					t.Errorf("%s in the %s: %q is refused: %v", key, kind, raw, err)
+				}
+			}
+			for _, raw := range tt.invalid {
+				err := load(t, kind, raw)
+				if err == nil {
+					t.Errorf("%s in the %s: %q is accepted", key, kind, raw)
+					continue
+				}
+				wantAll(t, err.Error(), key+" (", "want a URL such as ")
+				wantNone(t, err.Error(), "s3cret")
+			}
+		}
+	}
+}
+
+// TestAllowedOrigins checks that an entry that can match no browser's Origin
+// header because it is malformed is refused.
+func TestAllowedOrigins(t *testing.T) {
+	for _, origin := range []string{"*", "null", "", "https://app.example.org", "http://localhost:3000", "http://[::1]:3000", "app://localhost"} {
+		if err := checkOrigin(origin); err != nil {
+			t.Errorf("checkOrigin(%q) = %v", origin, err)
+		}
+	}
+	for _, origin := range []string{"app.example.org", "localhost:3000", "https//app.example.org", "https://:443", "https://app.example.org:443x", "https://app.example.org:65536"} {
+		if err := checkOrigin(origin); err == nil {
+			t.Errorf("checkOrigin(%q) accepted the origin", origin)
 		}
 	}
 }

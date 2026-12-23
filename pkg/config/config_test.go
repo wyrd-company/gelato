@@ -145,6 +145,7 @@ func TestValidateOpenBaoURLs(t *testing.T) {
 		{name: "other scheme", url: "ftp://openbao/v1/ssh/public_key", allowInsecure: true, wantErr: "must use https"},
 		{name: "relative", url: "/v1/ssh/public_key", wantErr: "must be an absolute URL"},
 		{name: "empty hostname", url: "https://:8200/v1/ssh/public_key", wantErr: "must name a host"},
+		{name: "port out of range", url: "https://openbao:65536/v1/ssh/public_key", wantErr: "names a port that is not between 1 and 65535"},
 		{name: "user information", url: "https://bao:s3cret@openbao:8200/v1/ssh/public_key", wantErr: "must not contain user information"},
 		{name: "unparseable", url: "https://open bao:8200/%zz", wantErr: "not a valid URL"},
 	} {

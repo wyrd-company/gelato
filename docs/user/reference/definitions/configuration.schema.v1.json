@@ -33,7 +33,7 @@
           "default": ":23231"
         },
         "public-url": {
-          "description": "The public URL of the SSH server, which Gelato shows in clone commands and help.",
+          "description": "The public URL of the SSH server, which Gelato shows in clone commands and help. It must be an `ssh` URL that names a host.",
           "type": "string",
           "default": "ssh://localhost:23231"
         },
@@ -96,7 +96,7 @@
           "default": ":9418"
         },
         "public-url": {
-          "description": "The public URL of the Git daemon, which Gelato shows in clone commands.",
+          "description": "The public URL of the Git daemon, which Gelato shows in clone commands. It must be a `git` URL that names a host.",
           "type": "string",
           "default": "git://localhost"
         },
@@ -148,7 +148,7 @@
           "x-legacy-blank": true
         },
         "public-url": {
-          "description": "The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. Use `https://` when the server is behind TLS.",
+          "description": "The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. It must be an `http` or `https` URL that names a host. Use `https://` when the server is behind TLS.",
           "type": "string",
           "default": "http://localhost:23232"
         },
@@ -178,7 +178,7 @@
               "x-legacy-separator": ","
             },
             "allowed-origins": {
-              "description": "The origins that may make cross-origin requests. Gelato always allows `http.public-url` as well.",
+              "description": "The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Gelato always allows `http.public-url` as well.",
               "type": "array",
               "items": {
                 "type": "string"

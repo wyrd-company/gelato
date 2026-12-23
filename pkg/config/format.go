@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,18 @@ func (s Setting) checkFormat(v any, source map[string]value) []error {
 		check(checkDataPath(v.(string)))
 	case "ssh.listen-addr", "git.listen-addr", "http.listen-addr", "stats.listen-addr":
 		check(checkListenAddr(v.(string)))
+	case "ssh.public-url":
+		check(checkPublicURL(v.(string), "ssh://git.example.org", "ssh"))
+	case "git.public-url":
+		check(checkPublicURL(v.(string), "git://git.example.org", "git"))
+	case "http.public-url":
+		check(checkPublicURL(v.(string), "https://git.example.org", "http", "https"))
+	case "http.cors.allowed-origins":
+		for i, origin := range v.([]string) {
+			if err := checkOrigin(origin); err != nil {
+				check(fmt.Errorf("entry %d %w", i, err))
+			}
+		}
 	case "ssh.client-allowed-hosts":
 		for _, host := range v.([]string) {
 			// Blank entries are dropped.
@@ -103,6 +116,45 @@ func checkListenAddr(addr string) error {
 	return nil
 }
 
+// validPort tells whether a client can connect to the port of a URL, if the
+// URL names one.
+func validPort(u *url.URL) bool {
+	p := u.Port()
+	if p == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	return err == nil && n != 0
+}
+
+// checkPublicURL checks that clients can reach a server at a URL of this form,
+// with one of the schemes. An empty one names no public address. Its error
+// does not repeat the URL, which may hold a password.
+func checkPublicURL(raw, example string, schemes ...string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !slices.Contains(schemes, u.Scheme) || u.Hostname() == "" || !validPort(u) {
+		return fmt.Errorf("want a URL such as %s, with a port between 1 and 65535 if it names one", example)
+	}
+	return nil
+}
+
+// checkOrigin checks an origin that may make cross-origin requests. A blank
+// one matches nothing. Its error does not repeat the origin, which may be a
+// URL that holds a password.
+func checkOrigin(origin string) error {
+	if origin == "" || origin == "*" || origin == "null" {
+		return nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || !validPort(u) {
+		return errors.New("is not an origin such as https://app.example.org, or *")
+	}
+	return nil
+}
+
 // checkSchedule checks the schedule of a job. An empty one means the default.
 func checkSchedule(spec string) error {
 	if spec == "" {
@@ -159,10 +211,8 @@ func checkNATSURL(raw string) error {
 		if isWebSocket(s) != isWebSocket(servers[0]) {
 			return errors.New("mixes WebSocket servers (ws, wss) with other servers; the servers must all be one or the other")
 		}
-		if p := u.Port(); p != "" {
-			if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
-				return errors.New("names a port that is not between 1 and 65535")
-			}
+		if !validPort(u) {
+			return errors.New("names a port that is not between 1 and 65535")
 		}
 	}
 	return nil

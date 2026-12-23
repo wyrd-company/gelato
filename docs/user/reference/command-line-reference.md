@@ -38,7 +38,7 @@ gelato <command>
 | `--git-public-url` | string | `git://localhost` | The public URL of the Git daemon, which Gelato shows in clone commands. Applies to the subcommands too. |
 | `--http-cors-allowed-headers` | JSON array of strings | `["Accept","Accept-Language","Content-Language","Content-Type","Origin","X-Requested-With","User-Agent","Authorization","Access-Control-Request-Method","Access-Control-Allow-Origin"]` | The request headers a cross-origin request may use. Applies to the subcommands too. |
 | `--http-cors-allowed-methods` | JSON array of strings | `["GET","HEAD","POST","PUT","OPTIONS"]` | The methods a cross-origin request may use. Applies to the subcommands too. |
-| `--http-cors-allowed-origins` | JSON array of strings | `["http://localhost:23232"]` | The origins that may make cross-origin requests. Applies to the subcommands too. |
+| `--http-cors-allowed-origins` | JSON array of strings | `["http://localhost:23232"]` | The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Applies to the subcommands too. |
 | `--http-enabled` | boolean | `true` | Turns the HTTP server on or off. Applies to the subcommands too. |
 | `--http-listen-addr` | string | `:23232` | The address on which the HTTP server listens, as `host:port`. Applies to the subcommands too. |
 | `--http-public-url` | string | `http://localhost:23232` | The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. Applies to the subcommands too. |

@@ -514,6 +514,9 @@ func ValidateOpenBaoURL(raw string, allowInsecureHTTP bool) error {
 	if u.Hostname() == "" {
 		return fmt.Errorf("%q must name a host", name)
 	}
+	if !validPort(u) {
+		return fmt.Errorf("%q names a port that is not between 1 and 65535", name)
+	}
 	if u.User != nil {
 		return fmt.Errorf("%q must not contain user information", name)
 	}

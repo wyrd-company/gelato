@@ -579,7 +579,11 @@ func TestShow(t *testing.T) {
 	if strings.Contains(out, "s3cret") {
 		t.Errorf("a password in:\n%s", out)
 	}
-	filled := strings.Replace(out, "data-source: <redacted>", "data-source: postgres://db/gelato", 1)
+	filled := strings.NewReplacer(
+		"data-source: <redacted>", "data-source: postgres://db/gelato",
+		"public-url: <redacted>", "public-url: https://git.example",
+		"- <redacted>", "- https://git.example",
+	).Replace(out)
 	if err := ValidateYAML([]byte(filled)); err != nil {
 		t.Errorf("the output is not a valid configuration file: %v\n%s", err, out)
 	}

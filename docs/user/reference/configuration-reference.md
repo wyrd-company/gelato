@@ -94,7 +94,7 @@ The address on which the SSH server listens, as `host:port`.
 
 ### `ssh.public-url`
 
-The public URL of the SSH server, which Gelato shows in clone commands and help.
+The public URL of the SSH server, which Gelato shows in clone commands and help. It must be an `ssh` URL that names a host.
 
 - Type: string
 - Default: `ssh://localhost:23231`
@@ -184,7 +184,7 @@ The address on which the Git daemon listens, as `host:port`.
 
 ### `git.public-url`
 
-The public URL of the Git daemon, which Gelato shows in clone commands.
+The public URL of the Git daemon, which Gelato shows in clone commands. It must be a `git` URL that names a host.
 
 - Type: string
 - Default: `git://localhost`
@@ -264,7 +264,7 @@ The path to the TLS certificate. A relative path is resolved against the data pa
 
 ### `http.public-url`
 
-The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. Use `https://` when the server is behind TLS.
+The public URL of the HTTP server, which Gelato shows in clone commands and uses for Git LFS, Go imports and access tokens. It must be an `http` or `https` URL that names a host. Use `https://` when the server is behind TLS.
 
 - Type: string
 - Default: `http://localhost:23232`
@@ -287,7 +287,7 @@ The request headers a cross-origin request may use.
 
 #### `http.cors.allowed-origins`
 
-The origins that may make cross-origin requests. Gelato always allows `http.public-url` as well.
+The origins that may make cross-origin requests, such as `https://app.example.org`, or `*` for every origin. Gelato always allows `http.public-url` as well.
 
 - Type: list of strings
 - Default: `["http://localhost:23232"]`
