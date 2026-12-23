@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/gelato/pkg/db"
 	"github.com/wyrd-company/gelato/pkg/lfs"
+	"github.com/wyrd-company/gelato/pkg/lfsobject"
 	"github.com/wyrd-company/gelato/pkg/proto"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
 	"github.com/wyrd-company/gelato/pkg/test"
@@ -54,7 +56,7 @@ func lfsPointerFiles(objects []lfsObject) map[string]string {
 // whose HTTP client reaches this server whatever host an endpoint names. It
 // also returns how many objects the server has sent and how many batch
 // requests it has answered.
-func serveLFS(t *testing.T, objects []lfsObject) (build func(lfs.Endpoint) lfs.Client, sent, batches func() int) {
+func serveLFS(t *testing.T, objects []lfsObject, editBatch func(*lfs.BatchResponse)) (build func(lfs.Endpoint) lfs.Client, sent, batches func() int) {
 	t.Helper()
 
 	byOid := make(map[string]lfsObject, len(objects))
@@ -83,6 +85,9 @@ func serveLFS(t *testing.T, objects []lfsObject) (build func(lfs.Endpoint) lfs.C
 					obj.Error = &lfs.ObjectError{Code: http.StatusNotFound, Message: "not found"}
 				}
 				resp.Objects = append(resp.Objects, obj)
+			}
+			if editBatch != nil {
+				editBatch(&resp)
 			}
 			w.Header().Set("Content-Type", lfs.MediaType)
 			_ = json.NewEncoder(w).Encode(resp)
@@ -160,7 +165,7 @@ func testImportRepositoryLFSOption(t *testing.T, kind string, n int) {
 		t.Fatal("LFS is off, want it on")
 	}
 	objects := lfsObjects("import", n)
-	build, sent, _ := serveLFS(t, objects)
+	build, sent, _ := serveLFS(t, objects, nil)
 	endpoints := withLFSClients(t, build)
 
 	clientKey := test.WriteClientKey(t, cfg.SSH.ClientKeyPath)
@@ -271,7 +276,7 @@ func TestFetchMirrorLFSObjects(t *testing.T) {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			be, cfg := newImportBackend(t)
 			objects := lfsObjects("mirror", n)
-			build, sent, batches := serveLFS(t, objects)
+			build, sent, batches := serveLFS(t, objects, nil)
 			withLFSClients(t, build)
 
 			owner, err := be.CreateUser(context.Background(), "mirror-owner", proto.UserOptions{Admin: true})
@@ -312,6 +317,85 @@ func TestFetchMirrorLFSObjects(t *testing.T) {
 				t.Errorf("second fetch made %d batch requests, want none", got)
 			}
 		})
+	}
+}
+
+func TestFetchMirrorLFSObjectsContinuesAfterObjectErrors(t *testing.T) {
+	be, cfg := newImportBackend(t)
+	objects := lfsObjects("mirror-mixed", lfsBatch+5)
+	refused, transfer, missingAction, corrupt := objects[0], objects[1], objects[2], objects[3]
+	served := append([]lfsObject(nil), objects[1:]...)
+	served[2].content = strings.Repeat("x", len(corrupt.content))
+	build, sent, batches := serveLFS(t, served, func(resp *lfs.BatchResponse) {
+		failures := 0
+		for i, obj := range resp.Objects {
+			switch obj.Oid {
+			case transfer.pointer.Oid:
+				obj.Actions[lfs.ActionDownload].Href += "-missing"
+			case missingAction.pointer.Oid:
+				delete(obj.Actions, lfs.ActionDownload)
+			case refused.pointer.Oid, corrupt.pointer.Oid:
+			default:
+				continue
+			}
+			// Put failures first so this batch must continue past them.
+			resp.Objects[i], resp.Objects[failures] = resp.Objects[failures], obj
+			failures++
+		}
+	})
+	withLFSClients(t, build)
+
+	owner, err := be.CreateUser(be.ctx, "mirror-owner", proto.UserOptions{Admin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := be.CreateRepository(be.ctx, "mirror", owner, proto.RepositoryOptions{Mirror: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.CommitFilesToBareRepository(t, be.repoPath("mirror"), lfsPointerFiles(objects))
+	test.RunGit(t, be.repoPath("mirror"), "config", "lfs.url", "https://1.1.1.1/x.git")
+
+	failures := map[string]string{
+		refused.pointer.Oid:       "not found",
+		transfer.pointer.Oid:      "request failed with status 404 Not Found",
+		missingAction.pointer.Oid: "missing action 'download'",
+		corrupt.pointer.Oid:       "LFS object content does not match",
+	}
+	policy := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := be.FetchMirrorLFSObjects(be.ctx, repo, policy)
+		for oid, message := range failures {
+			if want := fmt.Sprintf("LFS object %q: %s", oid, message); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("sync %d: error = %v, want %q", attempt, err, want)
+			}
+		}
+		// Only the corrupt object sends data again on the second sync.
+		if got, want := sent(), len(objects)-len(failures)+attempt; got != want {
+			t.Errorf("sync %d: server sent %d objects in total, want %d", attempt, got, want)
+		}
+		if got, want := batches(), attempt+1; got != want {
+			t.Errorf("sync %d: server answered %d batches in total, want %d", attempt, got, want)
+		}
+
+		for _, obj := range objects {
+			p := obj.pointer
+			record, recordErr := be.store.GetLFSObjectByOid(be.ctx, be.db, repo.ID(), p.Oid)
+			name := filepath.Join(lfsobject.Root(cfg.DataPath, repo.ID()), lfsobject.ObjectName(p.Oid))
+			content, readErr := os.ReadFile(name)
+			if _, failed := failures[p.Oid]; failed {
+				if !errors.Is(recordErr, db.ErrRecordNotFound) || !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("sync %d: failed object %s: record error %v, file error %v, want both absent", attempt, p.Oid, recordErr, readErr)
+				}
+				continue
+			}
+			if recordErr != nil || record.Size != p.Size {
+				t.Errorf("sync %d: object %s: record = %+v, error = %v, want size %d", attempt, p.Oid, record, recordErr, p.Size)
+			}
+			if readErr != nil || string(content) != obj.content {
+				t.Errorf("sync %d: object %s: content = %q, error = %v, want %q", attempt, p.Oid, content, readErr, obj.content)
+			}
+		}
 	}
 }
 
@@ -467,7 +551,7 @@ func TestFetchMirrorLFSObjectsChecksEndpointFirst(t *testing.T) {
 	admin := ssrf.GitRemotePolicy{AllowAnySSHHost: true}
 	be, cfg := newImportBackend(t)
 	objects := lfsObjects("checked", 3)
-	build, sent, _ := serveLFS(t, objects)
+	build, sent, _ := serveLFS(t, objects, nil)
 	endpoints := withLFSClients(t, build)
 
 	owner, err := be.CreateUser(context.Background(), "mirror-owner", proto.UserOptions{Admin: true})
