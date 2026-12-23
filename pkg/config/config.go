@@ -544,22 +544,26 @@ func (p problem) Error() string {
 
 // resolve returns path with a leading ~/ expanded, and resolved against the
 // data path when it is relative. It leaves an empty path empty.
-func (c *Config) resolve(path string) string {
-	path = expandHome(path)
-	if path == "" || filepath.IsAbs(path) {
-		return path
+func (c *Config) resolve(path string) (string, error) {
+	path, err := expandHome(path)
+	if err != nil || path == "" || filepath.IsAbs(path) {
+		return path, err
 	}
-	return filepath.Join(c.DataPath, path)
+	return filepath.Join(c.DataPath, path), nil
 }
 
-// expandHome replaces a leading ~/ in path with the user's home directory.
-func expandHome(path string) string {
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
-		}
+// expandHome replaces a leading ~/ in path with the user's home directory. It
+// returns path as it is, with an error, when that directory is not known.
+func expandHome(path string) (string, error) {
+	rest, ok := strings.CutPrefix(path, "~/")
+	if !ok {
+		return path, nil
 	}
-	return path
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path, fmt.Errorf("starts with ~/, but the home directory is not known: %w", err)
+	}
+	return filepath.Join(home, rest), nil
 }
 
 // Validate validates the configuration and reports every problem it finds.
@@ -586,25 +590,30 @@ func (c *Config) validate() []problem {
 	check("data-path", checkDataPath(c.DataPath))
 
 	// Use absolute paths
-	dp, err := filepath.Abs(expandHome(c.DataPath))
-	if err != nil {
-		check("data-path", err)
-		return problems
+	dp, err := expandHome(c.DataPath)
+	if err == nil {
+		dp, err = filepath.Abs(dp)
 	}
+	check("data-path", err)
 	c.DataPath = dp
 
 	c.SSH.PublicURL = strings.TrimSuffix(c.SSH.PublicURL, "/")
 	c.HTTP.PublicURL = strings.TrimSuffix(c.HTTP.PublicURL, "/")
 
-	c.SSH.KeyPath = c.resolve(c.SSH.KeyPath)
-	c.SSH.ClientKeyPath = c.resolve(c.SSH.ClientKeyPath)
-	c.HTTP.TLSKeyPath = c.resolve(c.HTTP.TLSKeyPath)
-	c.HTTP.TLSCertPath = c.resolve(c.HTTP.TLSCertPath)
-	c.OpenBao.CACertPath = c.resolve(c.OpenBao.CACertPath)
-	c.Log.Path = c.resolve(c.Log.Path)
+	resolve := func(key string, path *string, needs ...string) {
+		resolved, err := c.resolve(*path)
+		check(key, err, needs...)
+		*path = resolved
+	}
+	resolve("ssh.key-path", &c.SSH.KeyPath)
+	resolve("ssh.client-key-path", &c.SSH.ClientKeyPath)
+	resolve("http.tls-key-path", &c.HTTP.TLSKeyPath)
+	resolve("http.tls-cert-path", &c.HTTP.TLSCertPath)
+	resolve("openbao.ca-cert-path", &c.OpenBao.CACertPath)
+	resolve("log.path", &c.Log.Path)
 	check("db.data-source", CheckDataSource(c.DB.Driver, c.DB.DataSource), "db.driver")
 	if strings.HasPrefix(c.DB.Driver, "sqlite") {
-		c.DB.DataSource = c.resolve(c.DB.DataSource)
+		resolve("db.data-source", &c.DB.DataSource, "db.driver")
 	}
 
 	switch c.SSH.ClientStrictHostKeyChecking {
@@ -681,6 +690,11 @@ func (c *Config) validate() []problem {
 	}
 
 	// Validate keys
+	for i, key := range c.InitialAdminKeys {
+		if _, err := expandHome(key); err != nil {
+			check("initial-admin-keys", fmt.Errorf("item %d %w", i, err))
+		}
+	}
 	pks := make([]string, 0)
 	for _, key := range parseAuthKeys(c.InitialAdminKeys) {
 		ak := sshutils.MarshalAuthorizedKey(key)
@@ -702,9 +716,11 @@ func parseAuthKeys(aks []string) []ssh.PublicKey {
 	exist := make(map[string]struct{}, 0)
 	pks := make([]ssh.PublicKey, 0)
 	for _, key := range aks {
-		if bts, err := os.ReadFile(expandHome(key)); err == nil {
-			// key is a file
-			key = strings.TrimSpace(string(bts))
+		if path, err := expandHome(key); err == nil {
+			if bts, err := os.ReadFile(path); err == nil {
+				// key is a file
+				key = strings.TrimSpace(string(bts))
+			}
 		}
 
 		if pk, _, err := sshutils.ParseAuthorizedKey(key); err == nil {

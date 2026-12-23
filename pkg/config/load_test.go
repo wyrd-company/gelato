@@ -468,6 +468,40 @@ func TestHomeInPaths(t *testing.T) {
 	}
 }
 
+// TestUnknownHomeIsReported checks that a path that needs the home directory
+// is refused when that directory is not known, and no other path is.
+func TestUnknownHomeIsReported(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("HOME", "")
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	mustLoad(t, "--log-path=/tmp/~/gelato.log", "--ssh-key-path=key")
+
+	const problem = "starts with ~/, but the home directory is not known: "
+	for _, key := range []string{"data-path", "ssh.key-path", "ssh.client-key-path", "http.tls-key-path", "http.tls-cert-path", "openbao.ca-cert-path", "log.path"} {
+		s, _ := findSetting(key)
+		err := loadError(t, "--"+s.Flag()+"=~/x")
+		wantAll(t, err, key+" (--"+s.Flag()+"): "+problem)
+		if strings.Count(err, problem) != 1 {
+			t.Errorf("%s is reported more than once:\n%s", key, err)
+		}
+	}
+	wantAll(t, loadError(t, "--config=~/config.yml"), "--config: "+problem)
+	wantAll(t, loadError(t, "--data-path=~/gelato", "--log-path=~/gelato.log"), "data-path (--data-path): "+problem, "log.path (--log-path): "+problem)
+
+	// A higher source that needs no home directory settles the matter.
+	file := writeFile(t, dir, "gelato.yml", "data-path: ~/gelato\ninitial-admin-keys: [testdata/k1.pub, ~/admin.pub]\ndb: {data-source: ~/gelato.db}\n")
+	t.Setenv("GELATO_CONFIG", file)
+	os.Unsetenv("GELATO_DATA_PATH") //nolint:errcheck
+	wantAll(t, loadError(t),
+		"data-path ("+file+":1): "+problem,
+		"initial-admin-keys ("+file+":2): item 1 "+problem,
+		"db.data-source ("+file+":3): "+problem,
+	)
+	t.Setenv("GELATO_DB_DATA_SOURCE", "gelato.db")
+	mustLoad(t, "--data-path", dir, "--initial-admin-keys=[]")
+}
+
 // TestAdminKeysReplaceTheFile checks that a higher source replaces the admin
 // keys in the file, and says so when a deprecated file holds them, because
 // earlier versions combined the two.

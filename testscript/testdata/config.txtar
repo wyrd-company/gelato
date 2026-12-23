@@ -43,6 +43,14 @@ env GELATO_NATS_URL=nats://bot:s3cret@localhost:4222,ws://localhost:8080
 stderr 'nats.url \(GELATO_NATS_URL\): mixes WebSocket servers'
 ! stderr 's3cret'
 
+# an address no server can listen on is refused, also when a flag replaces it
+env GELATO_NATS_ENABLED=false
+env GELATO_NATS_URL=nats://localhost:4222
+! exec soft config validate --config listen.yml
+stderr 'ssh.listen-addr \(.*listen.yml:2\): want host:port, such as localhost:8080 or :8080, got "bad-address"'
+! exec soft config validate --config listen.yml --ssh-listen-addr=:23231
+stderr 'ssh.listen-addr \(.*listen.yml:2\): want host:port'
+
 # no error repeats a password
 env GELATO_NATS_ENABLED=true
 env GELATO_NATS_URL=nats://bot:s3cret@localhost:42x2
@@ -141,6 +149,9 @@ env GELATO_CONFIG=
 ! exec soft config validate
 stderr 'GELATO_CONFIG: want the path of the configuration file'
 
+-- listen.yml --
+ssh:
+  listen-addr: "bad-address"
 -- named.yml --
 name: Named
 -- broken.yml --

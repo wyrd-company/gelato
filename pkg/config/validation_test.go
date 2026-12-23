@@ -6,12 +6,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/wyrd-company/gelato/docs/specifications"
 )
 
 // loadError loads the configuration and returns its error, which must exist.
@@ -173,6 +176,11 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 		{file: "db: {driver: postgres, data-source: \"postgres://db:54x2/gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
 		{file: "db: {driver: postgres, data-source: \"host=db password=a b user=gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
 		{file: "jobs: {mirror-pull: every day}", flag: "--jobs-mirror-pull=@daily", err: "jobs.mirror-pull (FILE): want a cron expression"},
+		{file: "ssh: {listen-addr: bad-address}", flag: "--ssh-listen-addr=:23231", err: "ssh.listen-addr (FILE): want host:port"},
+		{file: "git: {listen-addr: bad-address}", flag: "--git-listen-addr=:9418", err: "git.listen-addr (FILE): want host:port"},
+		{file: "http: {listen-addr: bad-address}", flag: "--http-listen-addr=:23232", err: "http.listen-addr (FILE): want host:port"},
+		{file: "stats: {listen-addr: bad-address}", env: "GELATO_STATS_LISTEN_ADDR=:23233", err: "stats.listen-addr (FILE): want host:port"},
+		{file: "db: {data-source: \"postgres://db:54x2/gelato\"}", env: "GELATO_DB_DATA_SOURCE=gelato.db", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			clearEnv(t)
@@ -205,6 +213,57 @@ func TestDriverIsCheckedInTheResult(t *testing.T) {
 		writeFile(t, dir, FileName, "db: {driver: postgres, data-source: \""+dataSource+"\"}\n")
 		t.Setenv("GELATO_DB_DATA_SOURCE", "postgres://db/gelato")
 		mustLoad(t)
+	}
+}
+
+// TestSQLiteFileNamedLikeAKeyword checks that a file name that looks like a
+// PostgreSQL keyword and value is refused only for PostgreSQL.
+func TestSQLiteFileNamedLikeAKeyword(t *testing.T) {
+	const name = "port=blue.sqlite"
+	for _, file := range []string{
+		"db: {data-source: " + name + "}",
+		"db: {driver: sqlite, data-source: " + name + "}",
+	} {
+		clearEnv(t)
+		dir := t.TempDir()
+		t.Setenv("GELATO_DATA_PATH", dir)
+		writeFile(t, dir, FileName, file+"\n")
+		if got, want := mustLoad(t).DB.DataSource, filepath.Join(dir, name); got != want {
+			t.Errorf("%s: data source %q, want %q", file, got, want)
+		}
+		t.Setenv("GELATO_DB_DRIVER", "postgres")
+		wantAll(t, loadError(t), "db.data-source ("+filepath.Join(dir, FileName)+":1): is not a valid PostgreSQL connection string")
+	}
+}
+
+// TestListenAddresses checks which addresses are refused before a server
+// tries to listen on them.
+func TestListenAddresses(t *testing.T) {
+	for _, addr := range []string{":23231", ":0", "localhost:23231", "0.0.0.0:80", "[::]:80", "[::1]:80", "[fe80::1%eth0]:80", "git_server.example:65535", ":http"} {
+		if err := checkListenAddr(addr); err != nil {
+			t.Errorf("checkListenAddr(%q) = %v", addr, err)
+		}
+	}
+	for addr, want := range map[string]string{
+		"":                       "want host:port",
+		"bad-address":            "want host:port",
+		"23231":                  "want host:port",
+		"localhost:":             "want host:port",
+		"::1:80":                 "want host:port",
+		"[::1]":                  "want host:port",
+		"[::1:80":                "want host:port",
+		"[::zz]:80":              "want host:port",
+		"bad host:80":            "want host:port",
+		"http://localhost:23232": "want host:port",
+		":65536":                 "want a port",
+		":-1":                    "want a port",
+		":no-such-service":       "want a port",
+	} {
+		if err := checkListenAddr(addr); err == nil {
+			t.Errorf("checkListenAddr(%q) accepted the address", addr)
+		} else {
+			wantAll(t, err.Error(), want, strconv.Quote(addr))
+		}
 	}
 }
 
@@ -445,6 +504,68 @@ lfs:
 		"  max-object-bytes: 1073741824 # "+file+":10\n",
 	)
 	sameSettings(t, mustLoad(t, "--config", writeFile(t, dir, "shown.yml", out)), cfg)
+}
+
+// TestShowHidesOnlyCredentials checks that an @ outside the user information
+// of a URL does not hide the URL.
+func TestShowHidesOnlyCredentials(t *testing.T) {
+	for _, text := range []string{
+		"http://localhost:23232/@org",
+		"http://localhost:23232/org?owner=a@b",
+		"http://localhost:23232/org#a@b",
+		"http://[::1]:23232/@org",
+		"ssh://git@localhost:23231",
+		"plain:text@host",
+	} {
+		if mayHoldPassword(text) {
+			t.Errorf("%q is hidden", text)
+		}
+	}
+	for _, text := range []string{
+		"https://bot:s3cret@git.example",
+		"https://bot:s3cret@git.example/@org",
+		"https://:s3cret@git.example",
+		"https://bot:s3cret/x@git.example",
+		"https://bot:s3cret?x@git.example",
+		"https://bot:s3cret%zz@git.example",
+		"https://a.example,https://bot:s3cret@b.example",
+		"see/https://bot:s3cret@git.example",
+	} {
+		if !mayHoldPassword(text) {
+			t.Errorf("%q is shown", text)
+		}
+	}
+
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
+	t.Setenv("GELATO_NATS_URL", "nats://localhost:4222")
+	wantAll(t, show(t, mustLoad(t, "--http-public-url=http://localhost:23232/@org")),
+		"  public-url: http://localhost:23232/@org # --http-public-url\n",
+		"      - http://localhost:23232/@org # http.public-url\n",
+		"  url: <redacted> # GELATO_NATS_URL\n",
+	)
+}
+
+// TestSchemaKeywordsAreDocumented checks that the specification describes
+// each keyword that the schema adds to JSON Schema, and no other.
+func TestSchemaKeywordsAreDocumented(t *testing.T) {
+	spec, err := os.ReadFile("../../docs/specifications/configuration.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keywords := func(pattern string, text []byte) []string {
+		var found []string
+		for _, m := range regexp.MustCompile(pattern).FindAllSubmatch(text, -1) {
+			found = append(found, string(m[1]))
+		}
+		slices.Sort(found)
+		return slices.Compact(found)
+	}
+	used := keywords(`"(x-[a-z-]+)":`, specifications.ConfigurationSchema)
+	documented := keywords("(?m)^ *- `(x-[a-z-]+)`: ", spec)
+	if len(used) == 0 || !slices.Equal(used, documented) {
+		t.Errorf("the schema uses %q, and configuration.yml describes %q", used, documented)
+	}
 }
 
 // TestExplicitEmptyFile checks that an empty path does not count as no path.

@@ -1,8 +1,11 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -15,8 +18,9 @@ import (
 )
 
 // checkFormat returns what is wrong with a value that the schema allows, as
-// far as the value alone can show it.
-func (s Setting) checkFormat(v any) []error {
+// far as its own source can show it. source holds every setting in that
+// source, by key.
+func (s Setting) checkFormat(v any, source map[string]value) []error {
 	var errs []error
 	check := func(err error) {
 		if err != nil {
@@ -31,6 +35,8 @@ func (s Setting) checkFormat(v any) []error {
 	switch s.Key {
 	case "data-path":
 		check(checkDataPath(v.(string)))
+	case "ssh.listen-addr", "git.listen-addr", "http.listen-addr", "stats.listen-addr":
+		check(checkListenAddr(v.(string)))
 	case "ssh.client-allowed-hosts":
 		for _, host := range v.([]string) {
 			// Blank entries are dropped.
@@ -53,9 +59,12 @@ func (s Setting) checkFormat(v any) []error {
 			}
 		}
 	case "db.data-source":
-		// Whether the driver fits depends on another setting.
-		if source := v.(string); isPostgresURL(source) || postgresKeyword.MatchString(source) {
-			check(CheckDataSource("postgres", source))
+		// Whether the driver fits depends on the settings in effect. Keywords
+		// and values, such as port=blue.sqlite, are also a valid file name.
+		dataSource := v.(string)
+		forPostgres := source["db.driver"].v == "postgres"
+		if isPostgresURL(dataSource) || forPostgres && postgresKeyword.MatchString(dataSource) {
+			check(CheckDataSource("postgres", dataSource))
 		}
 	case "jobs.mirror-pull":
 		check(checkSchedule(v.(string)))
@@ -71,6 +80,26 @@ func (s Setting) checkFormat(v any) []error {
 func checkDataPath(path string) error {
 	if strings.ContainsAny(path, "\"\n\r") {
 		return fmt.Errorf("must not contain double quotes or line breaks: %q", path)
+	}
+	return nil
+}
+
+// hostName matches a host name, or no host, which means every address.
+var hostName = regexp.MustCompile(`^[A-Za-z0-9._-]*$`)
+
+// checkListenAddr checks that a server can listen on an address of this form.
+// It does not look up the host or try the port.
+func checkListenAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil && !hostName.MatchString(host) {
+		_, err = netip.ParseAddr(host)
+	}
+	if err != nil || port == "" {
+		return fmt.Errorf("want host:port, such as localhost:8080 or :8080, got %q", addr)
+	}
+	// The port can also be the name of a service, such as http.
+	if _, err := net.DefaultResolver.LookupPort(context.Background(), "tcp", port); err != nil {
+		return fmt.Errorf("want a port between 0 and 65535, got %q", addr)
 	}
 	return nil
 }

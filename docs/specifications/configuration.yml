@@ -9,13 +9,14 @@ description: |
 
   The normative definition is the JSON Schema [configuration.schema.v1.json](configuration.schema.v1.json). It holds each setting's key, type, default, accepted values and description, and its own description holds the rules the schema language cannot state: the sources and their precedence, how the file is found, how names are derived, how paths resolve, and the deprecated names. Gelato embeds the schema and checks every source of settings against it. The [configuration reference](../user/reference/configuration-reference.md), the published copy of the schema and the configuration flags in the [command line reference](../user/reference/command-line-reference.md) are generated from it.
 
-  The schema uses three keywords of its own:
+  The schema uses these keywords of its own:
 
   - `x-secret`: the setting can hold a password, so it has no flag and `gelato config show` prints it as `<redacted>`.
   - `x-legacy-separator`: the separator of the deprecated form of a list in an environment variable. A setting without it reads only a JSON array.
   - `x-legacy-seconds`: the duration was a whole number of seconds, which Gelato still reads with a warning.
   - `x-legacy-ignore-case`: the accepted values were read in upper case too, which Gelato still does with a warning.
   - `x-legacy-empty`: an empty string in the configuration file meant the default, which Gelato still accepts with a warning.
+  - `x-legacy-blank`: a key with no value in the configuration file meant an empty string, which Gelato still accepts with a warning.
 
   The schema describes only the current names. Gelato turns a deprecated key, variable or value into its current form, with a warning, before it checks the result against the schema.
 

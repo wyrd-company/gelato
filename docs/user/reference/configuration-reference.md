@@ -38,7 +38,7 @@ Write a list as a JSON array of strings, such as `["a","b"]`. `[]` is an empty l
 
 ## Paths
 
-A leading `~/` in a path is your home directory. A relative path is resolved against the data path, whichever source sets it, unless the setting says otherwise.
+A leading `~/` in a path is your home directory. Gelato stops when it cannot find that directory, such as when `HOME` is not set. A relative path is resolved against the data path, whichever source sets it, unless the setting says otherwise.
 
 ## Errors
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"io"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -14,9 +15,25 @@ import (
 // redacted stands in for a value that may hold a password.
 const redacted = "<redacted>"
 
-// urlPassword matches the user name and password in a URL. A password can
-// hold a slash that should have been encoded.
+// urlPassword matches what can be the user name and password in a URL. A
+// password can hold a slash that should have been encoded.
 var urlPassword = regexp.MustCompile(`://[^@]*:[^@]*@`)
+
+// mayHoldPassword tells whether text may hold a URL with a password. The @ of
+// a valid URL that names no user, such as http://localhost:23232/@org, is part
+// of its path.
+func mayHoldPassword(text string) bool {
+	if !urlPassword.MatchString(text) {
+		return false
+	}
+	u, err := url.Parse(text)
+	if err != nil || u.Host == "" || u.User != nil {
+		return true
+	}
+	// Another URL can follow, as in a list with commas.
+	_, rest, _ := strings.Cut(text, "://")
+	return urlPassword.MatchString(rest)
+}
 
 // Show writes the settings in effect as a configuration file, with the source
 // of each one in a comment. It prints the values the server uses, such as an
@@ -50,12 +67,12 @@ func (c *Config) Show(w io.Writer) error {
 		if list, ok := got.([]string); ok {
 			list = slices.Clone(list)
 			for i, item := range list {
-				if urlPassword.MatchString(item) {
+				if mayHoldPassword(item) {
 					list[i] = redacted
 				}
 			}
 			got = list
-		} else if set && s.Schema.Secret || urlPassword.MatchString(formatText(got)) {
+		} else if set && s.Schema.Secret || mayHoldPassword(formatText(got)) {
 			got = redacted
 		}
 

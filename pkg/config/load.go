@@ -70,9 +70,15 @@ func (l *layer) fail(key, source string, err error) {
 }
 
 // failSection records an error that hides the settings whose keys start with
-// prefix, so that nothing is concluded from their values.
+// prefix.
 func (l *layer) failSection(prefix string, err error) {
 	l.errs = append(l.errs, err)
+	l.hide(prefix)
+}
+
+// hide marks the settings whose keys start with prefix as failed, so that
+// nothing is concluded from their values.
+func (l *layer) hide(prefix string) {
 	for _, s := range settings {
 		if strings.HasPrefix(s.Key, prefix) {
 			l.failed[s.Key] = true
@@ -208,15 +214,23 @@ func (c *Config) readFile(flags *Flags) *layer {
 		}
 	}
 
-	dataPath := expandHome(c.DataPath)
 	if named && path == "" {
 		l.failSection("", fmt.Errorf("%s: want the path of the configuration file, got an empty value", source))
 		return l
 	}
 	if !named {
+		dataPath, err := expandHome(c.DataPath)
+		if err != nil {
+			// validate reports the data path, with its source.
+			l.hide("")
+			return l
+		}
 		path, source = filepath.Join(dataPath, FileName), "data-path"
 	}
-	path, err := filepath.Abs(expandHome(path))
+	path, err := expandHome(path)
+	if err == nil {
+		path, err = filepath.Abs(path)
+	}
 	if err != nil {
 		l.failSection("", fmt.Errorf("%s: %w", source, err))
 		return l
@@ -245,7 +259,8 @@ func (c *Config) readFile(flags *Flags) *layer {
 	l.readYAML(path, data)
 
 	if v, ok := l.values["data-path"]; ok {
-		if p := expandHome(v.v.(string)); p != "" && !filepath.IsAbs(p) {
+		// validate reports a home directory that is not known.
+		if p, err := expandHome(v.v.(string)); err == nil && p != "" && !filepath.IsAbs(p) {
 			v.v = filepath.Join(filepath.Dir(path), p)
 			l.values["data-path"] = v
 		}
@@ -491,7 +506,7 @@ func (l *layer) check() {
 		if !ok || l.failed[s.Key] {
 			continue
 		}
-		for _, err := range s.checkFormat(v.v) {
+		for _, err := range s.checkFormat(v.v, l.values) {
 			l.fail(s.Key, v.source, err)
 		}
 	}
