@@ -15,9 +15,8 @@
         "ghcr_smoke_recipe": "./.github/actions/smoke-image",
         "ghcr_unit": "gelato",
         "hooks": [
-          "server-release github-release.yml gelato follows=ghcr tag-input=tag permissions=contents:write",
+          "server-release github-release.yml gelato follows=ghcr tag-input=tag permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
           "messages-release github-release.yml gelato-messages follows=npm tag-input=tag permissions=contents:write",
-          "product-page publish-docs.yml gelato follows=ghcr tag-input=ref secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
           "docs publish-docs.yml gelato-docs follows=ghcr tag-input=ref secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
         ],
         "npm_build_recipe": "./.github/actions/build-npm",
@@ -328,7 +327,7 @@
           "origin": "toha"
         },
         ".github/intentional/plan.json": {
-          "blob": "4797247798f3b0ec4ae780a03368162dcb980720",
+          "blob": "830dcfbbdd86ff22df6717ed72761cd75f966a30",
           "mode": "100644",
           "origin": "toha"
         },
@@ -358,7 +357,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "1b72cb19a0fb270382fe89ef29f23bcf7a5d4075",
+          "blob": "366121c640e619b3f66c25a14660bc7563588142",
           "mode": "100644",
           "origin": "toha"
         },

@@ -1,7 +1,8 @@
 name: Publish to wyrd.foo
 
 on:
-  # A release hook: release.yml calls it for each gelato and gelato-docs release.
+  # A release hook: release.yml calls it for each gelato-docs release, and
+  # github-release.yml calls it once the server's GitHub Release is public.
   workflow_call:
     inputs:
       ref:
@@ -92,10 +93,14 @@ jobs:
   source:
     name: Verify docs publication source from main
     # A manual run starts on main. A release hook runs in release.yml's
-    # workflow_dispatch run, at the release's tag.
+    # workflow_dispatch run, at the tag of the release's first unit by id, which
+    # is gelato whenever the release carries the server. The docs hook then
+    # leaves the documentation to github-release.yml, which publishes the same
+    # commit after the server's GitHub Release.
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/gelato'))
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/gelato')) &&
+      !(startsWith(github.ref, 'refs/tags/gelato@') && startsWith(inputs.ref, 'gelato-docs@'))
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.source.outputs.sha }}

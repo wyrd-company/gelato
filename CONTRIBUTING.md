@@ -73,9 +73,9 @@ Review the generated Markdown under [`.intentional/intents/`](.intentional/inten
 2. Review the versions and changelogs in the release pull request. GitHub holds its checks until someone with write access selects **Approve workflows to run**. Merge it when the checks pass and you want to release.
 3. After `ci` passes for the merged commit, **Version** creates the tags and starts the **Release** workflow ([`release.yml`](.github/workflows/release.yml)). No further approval is needed. **Release** builds the candidates, smoke tests them, and publishes whichever units are releasing:
 
-   - `gelato` moves the tested image digest to its version tag on GHCR, and for a stable version also to `<major>.<minor>`, `latest`, and, from 1.0.0, `<major>`. It then publishes the server's GitHub Release and the documentation.
+   - `gelato` moves the tested image digest to its version tag on GHCR, and for a stable version also to `<major>.<minor>`, `latest`, and, from 1.0.0, `<major>`. It then publishes the server's GitHub Release and, once that is public, the documentation.
    - `gelato-messages` publishes the package to npmjs through trusted publishing, then publishes the package's GitHub Release.
-   - `gelato-docs` publishes the documentation to wyrd.foo. It has no GitHub Release.
+   - `gelato-docs` publishes the documentation to wyrd.foo. It has no GitHub Release. In a release that also carries `gelato`, the documentation is published once, after the server's GitHub Release.
 
 4. Check that the **Release** run succeeds. If a job fails, fix the cause and select **Re-run failed jobs** in that run. If the fix needs a new commit, run **Abandon release** from `main` with the version tag, then ship a newer version. See [Recover a release](https://intentional.foo/docs/release/recover-standalone/).
 

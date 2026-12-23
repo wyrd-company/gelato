@@ -1,5 +1,7 @@
 # A release hook: release.yml calls it once the unit's image or package is
-# published. The docs publisher waits for the server's GitHub Release.
+# published. For the server it then publishes the documentation, because the
+# docs publisher needs the server's GitHub Release to be public and a release
+# hook cannot follow another one.
 name: Publish the GitHub Release
 
 on:
@@ -8,6 +10,12 @@ on:
       tag:
         description: The gelato or gelato-messages release tag
         type: string
+    secrets:
+      # Only the server's release publishes the documentation.
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        required: false
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        required: false
 
 permissions: {}
 
@@ -37,3 +45,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: bash scripts/publish-github-release.sh "$TAG" "$RUNNER_TEMP/prepared-release/files"
+
+  docs:
+    name: Publish the documentation
+    needs: publish
+    if: startsWith(inputs.tag, 'gelato@')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      ref: ${{ inputs.tag }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}

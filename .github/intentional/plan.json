@@ -36,13 +36,6 @@
       ],
       "tag_input": "tag"
     },
-    "product-page": {
-      "release_unit": "gelato",
-      "follows": [
-        "ghcr"
-      ],
-      "tag_input": "ref"
-    },
     "docs": {
       "release_unit": "gelato-docs",
       "follows": [
@@ -60,7 +53,6 @@
     "published:ghcr": "publish-ghcr.yml",
     "ran:server-release": "github-release.yml",
     "ran:messages-release": "github-release.yml",
-    "ran:product-page": "publish-docs.yml",
     "ran:docs": "publish-docs.yml"
   }
 }

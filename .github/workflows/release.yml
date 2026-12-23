@@ -129,6 +129,9 @@ jobs:
     uses: ./.github/workflows/github-release.yml
     with:
       "tag": ${{ fromJSON(needs.claim.outputs.tags)['gelato'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
 
   hook-messages-release:
     needs: [claim, build, smoke-npm, smoke-ghcr, publish-npm]
@@ -140,20 +143,6 @@ jobs:
     uses: ./.github/workflows/github-release.yml
     with:
       "tag": ${{ fromJSON(needs.claim.outputs.tags)['gelato-messages'] }}
-
-  hook-product-page:
-    needs: [claim, build, smoke-npm, smoke-ghcr, publish-ghcr]
-    if: >-
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
-      fromJSON(inputs.plan).hooks['product-page'].release_unit == 'gelato'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/publish-docs.yml
-    with:
-      "ref": ${{ fromJSON(needs.claim.outputs.tags)['gelato'] }}
-    secrets:
-      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
-      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
 
   hook-docs:
     needs: [claim, build, smoke-npm, smoke-ghcr, publish-ghcr]
@@ -171,7 +160,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [claim, build, smoke-npm, smoke-ghcr, publish-npm, publish-ghcr, hook-server-release, hook-messages-release, hook-product-page, hook-docs]
+    needs: [claim, build, smoke-npm, smoke-ghcr, publish-npm, publish-ghcr, hook-server-release, hook-messages-release, hook-docs]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
