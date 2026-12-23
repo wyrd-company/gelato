@@ -279,7 +279,10 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 				if len(parts) != 2 {
 					e.T().Fatal("invalid environment variable", env)
 				}
-				e.Setenv(parts[0], parts[1])
+				// Environ tells a hook to read no file; the server reads its own.
+				if parts[0] != "GELATO_CONFIG" {
+					e.Setenv(parts[0], parts[1])
+				}
 			}
 			// Environ gives a hook a log file; the server logs to stderr.
 			e.Setenv("GELATO_LOG_PATH", "")

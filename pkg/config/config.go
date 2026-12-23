@@ -362,17 +362,19 @@ type Config struct {
 	// file is the configuration file Load read, or "" when there was none.
 	file string
 
-	// explicitFile is true when file was named rather than found in the data
-	// path.
-	explicitFile bool
-
 	// set holds the values Load read, by key, as their sources gave them.
 	set map[string]value
+
+	// addedOrigin is true when validate put http.public-url in front of
+	// http.cors.allowed-origins.
+	addedOrigin bool
 }
 
 // Environ returns the environment that hands this configuration to a Git hook
-// process. A hook logs to a file of its own unless log.path names one,
-// because its standard error goes to whoever pushed.
+// process. It holds every setting and names an empty configuration file, so
+// a file that changes, moves or breaks while the server runs has no effect
+// until the server restarts. A hook logs to a file of its own unless log.path
+// names one, because its standard error goes to whoever pushed.
 func (c *Config) Environ() []string {
 	envs := []string{
 		fmt.Sprintf("SOFT_SERVE_BIN_PATH=%s", binPath),
@@ -381,9 +383,7 @@ func (c *Config) Environ() []string {
 		return envs
 	}
 
-	if c.explicitFile {
-		envs = append(envs, envConfig+"="+c.file)
-	}
+	envs = append(envs, envConfig+"="+os.DevNull)
 	hook := *c
 	if hook.Log.Path == "" {
 		hook.Log.Path = filepath.Join(c.DataPath, "log", "hooks.log")
@@ -533,6 +533,9 @@ func ValidateOpenBaoURL(raw string, allowInsecureHTTP bool) error {
 type problem struct {
 	key string
 	err error
+
+	// needs lists the other settings that make the value wrong.
+	needs []string
 }
 
 func (p problem) Error() string {
@@ -571,20 +574,21 @@ func (c *Config) Validate() error {
 
 func (c *Config) validate() []problem {
 	var problems []problem
-	fail := func(key, format string, args ...any) {
-		problems = append(problems, problem{key, fmt.Errorf(format, args...)})
+	check := func(key string, err error, needs ...string) {
+		if err != nil {
+			problems = append(problems, problem{key, err, needs})
+		}
+	}
+	fail := func(key, message string, needs ...string) {
+		check(key, errors.New(message), needs...)
 	}
 
-	// The data path reaches ssh inside a double-quoted option value, where
-	// nothing escapes a double quote or a line break.
-	if strings.ContainsAny(c.DataPath, "\"\n\r") {
-		fail("data-path", "must not contain double quotes or line breaks: %q", c.DataPath)
-	}
+	check("data-path", checkDataPath(c.DataPath))
 
 	// Use absolute paths
 	dp, err := filepath.Abs(expandHome(c.DataPath))
 	if err != nil {
-		fail("data-path", "%w", err)
+		check("data-path", err)
 		return problems
 	}
 	c.DataPath = dp
@@ -598,6 +602,7 @@ func (c *Config) validate() []problem {
 	c.HTTP.TLSCertPath = c.resolve(c.HTTP.TLSCertPath)
 	c.OpenBao.CACertPath = c.resolve(c.OpenBao.CACertPath)
 	c.Log.Path = c.resolve(c.Log.Path)
+	check("db.data-source", CheckDataSource(c.DB.Driver, c.DB.DataSource), "db.driver")
 	if strings.HasPrefix(c.DB.Driver, "sqlite") {
 		c.DB.DataSource = c.resolve(c.DB.DataSource)
 	}
@@ -609,8 +614,8 @@ func (c *Config) validate() []problem {
 	default:
 		// "no" and "off" would accept any host key, so the client key would
 		// authenticate to whichever host answers; "ask" needs a terminal.
-		fail("ssh.client-strict-host-key-checking", "%q is not %q or %q",
-			c.SSH.ClientStrictHostKeyChecking, StrictHostKeyCheckingAcceptNew, StrictHostKeyCheckingYes)
+		check("ssh.client-strict-host-key-checking", fmt.Errorf("%q is not %q or %q",
+			c.SSH.ClientStrictHostKeyChecking, StrictHostKeyCheckingAcceptNew, StrictHostKeyCheckingYes))
 	}
 
 	// Drop blank entries, then parse the list once, so a mistake is reported
@@ -619,9 +624,7 @@ func (c *Config) validate() []problem {
 		return strings.TrimSpace(s) == ""
 	})
 	allowed, err := ssrf.ParseAllowedHosts(c.SSH.ClientAllowedHosts)
-	if err != nil {
-		fail("ssh.client-allowed-hosts", "%w", err)
-	}
+	check("ssh.client-allowed-hosts", err)
 	c.SSH.allowedHosts = allowed
 
 	c.OpenBao.PublicKeyURL = strings.TrimSpace(c.OpenBao.PublicKeyURL)
@@ -634,24 +637,25 @@ func (c *Config) validate() []problem {
 	}
 	if c.OpenBao.Enabled {
 		if c.OpenBao.PublicKeyURL == "" {
-			fail("openbao.public-key-url", "is required when openbao.enabled is true")
-		} else if err := ValidateOpenBaoURL(c.OpenBao.PublicKeyURL, c.OpenBao.AllowInsecureHTTP); err != nil {
-			fail("openbao.public-key-url", "%w", err)
+			fail("openbao.public-key-url", "is required when openbao.enabled is true", "openbao.enabled")
+		} else {
+			check("openbao.public-key-url", ValidateOpenBaoURL(c.OpenBao.PublicKeyURL, c.OpenBao.AllowInsecureHTTP), "openbao.enabled", "openbao.allow-insecure-http")
 		}
 		for i, u := range c.OpenBao.AdditionalPublicKeyURLs {
 			// A blank entry is a mistake, not a way to empty the list; [] is.
 			if u == "" {
-				fail("openbao.additional-public-key-urls", "entry %d is blank", i)
-			} else if err := ValidateOpenBaoURL(u, c.OpenBao.AllowInsecureHTTP); err != nil {
-				fail("openbao.additional-public-key-urls", "%w", err)
+				check("openbao.additional-public-key-urls", fmt.Errorf("entry %d is blank", i), "openbao.enabled")
+			} else {
+				check("openbao.additional-public-key-urls", ValidateOpenBaoURL(u, c.OpenBao.AllowInsecureHTTP), "openbao.enabled", "openbao.allow-insecure-http")
 			}
 		}
 		if c.OpenBao.RequestTimeout < 0 {
-			fail("openbao.request-timeout", "must be greater than zero")
+			fail("openbao.request-timeout", "must be greater than zero", "openbao.enabled")
 		}
 	}
+	check("nats.url", checkNATSURL(c.NATS.URL))
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
-		fail("nats.request-max-skew", "must be greater than zero when nats.enabled is true")
+		fail("nats.request-max-skew", "must be greater than zero when nats.enabled is true", "nats.enabled")
 	}
 	// Zero means the default.
 	if c.LFS.MaxObjectBytes == 0 {
@@ -661,10 +665,10 @@ func (c *Config) validate() []problem {
 		fail("lfs.max-object-bytes", "must be greater than zero")
 	}
 	if strings.HasPrefix(c.DB.Driver, "postgres") && c.LFS.MaxObjectBytes > MaxPostgresLFSObjectBytes {
-		fail("lfs.max-object-bytes", "must be at most %d with the postgres driver", MaxPostgresLFSObjectBytes)
+		check("lfs.max-object-bytes", fmt.Errorf("must be at most %d with the postgres driver", MaxPostgresLFSObjectBytes), "db.driver")
 	}
 	if c.RemotePush.Enabled && c.RemotePush.Timeout <= 0 {
-		fail("remote-push.timeout", "must be greater than zero when remote-push.enabled is true")
+		fail("remote-push.timeout", "must be greater than zero when remote-push.enabled is true", "remote-push.enabled")
 	}
 	// Zero means the default; imports and mirror syncs always have a time
 	// limit.
@@ -686,6 +690,7 @@ func (c *Config) validate() []problem {
 
 	if !slices.Contains(c.HTTP.CORS.AllowedOrigins, c.HTTP.PublicURL) {
 		c.HTTP.CORS.AllowedOrigins = append([]string{c.HTTP.PublicURL}, c.HTTP.CORS.AllowedOrigins...)
+		c.addedOrigin = true
 	}
 
 	return problems

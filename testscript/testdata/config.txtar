@@ -11,6 +11,30 @@ stderr 'nats.enabled \(GELATO_NATS_ENABLED\): want true or false, got "maybe"'
 stderr 'nats.enabled \(GELATO_NATS_ENABLED\)'
 env GELATO_NATS_ENABLED=false
 
+# every independent mistake is reported at once, flags included
+! exec soft config validate --config broken.yml --nats-enabled --nats-request-max-skew=0 --ssh-enabled=perhaps --git-max-connections=many
+stderr 'unknown key "unknown"'
+stderr 'git.max-connections \(.*broken.yml:3\): want a whole number, got "32"'
+stderr 'nats.request-max-skew \(--nats-request-max-skew\): must be greater than zero'
+stderr 'ssh.enabled \(--ssh-enabled\)'
+stderr 'git.max-connections \(--git-max-connections\)'
+
+# no error repeats a password
+env GELATO_NATS_ENABLED=true
+env GELATO_NATS_URL=nats://bot:s3cret@localhost:42x2
+! exec soft config validate
+stderr 'nats.url \(GELATO_NATS_URL\): is not a valid server URL'
+! stderr 's3cret'
+! exec soft serve
+stderr 'nats.url \(GELATO_NATS_URL\): is not a valid server URL'
+! stderr 's3cret'
+env GELATO_NATS_ENABLED=false
+env GELATO_NATS_URL=nats://localhost:4222
+
+# a path that is named must not be empty
+! exec soft config validate --config=
+stderr '--config: want the path of the configuration file'
+
 # a file that is named must exist
 ! exec soft serve --config missing.yml
 stderr 'missing.yml: no such file'
@@ -41,6 +65,18 @@ git -C repo1 add README.md
 git -C repo1 commit -m 'first'
 git -C repo1 push origin HEAD
 ! stderr 'deprecated'
+
+# a push uses the settings the server started with, also over HTTP, when the
+# file breaks while the server runs
+soft token create 'push'
+cp stdout tokenfile
+envfile TOKEN=tokenfile
+cp $DATA_PATH/config.yml good.yml
+cp broken.yml $DATA_PATH/config.yml
+git -C repo1 commit --allow-empty -m 'second'
+git -C repo1 push origin HEAD
+git -C repo1 push http://$TOKEN@localhost:$HTTP_PORT/repo1 HEAD:refs/heads/http
+cp good.yml $DATA_PATH/config.yml
 stopserver
 env SOFT_SERVE_NAME=
 exec soft config validate
@@ -62,6 +98,29 @@ stdout 'config.yml'
 stderr -count=1 'Warning'
 stderr 'a number of seconds in ssh.idle-timeout is deprecated; use 600s'
 
+# a push also works after the file that GELATO_CONFIG names is renamed
+env GELATO_CONFIG=$WORK/named.yml
+exec soft serve &
+ensureserverrunning SSH_PORT
+git -C repo1 commit --allow-empty -m 'third'
+git -C repo1 push ssh://localhost:$SSH_PORT/repo1 HEAD
+mv named.yml named.yml.old
+git -C repo1 commit --allow-empty -m 'fourth'
+git -C repo1 push ssh://localhost:$SSH_PORT/repo1 HEAD
+stopserver
+! exec soft config validate
+stderr 'named.yml: no such file'
+
+env GELATO_CONFIG=
+! exec soft config validate
+stderr 'GELATO_CONFIG: want the path of the configuration file'
+
+-- named.yml --
+name: Named
+-- broken.yml --
+unknown: 1
+git:
+  max-connections: "32"
 -- old.yaml --
 # Gelato server configuration
 

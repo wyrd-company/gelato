@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -24,6 +26,10 @@ const (
 
 	// envConfig names the configuration file to read.
 	envConfig = EnvPrefix + "CONFIG"
+
+	// envNoColor turns colour off, whatever any other source says, when it
+	// is set, also to nothing.
+	envNoColor = "NO_COLOR"
 )
 
 // legacyEnvConfig are the deprecated names of envConfig, highest precedence
@@ -44,6 +50,14 @@ type layer struct {
 	values   map[string]value
 	warnings []string
 	errs     []error
+
+	// failed holds the keys the source sets, or may set, to a value that
+	// cannot be used.
+	failed map[string]bool
+}
+
+func newLayer() *layer {
+	return &layer{values: map[string]value{}, failed: map[string]bool{}}
 }
 
 func (l *layer) warnf(format string, args ...any) {
@@ -52,6 +66,18 @@ func (l *layer) warnf(format string, args ...any) {
 
 func (l *layer) fail(key, source string, err error) {
 	l.errs = append(l.errs, fmt.Errorf("%s (%s): %w", key, source, err))
+	l.failed[key] = true
+}
+
+// failSection records an error that hides the settings whose keys start with
+// prefix, so that nothing is concluded from their values.
+func (l *layer) failSection(prefix string, err error) {
+	l.errs = append(l.errs, err)
+	for _, s := range settings {
+		if strings.HasPrefix(s.Key, prefix) {
+			l.failed[s.Key] = true
+		}
+	}
 }
 
 // Load reads the configuration from the defaults, the configuration file,
@@ -63,60 +89,58 @@ func Load(flags *Flags) (*Config, []string, error) {
 		flags = &Flags{}
 	}
 	cfg := DefaultConfig()
-	if v, ok := flags.values["data-path"]; ok {
+	fromFlags := flags.layer()
+	if v, ok := fromFlags.values["data-path"]; ok && v.v != "" {
 		cfg.DataPath = v.v.(string)
 	}
 
-	file := cfg.readFile(flags.File)
+	file := cfg.readFile(flags)
 	layers := append([]*layer{file}, envLayers()...)
-	layers = append(layers, &layer{values: flags.values})
+	layers = append(layers, fromFlags, noColorLayer())
+	err := cfg.load(layers)
 
 	var warnings []string
-	var errs []error
 	for _, l := range layers {
-		l.checkSchema()
 		warnings = append(warnings, l.warnings...)
-		errs = append(errs, l.errs...)
 	}
-	if len(errs) > 0 {
-		return nil, warnings, errors.Join(errs...)
+	if err != nil {
+		return nil, warnings, err
 	}
-
 	if w := file.replacedAdminKeys(layers[1:]); w != "" {
 		warnings = append(warnings, w)
 	}
-	if err := cfg.apply(layers); err != nil {
-		return nil, warnings, err
+	return cfg, warnings, nil
+}
+
+// load checks each of layers, combines them, and checks the result. The error
+// names every problem that the values without one of their own can show.
+func (c *Config) load(layers []*layer) error {
+	var errs []error
+	for _, l := range layers {
+		l.check()
+		errs = append(errs, l.errs...)
 	}
-	for _, p := range cfg.validate() {
+	unknown, err := c.apply(layers)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, p := range c.validate() {
+		if unknown[p.key] || slices.ContainsFunc(p.needs, func(key string) bool { return unknown[key] }) {
+			continue
+		}
 		source := "default"
-		if v, ok := cfg.set[p.key]; ok {
+		if v, ok := c.set[p.key]; ok {
 			source = v.source
 		}
 		errs = append(errs, fmt.Errorf("%s (%s): %w", p.key, source, p.err))
 	}
-	if len(errs) > 0 {
-		return nil, warnings, errors.Join(errs...)
-	}
-	return cfg, warnings, nil
+	return errors.Join(errs...)
 }
 
 // ParseEnv sets the settings that the environment holds, and validates the
 // configuration.
 func (c *Config) ParseEnv() error {
-	layers := envLayers()
-	var errs []error
-	for _, l := range layers {
-		l.checkSchema()
-		errs = append(errs, l.errs...)
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	if err := c.apply(layers); err != nil {
-		return err
-	}
-	return c.Validate()
+	return c.load(append(envLayers(), noColorLayer()))
 }
 
 // File returns the configuration file that Load read, or "" when there was
@@ -125,22 +149,28 @@ func (c *Config) File() string {
 	return c.file
 }
 
-// apply sets the settings in layers, the last of which wins.
-func (c *Config) apply(layers []*layer) error {
+// apply sets the settings in layers, the last of which wins. It returns the
+// keys whose value is unknown, because the last layer that sets them failed.
+func (c *Config) apply(layers []*layer) (map[string]bool, error) {
 	c.set = map[string]value{}
+	unknown := map[string]bool{}
 	for _, l := range layers {
+		for key := range l.failed {
+			unknown[key] = true
+		}
 		for key, v := range l.values {
 			c.set[key] = v
+			delete(unknown, key)
 		}
 	}
 	for _, s := range settings {
 		if v, ok := c.set[s.Key]; ok {
 			if err := s.assign(c, v.v); err != nil {
-				return fmt.Errorf("%s (%s): %w", s.Key, v.source, err)
+				return unknown, fmt.Errorf("%s (%s): %w", s.Key, v.source, err)
 			}
 		}
 	}
-	return nil
+	return unknown, nil
 }
 
 // replacedAdminKeys warns when a deprecated file and a later source both set
@@ -159,36 +189,41 @@ func (l *layer) replacedAdminKeys(later []*layer) string {
 	return ""
 }
 
-// readFile reads the configuration file at path, or at the path in the
-// environment, or in the data path. Only the last may be missing.
-func (c *Config) readFile(path string) *layer {
-	l := &layer{values: map[string]value{}}
+// readFile reads the configuration file that the flag names, or the
+// environment, or the one in the data path. Only the last may be missing.
+func (c *Config) readFile(flags *Flags) *layer {
+	l := newLayer()
+	path, named := flags.file()
 	source := "--config"
-	if path == "" {
-		path, source = os.Getenv(envConfig), envConfig
+	if !named {
+		path, named = os.LookupEnv(envConfig)
+		source = envConfig
 	}
 	for _, name := range legacyEnvConfig {
 		if v := os.Getenv(name); v != "" {
 			l.warnf("%s is deprecated; use %s or --config", name, envConfig)
-			if path == "" {
-				path, source = v, name
+			if !named {
+				path, source, named = v, name, true
 			}
 		}
 	}
 
 	dataPath := expandHome(c.DataPath)
-	c.explicitFile = path != ""
-	if !c.explicitFile {
+	if named && path == "" {
+		l.failSection("", fmt.Errorf("%s: want the path of the configuration file, got an empty value", source))
+		return l
+	}
+	if !named {
 		path, source = filepath.Join(dataPath, FileName), "data-path"
 	}
 	path, err := filepath.Abs(expandHome(path))
 	if err != nil {
-		l.errs = append(l.errs, fmt.Errorf("%s: %w", source, err))
+		l.failSection("", fmt.Errorf("%s: %w", source, err))
 		return l
 	}
 
 	data, err := os.ReadFile(path)
-	if !c.explicitFile {
+	if !named {
 		legacy := filepath.Join(filepath.Dir(path), legacyFileName)
 		legacyData, legacyErr := os.ReadFile(legacy)
 		missing := errors.Is(err, fs.ErrNotExist)
@@ -203,7 +238,7 @@ func (c *Config) readFile(path string) *layer {
 		}
 	}
 	if err != nil {
-		l.errs = append(l.errs, fmt.Errorf("%s: read the configuration file: %w", source, err))
+		l.failSection("", fmt.Errorf("%s: read the configuration file: %w", source, err))
 		return l
 	}
 	c.file = path
@@ -224,12 +259,12 @@ func (l *layer) readYAML(path string, data []byte) {
 	var doc yaml.Node
 	if err := d.Decode(&doc); err != nil {
 		if !errors.Is(err, io.EOF) {
-			l.errs = append(l.errs, fmt.Errorf("%s: %w", path, err))
+			l.failSection("", fmt.Errorf("%s: %w", path, err))
 		}
 		return
 	}
 	if err := d.Decode(&yaml.Node{}); !errors.Is(err, io.EOF) {
-		l.errs = append(l.errs, fmt.Errorf("%s: want one YAML document", path))
+		l.failSection("", fmt.Errorf("%s: want one YAML document", path))
 		return
 	}
 	l.readMapping(path, doc.Content[0], rootSchema, "", "")
@@ -247,7 +282,7 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 	}
 	at := func(n *yaml.Node) string { return fmt.Sprintf("%s:%d", path, n.Line) }
 	if node.Kind != yaml.MappingNode {
-		l.errs = append(l.errs, fmt.Errorf("%s: want keys and values in %q", at(node), strings.TrimSuffix(prefix, ".")))
+		l.failSection(prefix, fmt.Errorf("%s: want keys and values in %q", at(node), strings.TrimSuffix(prefix, ".")))
 		return
 	}
 
@@ -262,7 +297,11 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 		}
 		key := prefix + name
 		if seen[name] {
-			l.errs = append(l.errs, fmt.Errorf("%s: %s is set twice", at(k), key))
+			section := key
+			if child.Properties != nil {
+				section += "."
+			}
+			l.failSection(section, fmt.Errorf("%s: %s is set twice", at(k), key))
 			continue
 		}
 		seen[name] = true
@@ -286,50 +325,117 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 			continue
 		}
 		if replacement != "" {
-			l.warnf("%s: a number of seconds in %s is deprecated; use %s", at(v), key, replacement)
+			old := strconv.Quote(v.Value)
+			if setting.Type == durationType {
+				old = "a number of seconds"
+			}
+			l.warnf("%s: %s in %s is deprecated; use %s", at(v), old, key, replacement)
 		}
 		l.values[key] = value{got, at(v)}
 	}
 }
 
 // parseNode reads a value from a configuration file, as parseText does from
-// text.
+// text. The value has the YAML type that the schema gives the setting, except
+// in the deprecated forms.
 func (s Setting) parseNode(node *yaml.Node) (v any, replacement string, err error) {
 	if s.Type.Kind() == reflect.Slice {
-		list := []string{}
 		if node.Kind != yaml.SequenceNode {
 			return nil, "", errors.New("want a list of strings")
 		}
+		list := make([]string, len(node.Content))
 		for i, item := range node.Content {
 			if item.Kind == yaml.AliasNode {
 				item = item.Alias
 			}
-			if item.Kind != yaml.ScalarNode || item.Tag == "!!null" {
-				return nil, "", fmt.Errorf("want a list of strings: item %d is not a string", i)
+			if list[i], err = s.stringNode(item); err != nil {
+				return nil, "", fmt.Errorf("want a list of strings: item %d: %w", i, err)
 			}
-			list = append(list, item.Value)
 		}
 		return list, "", nil
 	}
 	if node.Kind != yaml.ScalarNode {
 		return nil, "", errors.New("want a single value")
 	}
-	if s.Type.Kind() == reflect.Bool {
-		// YAML also writes a boolean as yes, no, on or off.
+
+	switch tag := node.ShortTag(); s.Type.Kind() {
+	case reflect.Bool:
+		// Decode also reads yes, no, on and off, which are strings to the
+		// schema.
 		var b bool
 		if err := node.Decode(&b); err != nil {
 			return nil, "", fmt.Errorf("want true or false, got %q", node.Value)
 		}
-		return b, "", nil
+		if tag != "!!bool" {
+			replacement = strconv.FormatBool(b)
+		}
+		return b, replacement, nil
+	case reflect.Int, reflect.Int64:
+		if s.Type == durationType {
+			return s.durationNode(node)
+		}
+		var n int64
+		if tag != "!!int" && tag != "!!float" || node.Decode(&n) != nil {
+			return nil, "", fmt.Errorf("want a whole number, got %q", node.Value)
+		}
+		// Decode drops a fraction.
+		var f float64
+		if tag == "!!float" && (node.Decode(&f) != nil || f != math.Trunc(f)) {
+			return nil, "", fmt.Errorf("want a whole number, got %q", node.Value)
+		}
+		return n, "", nil
+	default:
+		text, err := s.stringNode(node)
+		if err != nil {
+			return nil, "", err
+		}
+		if text == "" && s.Schema.LegacyEmpty {
+			return s.DefaultText(), s.DefaultText(), nil
+		}
+		return s.parseText(text, true)
 	}
-	return s.parseText(node.Value, true)
+}
+
+// durationNode reads a duration: a string with units, the number 0, or the
+// deprecated number of seconds.
+func (s Setting) durationNode(node *yaml.Node) (v any, replacement string, err error) {
+	switch node.ShortTag() {
+	case "!!str":
+		return node.Value, "", nil
+	case "!!int":
+	default:
+		return nil, "", s.wantDuration(node.Value)
+	}
+	var n uint32
+	if err := node.Decode(&n); err != nil || n > 0 && !s.Schema.LegacySeconds {
+		return nil, "", s.wantDuration(node.Value)
+	}
+	if n == 0 {
+		return "0", "", nil
+	}
+	seconds := strconv.FormatUint(uint64(n), 10) + "s"
+	return seconds, seconds, nil
+}
+
+// stringNode reads a string. YAML reads a word such as 123 or true as another
+// type unless it is in quotes. A date is a string, as it is to the schema.
+func (s Setting) stringNode(node *yaml.Node) (string, error) {
+	switch tag := node.ShortTag(); {
+	case node.Kind != yaml.ScalarNode, tag == "!!null":
+		return "", errors.New("want a string")
+	case tag == "!!str", tag == "!!timestamp":
+		return node.Value, nil
+	case s.Schema.Secret:
+		return "", errors.New("want a string; put the value in quotes")
+	default:
+		return "", fmt.Errorf("want a string; put %s in quotes", node.Value)
+	}
 }
 
 // envLayers reads the settings in the environment: the deprecated variables,
 // then the GELATO_ variables.
 func envLayers() []*layer {
-	compat := &layer{values: map[string]value{}}
-	current := &layer{values: map[string]value{}}
+	compat, current := newLayer(), newLayer()
 	for _, s := range settings {
 		// An empty deprecated variable counts as not set, as it always has.
 		if text := os.Getenv(s.CompatEnvVar()); text != "" {
@@ -343,6 +449,15 @@ func envLayers() []*layer {
 	return []*layer{compat, current}
 }
 
+// noColorLayer holds the effect of NO_COLOR, which no other source can undo.
+func noColorLayer() *layer {
+	l := newLayer()
+	if _, ok := os.LookupEnv(envNoColor); ok {
+		l.values["no-color"] = value{true, envNoColor}
+	}
+	return l
+}
+
 func (l *layer) readText(s Setting, name, text string) {
 	v, replacement, err := s.parseText(text, true)
 	if err != nil {
@@ -353,6 +468,24 @@ func (l *layer) readText(s Setting, name, text string) {
 		l.warnf("%s=%q is a deprecated way to write %s; use %s", name, text, s.Key, replacement)
 	}
 	l.values[s.Key] = value{v, name}
+}
+
+// check adds an error for each value that its setting cannot have, whatever
+// the other settings are, and drops the values that failed.
+func (l *layer) check() {
+	l.checkSchema()
+	for _, s := range settings {
+		v, ok := l.values[s.Key]
+		if !ok || l.failed[s.Key] {
+			continue
+		}
+		for _, err := range s.checkFormat(v.v) {
+			l.fail(s.Key, v.source, err)
+		}
+	}
+	for key := range l.failed {
+		delete(l.values, key)
+	}
 }
 
 // checkSchema adds an error for each value that the schema does not allow.

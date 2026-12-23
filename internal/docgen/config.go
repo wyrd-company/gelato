@@ -147,6 +147,12 @@ func writeSetting(b *bytes.Buffer, s config.Setting, level int) {
 	if sep := s.Schema.LegacySeparator; sep != "" {
 		fmt.Fprintf(b, "- Deprecated form in the environment variables: items separated by %s\n", map[string]string{",": "commas", "\n": "newlines"}[sep])
 	}
+	if s.Schema.LegacyIgnoreCase {
+		b.WriteString("- Deprecated form: an accepted value with upper-case letters\n")
+	}
+	if s.Schema.LegacyEmpty {
+		b.WriteString("- Deprecated form in the configuration file: an empty string, which means the default\n")
+	}
 	if s.Schema.LegacySeconds {
 		b.WriteString("- Deprecated form: a whole number of seconds, such as `90`\n")
 	}

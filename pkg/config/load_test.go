@@ -25,7 +25,7 @@ func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, EnvPrefix) || strings.HasPrefix(name, CompatEnvPrefix) {
+		if name == envNoColor || strings.HasPrefix(name, EnvPrefix) || strings.HasPrefix(name, CompatEnvPrefix) {
 			t.Setenv(name, "") // restores the variable at the end
 			os.Unsetenv(name)  //nolint:errcheck
 		}
@@ -113,8 +113,9 @@ func TestSchemaMatchesConfig(t *testing.T) {
 		if formatText(field) != formatText(want) {
 			t.Errorf("%s: the default is %v in the schema and %v in DefaultConfig", s.Key, field, want)
 		}
-		l := layer{values: map[string]value{s.Key: {v, "schema"}}}
-		l.checkSchema()
+		l := newLayer()
+		l.values[s.Key] = value{v, "schema"}
+		l.check()
 		if len(l.errs) > 0 {
 			t.Errorf("%s: the schema refuses its own default: %v", s.Key, l.errs)
 		}
@@ -214,10 +215,6 @@ func TestExplicitFileMustExist(t *testing.T) {
 				t.Errorf("warnings = %q", warnings)
 			} else if deprecated {
 				wantAll(t, warnings[0], source, "GELATO_CONFIG ")
-			}
-			// A hook runs in another folder, so it needs the absolute path.
-			if want := "GELATO_CONFIG=" + cfg.File(); !slices.Contains(cfg.Environ(), want) {
-				t.Errorf("Environ() has no %s", want)
 			}
 
 			_, _, err = Load(parseFlags(t, name(filepath.Join(dir, "missing.yml"))...))
@@ -363,10 +360,8 @@ func TestListEncoding(t *testing.T) {
 		})
 	}
 
-	var f Flags
-	set := pflag.NewFlagSet("gelato", pflag.ContinueOnError)
-	f.Register(set)
-	if err := set.Parse([]string{"--ssh-client-allowed-hosts=a.example,b.example"}); err == nil {
+	clearEnv(t)
+	if _, _, err := Load(parseFlags(t, "--ssh-client-allowed-hosts=a.example,b.example")); err == nil {
 		t.Error("a flag accepted a list with commas")
 	}
 }
@@ -516,7 +511,7 @@ func TestShow(t *testing.T) {
 	t.Setenv("GELATO_DATA_PATH", dir)
 	file := writeFile(t, dir, FileName, "db:\n  driver: postgres\n  data-source: postgres://gelato:s3cret@db/gelato\nssh:\n  client-allowed-hosts: [git.example]\n")
 	t.Setenv("GELATO_NATS_URL", "nats://bot:s3cret@nats:4222")
-	cfg := mustLoad(t, "--openbao-public-key-url=https://bao:s3cret@openbao/k", "--name=x")
+	cfg := mustLoad(t, "--http-public-url=https://bao:s3cret@git.example", "--name=x")
 	var b bytes.Buffer
 	if err := cfg.Show(&b); err != nil {
 		t.Fatal(err)
@@ -526,7 +521,8 @@ func TestShow(t *testing.T) {
 		"name: x # --name\n",
 		"  data-source: <redacted> # "+file+":3\n",
 		"  url: <redacted> # GELATO_NATS_URL\n",
-		"  public-key-url: <redacted> # --openbao-public-key-url\n",
+		"  public-url: <redacted> # --http-public-url\n",
+		"      - <redacted> # http.public-url\n",
 		"  client-allowed-hosts: # "+file+":5\n",
 		"  idle-timeout: 10m # default\n",
 	)

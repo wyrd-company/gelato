@@ -2,7 +2,9 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 
 	nats "github.com/nats-io/nats.go"
 	"github.com/wyrd-company/gelato/pkg/config"
@@ -14,14 +16,28 @@ type NATSPublisher struct {
 	prefix string
 }
 
+// ConnectNATS connects to the NATS server as the named client. The error does
+// not repeat the URL, which may hold a password.
+func ConnectNATS(cfg config.NATSConfig, name string) (*nats.Conn, error) {
+	conn, err := nats.Connect(cfg.URL, nats.Name(name))
+	var invalid *url.Error
+	if errors.As(err, &invalid) {
+		return nil, errors.New("connect to NATS: nats.url is not a valid URL")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("connect to NATS: %w", err)
+	}
+	return conn, nil
+}
+
 func NewNATSPublisher(cfg *config.Config) (*NATSPublisher, error) {
 	if cfg == nil || !cfg.NATS.Enabled {
 		return nil, nil
 	}
 
-	conn, err := nats.Connect(cfg.NATS.URL, nats.Name("gelato-events"))
+	conn, err := ConnectNATS(cfg.NATS, "gelato-events")
 	if err != nil {
-		return nil, fmt.Errorf("connect to NATS: %w", err)
+		return nil, err
 	}
 
 	return &NATSPublisher{

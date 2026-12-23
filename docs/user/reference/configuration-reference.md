@@ -12,7 +12,7 @@ Gelato reads its settings from these sources, from lowest to highest precedence.
 4. `GELATO_` environment variables.
 5. Command line flags.
 
-`gelato config show` prints the settings in effect and the source of each one. `gelato config validate` checks them without starting the server.
+`gelato config show` prints the values in effect, such as absolute paths, and the source of each one. `gelato config validate` checks them without starting the server.
 
 ## Configuration file
 
@@ -22,17 +22,17 @@ The configuration file is YAML, with the keys on this page. Gelato looks for it 
 2. The path in the `GELATO_CONFIG` environment variable.
 3. `config.yml` in the data path.
 
-Gelato stops when it cannot read a file that you name in either of the first two ways. The file in the data path is optional: when there is none, `gelato serve` writes one that holds the defaults.
+Gelato stops when it cannot read a file that you name in either of the first two ways, or when the name is empty. The file in the data path is optional: when there is none, `gelato serve` writes one that holds the defaults.
 
 Gelato finds the data path from `--data-path`, `GELATO_DATA_PATH` or the default before it looks for the file. A `data-path` in the file decides where Gelato stores its data, but not where it looks for the file.
 
-Gelato stops when the file holds a key it does not know. A key with no value counts as not set.
+Gelato stops when the file holds a key it does not know. A key with no value counts as not set. Each value needs the type this page gives it, so put a string that looks like a number or a boolean in quotes: `name: "123"`.
 
 ## Environment variables and flags
 
 Each setting has one environment variable and one flag, both named after its key. `ssh.listen-addr` is `GELATO_SSH_LISTEN_ADDR` and `--ssh-listen-addr`. Gelato ignores a `GELATO_` variable that names no setting.
 
-A setting that can hold a password has no flag, because other users of the machine can read a command line. `gelato config show` prints such a setting as `<redacted>`.
+A setting that can hold a password has no flag, because other users of the machine can read a command line. `gelato config show` prints such a setting as `<redacted>`, and no error or log repeats it.
 
 Write a list as a JSON array of strings, such as `["a","b"]`. `[]` is an empty list. To turn a boolean off with a flag, write `--ssh-enabled=false`. An environment variable that is set but empty sets a string to the empty string, and is an error for any other type.
 
@@ -42,11 +42,11 @@ A leading `~/` in a path is your home directory. A relative path is resolved aga
 
 ## Errors
 
-Gelato checks each source before it combines them, so a mistake in the file stops Gelato even when a variable or a flag sets the same key. It then checks the combined settings. It reports every problem it finds at each of these steps, with the key and the source that set it.
+Gelato checks each source before it combines them, so a mistake in the file stops Gelato even when a variable or a flag sets the same key. It also checks the combined settings. It reports every problem together, with the key and the source that set it, except one that depends on a value that is itself wrong.
 
 ## Deprecated names
 
-Gelato still reads these names. It logs a warning with the replacement for each one it finds:
+Gelato still reads these names and values. It logs a warning with the replacement for each one it finds:
 
 - `config.yaml` in the data path, when there is no `config.yml`.
 - Keys written with underscores, such as `ssh.listen_addr`.
@@ -54,6 +54,8 @@ Gelato still reads these names. It logs a warning with the replacement for each 
 - `GELATO_CONFIG_LOCATION` and `SOFT_SERVE_CONFIG_LOCATION`, for `GELATO_CONFIG`.
 - Lists separated by commas or newlines in the environment variables that say so on this page.
 - Connection timeouts written as a whole number of seconds.
+- `yes`, `no`, `on` and `off` for a boolean in the file.
+- The deprecated forms of single settings that this page lists.
 
 ## Schema
 
@@ -126,6 +128,7 @@ The `StrictHostKeyChecking` value the server's ssh client uses when it imports f
 - Default: `accept-new`
 - Environment variable: `GELATO_SSH_CLIENT_STRICT_HOST_KEY_CHECKING`. Deprecated: `SOFT_SERVE_SSH_CLIENT_STRICT_HOST_KEY_CHECKING`.
 - Flag: `--ssh-client-strict-host-key-checking`
+- Deprecated form in the configuration file: an empty string, which means the default
 
 ### `ssh.client-allowed-hosts`
 
@@ -335,6 +338,8 @@ The format of the logs: `json`, `logfmt` or `text`.
 - Default: `text`
 - Environment variable: `GELATO_LOG_FORMAT`. Deprecated: `SOFT_SERVE_LOG_FORMAT`.
 - Flag: `--log-format`
+- Deprecated form: an accepted value with upper-case letters
+- Deprecated form in the configuration file: an empty string, which means the default
 
 ### `log.time-format`
 
@@ -503,7 +508,7 @@ Turns on NATS admin commands and repository events.
 
 ### `nats.url`
 
-The URL of the NATS server. It may hold credentials, as in `nats://<user>:<password>@<host>:4222`.
+The URL of the NATS server, or several separated by commas. It may hold credentials, as in `nats://<user>:<password>@<host>:4222`. Percent-encode special characters in them.
 
 - Type: string
 - Default: `nats://localhost:4222`
@@ -611,7 +616,7 @@ Adds verbose debug output. It applies only while `debug` is true.
 
 ## `no-color`
 
-Turns off colour in the terminal interface that the SSH server serves.
+Turns off colour in the terminal interface that the SSH server serves. When the `NO_COLOR` environment variable is set, also to an empty value, this is true whatever any other source says.
 
 - Type: boolean
 - Default: `false`

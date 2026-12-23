@@ -52,6 +52,14 @@ type SettingSchema struct {
 
 	// LegacySeconds is true for a duration that was a number of seconds.
 	LegacySeconds bool `json:"x-legacy-seconds"`
+
+	// LegacyIgnoreCase is true for a setting whose accepted values were read
+	// in upper case too.
+	LegacyIgnoreCase bool `json:"x-legacy-ignore-case"`
+
+	// LegacyEmpty is true for a setting that an empty string in the
+	// configuration file set to its default.
+	LegacyEmpty bool `json:"x-legacy-empty"`
 }
 
 // EnvVar is the name of the setting's environment variable.
@@ -103,9 +111,9 @@ func Schema() *SettingSchema {
 // ValidateYAML checks a configuration file's content, with none of the
 // deprecated names, against the schema.
 func ValidateYAML(data []byte) error {
-	l := layer{values: map[string]value{}}
+	l := newLayer()
 	l.readYAML("configuration", data)
-	l.checkSchema()
+	l.check()
 	for _, w := range l.warnings {
 		l.errs = append(l.errs, errors.New(w))
 	}
@@ -196,7 +204,11 @@ func (s Setting) parseText(text string, legacy bool) (v any, replacement string,
 					list = append(list, item)
 				}
 			}
-			return list, formatText(list), nil
+			// Only [] empties a list: a blank text is more likely a variable
+			// that something forgot to fill in.
+			if len(list) > 0 {
+				return list, formatText(list), nil
+			}
 		}
 		list, err := parseJSONList(text)
 		return list, "", err
@@ -213,6 +225,9 @@ func (s Setting) parseText(text string, legacy bool) (v any, replacement string,
 		}
 		return n, "", nil
 	default:
+		if lower := strings.ToLower(text); legacy && s.Schema.LegacyIgnoreCase && lower != text && slices.Contains(s.Schema.Enum, lower) {
+			return lower, lower, nil
+		}
 		return text, "", nil
 	}
 }
@@ -303,8 +318,12 @@ func (s Setting) explain(v any, rule jsonschema.ErrorKind) error {
 	case *kind.Enum:
 		return fmt.Errorf("want one of %s, got %q", strings.Join(s.Schema.Enum, ", "), v)
 	case *kind.Pattern:
-		return fmt.Errorf("want a duration such as 90s, 5m or 1h30m, got %q", v)
+		return s.wantDuration(fmt.Sprint(v))
 	default:
 		return errors.New(rule.LocalizedString(message.NewPrinter(language.English)))
 	}
+}
+
+func (s Setting) wantDuration(got string) error {
+	return fmt.Errorf("want a duration such as 90s, 5m or 1h30m, got %q", got)
 }

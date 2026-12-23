@@ -23,8 +23,12 @@ type DB struct {
 	sqliteWriteQueue chan struct{}
 }
 
-// Open opens a database connection.
+// Open opens a database connection. The driver's own error for a data source
+// it cannot read would repeat it, with any password in it.
 func Open(ctx context.Context, driverName string, dsn string) (*DB, error) {
+	if err := config.CheckDataSource(driverName, dsn); err != nil {
+		return nil, fmt.Errorf("the data source %w", err)
+	}
 	if driverName == "sqlite" {
 		dsn = sqliteWriteDSN(dsn)
 	}

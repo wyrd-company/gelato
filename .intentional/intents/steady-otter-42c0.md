@@ -12,9 +12,11 @@ Gelato's configuration has one schema, which the file, the environment variables
 - A file named by `GELATO_CONFIG_LOCATION` must exist. Gelato fell back to the file in the data path before.
 - `GELATO_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file. Gelato combined the two before, so put every administrator's key in one of them.
 - A `GELATO_` variable that is set but empty sets a string to the empty string, and is an error for any other type. Gelato ignored it before.
+- A string in the file that looks like a number or a boolean needs quotes: `name: "123"`. Gelato converted it before.
+- `nats.url` and the `openbao` URLs must be well formed also while NATS and OpenBao are off.
 - Git hooks receive the server's settings as `GELATO_` variables instead of `SOFT_SERVE_` ones. `SOFT_SERVE_REPO_NAME`, `SOFT_SERVE_REPO_PATH` and `SOFT_SERVE_USERNAME` stay.
 - A relative `log.path` is resolved against the data path, and a `log.path` from any source also receives the hook log.
 
-**Deprecated.** `SOFT_SERVE_` variables for settings, `GELATO_CONFIG_LOCATION`, lists separated by commas or newlines, and connection timeouts without a unit. Use `GELATO_` variables, `GELATO_CONFIG`, JSON arrays such as `["a","b"]`, and durations such as `10m`.
+**Deprecated.** `SOFT_SERVE_` variables for settings, `GELATO_CONFIG_LOCATION`, lists separated by commas or newlines, connection timeouts without a unit, an upper-case or empty `log.format`, an empty `ssh.client-strict-host-key-checking`, and `yes`, `no`, `on` and `off` for booleans. Use `GELATO_` variables, `GELATO_CONFIG`, JSON arrays such as `["a","b"]`, and durations such as `10m`, and `true` and `false`.
 
-**New.** `--config` (`-c`) and `GELATO_CONFIG` name the configuration file. Every setting has a flag, such as `--ssh-listen-addr`, except `db.data-source` and `nats.url`, which can hold a password. `gelato config validate` reports every mistake at once, and `gelato config show` prints the settings in effect with the source of each one, hiding passwords. `data-path`, `debug`, `verbose` and `no-color` can be set in the file.
+**New.** `--config` (`-c`) and `GELATO_CONFIG` name the configuration file. Every setting has a flag, such as `--ssh-listen-addr`, except `db.data-source` and `nats.url`, which can hold a password. `gelato config validate` reports every mistake at once, and `gelato config show` prints the settings in effect with the source of each one, hiding passwords. Startup errors and logs do not repeat a password in `nats.url` or `db.data-source` either. `NO_COLOR` turns off colour whatever `no-color` says. `data-path`, `debug`, `verbose` and `no-color` can be set in the file.

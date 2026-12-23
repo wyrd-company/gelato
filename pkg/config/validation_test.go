@@ -1,0 +1,364 @@
+package config
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// loadError loads the configuration and returns its error, which must exist.
+func loadError(t *testing.T, args ...string) string {
+	t.Helper()
+	_, _, err := Load(parseFlags(t, args...))
+	if err == nil {
+		t.Fatal("Load() accepted the settings")
+	}
+	return err.Error()
+}
+
+func wantNone(t *testing.T, text string, unwanted ...string) {
+	t.Helper()
+	for _, u := range unwanted {
+		if strings.Contains(text, u) {
+			t.Errorf("%q in:\n%s", u, text)
+		}
+	}
+}
+
+// TestInvalidConnectionStringsAreNotRepeated checks that a connection string
+// that cannot work is refused offline, by an error that repeats no part of
+// its password.
+func TestInvalidConnectionStringsAreNotRepeated(t *testing.T) {
+	for _, tt := range []struct{ name, driver, dataSource, natsURL, key string }{
+		{name: "nats port", natsURL: "nats://bot:s3cret@nats:42x2", key: "nats.url"},
+		{name: "nats port range", natsURL: "nats://bot:s3cret@nats:70000", key: "nats.url"},
+		{name: "nats second server", natsURL: "nats://ok:4222, bot:s3cret@nats:42x2", key: "nats.url"},
+		{name: "nats slash in password", natsURL: "nats://bot:s3cret/x@nats:4222", key: "nats.url"},
+		{name: "nats slash in numeric password", natsURL: "nats://bot:123/s3cret@nats:4222", key: "nats.url"},
+		{name: "nats slash in token", natsURL: "nats://s3cret/x@nats:4222", key: "nats.url"},
+		{name: "nats bad escape", natsURL: "nats://bot:s3cret%zz@nats:4222", key: "nats.url"},
+		{name: "postgres port", driver: "postgres", dataSource: "postgres://gelato:s3cret@db:54x2/gelato", key: "db.data-source"},
+		{name: "postgres slash in password", driver: "postgres", dataSource: "postgres://gelato:123/s3cret@db/gelato", key: "db.data-source"},
+		{name: "postgres space in password", driver: "postgres", dataSource: "host=db password=a s3cret user=gelato", key: "db.data-source"},
+		{name: "postgres string for sqlite", driver: "sqlite", dataSource: "postgres://gelato:s3cret@db/gelato", key: "db.data-source"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("GELATO_DATA_PATH", t.TempDir())
+			if tt.driver != "" {
+				t.Setenv("GELATO_DB_DRIVER", tt.driver)
+				t.Setenv("GELATO_DB_DATA_SOURCE", tt.dataSource)
+			} else {
+				t.Setenv("GELATO_NATS_URL", tt.natsURL)
+			}
+			err := loadError(t)
+			wantAll(t, err, tt.key+" (GELATO_")
+			wantNone(t, err, "s3cret", "123")
+		})
+	}
+
+	for _, natsURL := range []string{"", "nats", "nats://bot:s3cret@nats:4222", "nats://t0ken@nats", "a:4222,tls://b:4222", "wss://nats/path"} {
+		if err := checkNATSURL(natsURL); err != nil {
+			t.Errorf("checkNATSURL(%q) = %v", natsURL, err)
+		}
+	}
+	for _, dataSource := range []string{"postgres://gelato:s3%2Fcret@db/gelato?sslmode=disable", "host=db password='a b' dbname=gelato"} {
+		if err := CheckDataSource("postgres", dataSource); err != nil {
+			t.Errorf("CheckDataSource(%q) = %v", dataSource, err)
+		}
+	}
+	if got, want := (NATSConfig{URL: "nats://bot:s3cret@a:4222, t0ken@b"}).Servers(), "nats://a:4222,nats://b"; got != want {
+		t.Errorf("Servers() = %q, want %q", got, want)
+	}
+}
+
+// TestEmptyListVariable checks that a list variable that is left out keeps
+// the file's list, one that is empty is an error, and [] empties the list.
+func TestEmptyListVariable(t *testing.T) {
+	for _, s := range settings {
+		if _, isList := s.Schema.Default.([]any); !isList {
+			continue
+		}
+		t.Run(s.Key, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("GELATO_DATA_PATH", t.TempDir())
+			for _, text := range []string{"", " ", s.Schema.LegacySeparator} {
+				t.Setenv(s.EnvVar(), text)
+				wantAll(t, loadError(t), s.Key+" ("+s.EnvVar()+"): want a JSON array")
+			}
+			t.Setenv(s.EnvVar(), "[]")
+			mustLoad(t)
+		})
+	}
+}
+
+// TestFileValuesHaveTheTypesOfTheSchema checks that a file's values are not
+// converted from another YAML type.
+func TestFileValuesHaveTheTypesOfTheSchema(t *testing.T) {
+	for _, tt := range []struct{ file, err string }{
+		{"git: {max-connections: \"32\"}", `git.max-connections (FILE): want a whole number, got "32"`},
+		{"git: {max-connections: 3.5}", `want a whole number, got "3.5"`},
+		{"git: {max-connections: 99999999999999999999}", "want a whole number"},
+		{"ssh: {client-allowed-hosts: [123]}", "ssh.client-allowed-hosts (FILE): want a list of strings: item 0: want a string; put 123 in quotes"},
+		{"ssh: {client-allowed-hosts: [a.example, ~]}", "item 1: want a string"},
+		{"ssh: {client-allowed-hosts: a.example}", "want a list of strings"},
+		{"name: 123", "name (FILE): want a string; put 123 in quotes"},
+		{"name: true", "put true in quotes"},
+		{"name: [a]", "want a single value"},
+		{"db: {data-source: 123}", "db.data-source (FILE): want a string; put the value in quotes"},
+		{"ssh: {enabled: \"true\"}", `want true or false, got "true"`},
+		{"ssh: {enabled: 1}", `want true or false, got "1"`},
+		{"ssh: {idle-timeout: \"600\"}", `want a duration such as 90s, 5m or 1h30m, got "600"`},
+		{"ssh: {idle-timeout: -1}", `want a duration such as 90s, 5m or 1h30m, got "-1"`},
+		{"openbao: {poll-interval: 60}", `want a duration such as 90s, 5m or 1h30m, got "60"`},
+		{"ssh: {idle-timeout: 1.5}", `got "1.5"`},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			clearEnv(t)
+			dir := t.TempDir()
+			t.Setenv("GELATO_DATA_PATH", dir)
+			file := writeFile(t, dir, FileName, tt.file+"\n")
+			wantAll(t, loadError(t), strings.ReplaceAll(tt.err, "FILE", file+":1"))
+			if err := ValidateYAML([]byte(tt.file)); err == nil {
+				t.Error("ValidateYAML() accepted the file")
+			}
+		})
+	}
+
+	for _, file := range []string{
+		"git: {max-connections: 32.0}",
+		"ssh: {idle-timeout: 0, max-timeout: \"0\"}",
+		"log: {time-format: 2006-01-02}",
+		"name: \"123\"",
+	} {
+		if err := ValidateYAML([]byte(file)); err != nil {
+			t.Errorf("ValidateYAML(%q) = %v", file, err)
+		}
+	}
+}
+
+// TestFormatsAreCheckedInEachSource checks that a higher source does not hide
+// a value that can never work.
+func TestFormatsAreCheckedInEachSource(t *testing.T) {
+	for _, tt := range []struct{ file, env, flag, err string }{
+		{file: "ssh: {idle-timeout: 999999999999h}", flag: "--ssh-idle-timeout=5m", err: "ssh.idle-timeout (FILE): want a shorter duration"},
+		{file: "ssh: {client-allowed-hosts: [\"10.0.0.0/33\", ok.example, \"10.0.0.0/34\"]}", flag: "--ssh-client-allowed-hosts=[]", err: "10.0.0.0/33|10.0.0.0/34"},
+		{file: "data-path: 'a\"b'", flag: "--data-path=DIR", err: "data-path (FILE): must not contain double quotes"},
+		{file: "openbao: {public-key-url: not a url}", flag: "--openbao-public-key-url=https://openbao/k", err: "openbao.public-key-url (FILE): "},
+		{file: "openbao: {additional-public-key-urls: [\"\"]}", flag: "--openbao-additional-public-key-urls=[]", err: "openbao.additional-public-key-urls (FILE): entry 0 is blank"},
+		{file: "nats: {url: \"nats://nats:42x2\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): is not a valid server URL"},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			clearEnv(t)
+			dir := t.TempDir()
+			t.Setenv("GELATO_DATA_PATH", dir)
+			file := writeFile(t, dir, FileName, tt.file+"\n")
+			var args []string
+			if tt.flag != "" {
+				args = append(args, strings.ReplaceAll(tt.flag, "DIR", dir))
+			}
+			if tt.env != "" {
+				setenv(t, []string{tt.env})
+			}
+			err := loadError(t, args...)
+			wantAll(t, err, strings.Split(strings.ReplaceAll(tt.err, "FILE", file+":1"), "|")...)
+			if strings.Contains(err, "(--") || strings.Contains(err, "(GELATO_") {
+				t.Errorf("the valid source is blamed too:\n%s", err)
+			}
+		})
+	}
+}
+
+// TestIndependentErrorsAreReportedTogether checks that a mistake in one place
+// hides only the errors that depend on it.
+func TestIndependentErrorsAreReportedTogether(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	writeFile(t, dir, FileName, `unknown: 1
+nats:
+  enabled: true
+  request-max-skew: 0s
+remote-push:
+  enabled: true
+  timeout: 0s
+`)
+	err := loadError(t, "--ssh-enabled=perhaps", "--git-max-connections=many", "--ssh-client-allowed-hosts=a,b")
+	wantAll(t, err,
+		`unknown key "unknown"`,
+		"nats.request-max-skew ("+filepath.Join(dir, FileName)+":4): must be greater than zero",
+		"remote-push.timeout ("+filepath.Join(dir, FileName)+":7): must be greater than zero",
+		`ssh.enabled (--ssh-enabled): want true or false, got "perhaps"`,
+		`git.max-connections (--git-max-connections): want a whole number, got "many"`,
+		"ssh.client-allowed-hosts (--ssh-client-allowed-hosts): want a JSON array",
+	)
+
+	// Whether these two are wrong depends on a value that is not known.
+	err = loadError(t, "--nats-enabled=perhaps", "--remote-push-timeout=soon")
+	wantNone(t, err, "nats.request-max-skew", "remote-push.timeout ("+dir)
+	wantAll(t, err, "nats.enabled (--nats-enabled)", "remote-push.timeout (--remote-push-timeout)")
+
+	// Nothing is known of the settings in a file that cannot be read.
+	t.Setenv("GELATO_NATS_ENABLED", "true")
+	writeFile(t, dir, FileName, "nats: [\n")
+	err = loadError(t, "--nats-request-max-skew=0")
+	wantAll(t, err, FileName+": yaml", "nats.request-max-skew (--nats-request-max-skew)")
+	wantNone(t, loadError(t), "request-max-skew")
+}
+
+// TestEnvironIgnoresTheFile checks that a hook keeps the settings of the
+// running server when the server's file is renamed or broken.
+func TestEnvironIgnoresTheFile(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		clearEnv(t)
+		dir := t.TempDir()
+		t.Setenv("GELATO_DATA_PATH", dir)
+		file := writeFile(t, dir, FileName, "name: running\nssh:\n  client-allowed-hosts: [git.example]\n")
+		var args []string
+		if named {
+			args = []string{"--config", file}
+		}
+		cfg := mustLoad(t, args...)
+		setenv(t, cfg.Environ())
+
+		if err := os.Rename(file, file+".old"); err != nil {
+			t.Fatal(err)
+		}
+		hook := mustLoad(t)
+		hook.Log.Path = ""
+		sameSettings(t, hook, cfg)
+		writeFile(t, dir, FileName, "broken: [\n")
+		hook = mustLoad(t)
+		hook.Log.Path = ""
+		sameSettings(t, hook, cfg)
+		// A remote push worker starts from the hook.
+		if !slices.Contains(hook.Environ(), "GELATO_CONFIG="+os.DevNull) {
+			t.Error("the hook does not pass the empty file on")
+		}
+	}
+}
+
+// TestLegacyValues checks the values that Gelato 0.2.0 read and the schema
+// does not have.
+func TestLegacyValues(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	writeFile(t, dir, "config.yaml", `log:
+  format: ""
+ssh:
+  client_strict_host_key_checking: ""
+  enabled: no
+  idle_timeout: 0x5a
+`)
+	cfg, warnings, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Log.Format != "text" || cfg.SSH.ClientStrictHostKeyChecking != "accept-new" || cfg.SSH.Enabled || cfg.SSH.IdleTimeout != 90*time.Second {
+		t.Errorf("got %+v %+v", cfg.Log, cfg.SSH)
+	}
+	wantAll(t, strings.Join(warnings, "\n"),
+		`config.yaml:2: "" in log.format is deprecated; use text`,
+		`config.yaml:4: "" in ssh.client-strict-host-key-checking is deprecated; use accept-new`,
+		`config.yaml:5: "no" in ssh.enabled is deprecated; use false`,
+		"config.yaml:6: a number of seconds in ssh.idle-timeout is deprecated; use 90s",
+	)
+
+	t.Setenv("GELATO_LOG_FORMAT", "JSON")
+	cfg, warnings, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Log.Format != "json" {
+		t.Errorf("log.format = %q", cfg.Log.Format)
+	}
+	wantAll(t, strings.Join(warnings, "\n"), `GELATO_LOG_FORMAT="JSON" is a deprecated way to write log.format; use json`)
+
+	// An empty variable was ignored before, so it must not weaken the file.
+	t.Setenv("GELATO_LOG_FORMAT", "")
+	t.Setenv("GELATO_SSH_CLIENT_STRICT_HOST_KEY_CHECKING", "")
+	wantAll(t, loadError(t, "--log-format=JSON"),
+		"log.format (GELATO_LOG_FORMAT): want one of",
+		"log.format (--log-format): want one of",
+		"ssh.client-strict-host-key-checking (GELATO_SSH_CLIENT_STRICT_HOST_KEY_CHECKING): want one of",
+	)
+}
+
+// TestNoColorVariable checks that NO_COLOR wins over every source when it is
+// set, also to nothing.
+func TestNoColorVariable(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
+	t.Setenv("GELATO_NO_COLOR", "false")
+	if mustLoad(t).NoColor {
+		t.Error("no-color is true without NO_COLOR")
+	}
+	for _, text := range []string{"", "1", "0"} {
+		t.Setenv("NO_COLOR", text)
+		cfg := mustLoad(t, "--no-color=false")
+		if !cfg.NoColor {
+			t.Errorf("NO_COLOR=%q: no-color is false", text)
+		}
+		wantAll(t, show(t, cfg), "no-color: true # NO_COLOR\n")
+	}
+}
+
+func show(t *testing.T, cfg *Config) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := cfg.Show(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// TestShowPrintsTheValuesInEffect checks that the output holds what the
+// server uses, and gives the same settings when it is read as a file.
+func TestShowPrintsTheValuesInEffect(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	file := writeFile(t, dir, FileName, `http:
+  public-url: https://example.test/
+  tls-key-path: tls/key.pem
+  cors:
+    allowed-origins: []
+ssh:
+  idle-timeout: 90m
+initial-admin-keys: [testdata/k1.pub, nonsense]
+lfs:
+  max-object-bytes: 0
+`)
+	cfg := mustLoad(t)
+	out := show(t, cfg)
+	wantAll(t, out,
+		"  public-url: https://example.test # "+file+":2\n",
+		"  tls-key-path: "+filepath.Join(dir, "tls/key.pem")+" # "+file+":3\n",
+		"    allowed-origins: # "+file+":5\n      - https://example.test # http.public-url\n",
+		"  key-path: "+filepath.Join(dir, "ssh/gelato_host_ed25519")+" # default\n",
+		"  idle-timeout: 1h30m # "+file+":7\n",
+		"initial-admin-keys: # "+file+":8\n  - "+keyA+"\n",
+		"  max-object-bytes: 1073741824 # "+file+":10\n",
+	)
+	sameSettings(t, mustLoad(t, "--config", writeFile(t, dir, "shown.yml", out)), cfg)
+}
+
+// TestExplicitEmptyFile checks that an empty path does not count as no path.
+func TestExplicitEmptyFile(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
+	const want = "want the path of the configuration file, got an empty value"
+	for _, args := range [][]string{{"--config="}, {"--config", ""}, {"-c", ""}} {
+		wantAll(t, loadError(t, args...), "--config: "+want)
+	}
+	t.Setenv("GELATO_CONFIG", "")
+	wantAll(t, loadError(t), "GELATO_CONFIG: "+want)
+	if got := mustLoad(t, "--config", "testdata/config.yml").Name; got != "Test server name" {
+		t.Errorf("name = %q, want the one in the file that --config names", got)
+	}
+}

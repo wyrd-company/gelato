@@ -17,7 +17,7 @@ Each setting has a key in the configuration file, an environment variable and a 
 
 A flag wins over a variable, and a variable wins over the file. Use the file for settings that stay the same, and variables for what differs between deployments of one container image.
 
-`db.data-source` and `nats.url` can hold a password, so they have no flag. For PostgreSQL, keep the password out of the configuration with a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), which `passfile` in the connection string names.
+`db.data-source` and `nats.url` can hold a password, so they have no flag. For PostgreSQL, keep the password out of the configuration with a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), which `passfile` in the connection string names. In a URL, percent-encode special characters in a user name or password: `/` is `%2F`.
 
 ## Edit the configuration file
 
@@ -89,6 +89,8 @@ ssh:
   listen-addr: :2222 # GELATO_SSH_LISTEN_ADDR
 ```
 
+The values are the ones the server uses: a relative path shows as an absolute one, and `http.cors.allowed-origins` includes `http.public-url`.
+
 Both commands also read the environment and the flags you give them, so run them with the same ones as the server. They do not start the server or contact another service. A setting that can hold a password shows as `<redacted>`.
 
-Restart the server for a change to take effect.
+Restart the server for a change to take effect. Until then, the server and its Git hooks keep the settings the server started with, so you can edit or move the file at any time.
