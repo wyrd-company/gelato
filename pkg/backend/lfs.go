@@ -31,7 +31,8 @@ func SetLFSClientForTesting(build func(lfs.Endpoint) lfs.Client) (restore func()
 // FetchMirrorLFSObjects fetches the LFS objects repo is missing from the LFS
 // endpoint recorded in its configuration. It does nothing when LFS is off or
 // the repository has no endpoint. The endpoint may predate the check at
-// import, so it is checked against policy first.
+// import, so it is checked against policy first. Object failures are
+// reported after storing the objects the server could provide.
 func (d *Backend) FetchMirrorLFSObjects(ctx context.Context, repo proto.Repository, policy ssrf.GitRemotePolicy) error {
 	if !d.cfg.LFS.Enabled {
 		return nil
@@ -69,7 +70,7 @@ func (d *Backend) FetchMirrorLFSObjects(ctx context.Context, repo proto.Reposito
 		return fmt.Errorf("unsupported lfs endpoint %s", redactRemote(endpoint))
 	}
 
-	return StoreRepoMissingLFSObjects(ctx, repo, d.db, d.store, client)
+	return storeRepoMissingLFSObjects(ctx, repo, d.db, d.store, client, true)
 }
 
 // lfsBatchSize is how many objects StoreRepoMissingLFSObjects asks an LFS
@@ -83,6 +84,10 @@ const lfsBatchSize = 20
 // pointer: a stored file with no record or of another size is replaced, and
 // a record of another size is corrected.
 func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx *db.DB, store store.Store, lfsClient lfs.Client) error {
+	return storeRepoMissingLFSObjects(ctx, repo, dbx, store, lfsClient, false)
+}
+
+func storeRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx *db.DB, store store.Store, lfsClient lfs.Client, continueOnObjectError bool) (err error) {
 	cfg := config.FromContext(ctx)
 
 	// TODO: support S3 storage
@@ -101,19 +106,37 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 	errChan := make(chan error, 1)
 	go lfs.SearchPointerBlobs(ctx, r, pointerChan, errChan)
 
+	var objectErrors []error
+	defer func() {
+		if len(objectErrors) > 0 {
+			err = errors.Join(append(objectErrors, err)...)
+		}
+	}()
+	reportObjectError := func(oid string, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		err = fmt.Errorf("LFS object %q: %w", oid, err)
+		if !continueOnObjectError {
+			return err
+		}
+		objectErrors = append(objectErrors, err)
+		return nil
+	}
+
 	download := func(pointers []lfs.Pointer) error {
 		requested := make(map[string]lfs.Pointer, len(pointers))
 		for _, p := range pointers {
 			requested[p.Oid] = p
 		}
-		stored := make(map[string]bool, len(pointers))
+		handled := make(map[string]bool, len(pointers))
 
 		err := lfsClient.Download(ctx, pointers, func(p lfs.Pointer, content io.ReadCloser, objectError error) error {
 			if content != nil {
 				defer content.Close() //nolint: errcheck
 			}
-			if objectError != nil {
-				return objectError
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 
 			// The LFS server names the objects it returns. Store only an
@@ -121,25 +144,34 @@ func StoreRepoMissingLFSObjects(ctx context.Context, repo proto.Repository, dbx 
 			// the repository's own pointer, and only if its content matches.
 			want, ok := requested[p.Oid]
 			if !ok || !want.IsValid() {
-				return fmt.Errorf("%w: %q", errUnrequestedLFSObject, p.Oid)
+				return reportObjectError(p.Oid, errUnrequestedLFSObject)
 			}
-			if stored[p.Oid] {
-				return fmt.Errorf("%w: %q", errRepeatedLFSObject, p.Oid)
+			if handled[p.Oid] {
+				return reportObjectError(p.Oid, errRepeatedLFSObject)
 			}
-			if err := storeLFSObject(ctx, dbx, store, strg, repo.ID(), want, content); err != nil {
-				return err
+			handled[p.Oid] = true
+			if objectError == nil {
+				objectError = storeLFSObject(ctx, dbx, store, strg, repo.ID(), want, content)
 			}
-			stored[p.Oid] = true
+			if objectError != nil {
+				return reportObjectError(p.Oid, objectError)
+			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 
-		// The fetch succeeds only if every object asked for was stored.
+		// Report omitted objects as well as the failures already reported
+		// by the callback.
 		for _, p := range pointers {
-			if !stored[p.Oid] {
-				return fmt.Errorf("%w: %q", errMissingLFSObject, p.Oid)
+			if !handled[p.Oid] {
+				if err := reportObjectError(p.Oid, errMissingLFSObject); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -210,7 +242,7 @@ var (
 func storeLFSObject(ctx context.Context, dbx *db.DB, store store.Store, strg storage.Storage, repoID int64, p lfs.Pointer, content io.Reader) error {
 	_, err := lfsobject.Store(ctx, dbx, store, strg, repoID, p.Oid, p.Size, 0, content)
 	if errors.Is(err, lfsobject.ErrMismatch) {
-		return fmt.Errorf("%w: %s", errLFSObjectMismatch, p.Oid)
+		return errLFSObjectMismatch
 	}
 	return err
 }
