@@ -7,6 +7,7 @@ assets:
   - assets/logo.svg
   - assets/social-image.png
   - assets/tutorial.gif
+  - reference/definitions/configuration.schema.v1.json
   - reference/definitions/gelato-messages.ts
   - reference/definitions/messages.go
 products:

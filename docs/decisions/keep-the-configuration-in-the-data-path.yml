@@ -1,0 +1,27 @@
+$schema: https://refinery.systems/ontology/decision-record
+title: Keep Gelato's configuration file and relative paths in the data path
+relationships:
+  related-to:
+    - configuration
+description: >-
+  Our application configuration standard puts a system service's file in `/etc/<app>/config.yml`, resolves a relative path in a file against the file's folder, and resolves a relative path in a variable or a flag against the working directory. Gelato has always kept its file in the data path and resolved every relative path there. This decision settles which rule Gelato follows.
+considered-options:
+  "1": >-
+    **Keep both in the data path:** Read `config.yml` in the data path unless `--config` or `GELATO_CONFIG` names a file, and resolve every relative path against the data path, whichever source sets it.
+  "2": >-
+    **Follow the standard's defaults:** Read `/etc/gelato/config.yml`, and resolve a relative path against the file's folder or the working directory.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    The data path is what an operator mounts, backs up and moves as one piece, and `gelato serve` writes the file there on first start; the container image keeps nothing in `/etc`. One host can also run several servers, each with its own data path. The paths name files that Gelato itself creates in the data path, such as the SSH host key and the SQLite database. Under the standard's rule, a server with a relative `GELATO_SSH_KEY_PATH` or `GELATO_DB_DATA_SOURCE` would start after an upgrade with a new host key or an empty database in its working directory, and no error. An operator who wants the standard's location passes `--config /etc/gelato/config.yml`.
+expected-outcomes:
+  positive:
+    - >-
+        An upgrade finds the same file, keys and database.
+    - >-
+        A path means the same whichever source sets it.
+  negative:
+    - >-
+        Someone who knows our other services has to learn that Gelato's file is in the data path.
+    - >-
+        `data-path` and the file paths in `initial-admin-keys` are exceptions. A relative `data-path` follows the standard's rule, and a relative path in `initial-admin-keys` is resolved against the working directory, as it always has been.

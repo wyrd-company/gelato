@@ -1,7 +1,8 @@
 // Command docgen generates Gelato's reference pages and the published copies
-// of its message definitions in docs/user/reference/. It reads the command,
-// configuration and message definitions in the source, so the reference
-// cannot describe anything the code does not define.
+// of its message definitions in docs/user/reference/. It reads the command
+// and message definitions in the source, and the configuration schema in
+// docs/specifications/ that the server itself reads, so the reference cannot
+// describe anything the code does not define.
 //
 // Run it from the repository root:
 //
@@ -11,7 +12,8 @@
 // docgen owns docs/user/reference/: it writes every file there and removes
 // any file it did not generate. It fails, writing nothing, when a public
 // command, flag, setting, admin action, event type or message field has no
-// description.
+// description, when two settings share a name, or when a configuration
+// example in docs/user/ does not match the schema.
 package main
 
 import (
@@ -99,7 +101,11 @@ func generate(root string) (map[string][]byte, error) {
 		return nil
 	}
 
-	cfg, err := loadConfigReference(root)
+	if err := checkExamples(root); err != nil {
+		return nil, err
+	}
+
+	cfg, err := loadConfigReference()
 	if err != nil {
 		return nil, err
 	}

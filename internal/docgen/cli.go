@@ -29,7 +29,7 @@ type toggle struct {
 var sshToggles = []toggle{
 	{"openbao.enabled", func(c *config.Config, v bool) { c.OpenBao.Enabled = v }},
 	{"lfs.enabled", func(c *config.Config, v bool) { c.LFS.Enabled = v }},
-	{"lfs.ssh_enabled", func(c *config.Config, v bool) { c.LFS.SSHEnabled = v }},
+	{"lfs.ssh-enabled", func(c *config.Config, v bool) { c.LFS.SSHEnabled = v }},
 }
 
 func commandLinePages(cfg *configReference) (map[string][]byte, error) {
@@ -56,6 +56,9 @@ func gelatoPage() ([]byte, error) {
 		cmd.Version = "docgen"
 	}
 	cmd.InitDefaultVersionFlag()
+	if err := checkCommandFlags(cmd); err != nil {
+		return nil, err
+	}
 
 	b := page("Command line reference", "cmd/soft")
 	fmt.Fprintf(b, "\nRun the `%s` command on the machine that hosts the server. The [SSH command reference](%s) lists the commands users run over SSH. ", cmd.Name(), sshCommandsPage)
@@ -87,7 +90,7 @@ func sshPage(cfg *configReference) ([]byte, error) {
 	b := page("SSH command reference", "pkg/ssh/cmd")
 	b.WriteString("\nThe Gelato server runs these commands over SSH:\n\n")
 	b.WriteString("```bash\nssh -p <port> <host> <command>\n```\n\n")
-	fmt.Fprintf(b, "`<host>` is the Gelato server and `<port>` is its SSH port, `%s` unless %s sets another.\n\n", port, mustLink(cfg, "ssh.listen_addr"))
+	fmt.Fprintf(b, "`<host>` is the Gelato server and `<port>` is its SSH port, `%s` unless %s sets another.\n\n", port, mustLink(cfg, "ssh.listen-addr"))
 	b.WriteString("The server runs a command only in a session without a terminal, which `ssh` opens when you give it a command. " +
 		"A session with a terminal shows the terminal interface instead. Interactive `ssh` with no command requests a terminal by default, `-t` requests one with a command when standard input is a terminal, and `-tt` forces one even when it is not. " +
 		"Without a command or a terminal, as with `ssh -T`, the server prints the list of commands.\n\n")
@@ -335,6 +338,12 @@ func writeFlags(b *bytes.Buffer, c *cobra.Command) error {
 			return fmt.Errorf("flag --%s of %q: %w", f.Name, c.CommandPath(), err)
 		}
 		desc := sentence(f.Usage)
+		for _, s := range config.Settings() {
+			// Help leaves out the Markdown of the schema.
+			if !c.HasParent() && s.Flag() == f.Name {
+				desc = sentence(s.Summary())
+			}
+		}
 		if f.Deprecated != "" {
 			desc += " Deprecated: " + sentence(f.Deprecated)
 		}
@@ -356,6 +365,8 @@ func flagType(f *pflag.Flag) (string, error) {
 		return "integer", nil
 	case "duration":
 		return "duration", nil
+	case "json":
+		return "JSON array of strings", nil
 	case "stringSlice":
 		return "list of strings, separated by commas", nil
 	default:

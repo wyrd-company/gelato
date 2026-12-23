@@ -1,0 +1,23 @@
+$schema: https://refinery.systems/ontology/specification
+title: Gelato configuration
+relationships:
+  related-to:
+    - keep-the-configuration-in-the-data-path
+    - keep-credentials-in-connection-strings
+description: |
+  Gelato's configuration decides what the server listens on, where it stores its data, whom it trusts and which other services it talks to. Every `gelato` command except `gelato man` reads it.
+
+  The normative definition is the JSON Schema [configuration.schema.v1.json](configuration.schema.v1.json). It holds each setting's key, type, default, accepted values and description, and its own description holds the rules the schema language cannot state: the sources and their precedence, how the file is found, how names are derived, how paths resolve, and the deprecated names. Gelato embeds the schema and checks every source of settings against it. The [configuration reference](../user/reference/configuration-reference.md), the published copy of the schema and the configuration flags in the [command line reference](../user/reference/command-line-reference.md) are generated from it.
+
+  The schema uses three keywords of its own:
+
+  - `x-secret`: the setting can hold a password, so it has no flag and `gelato config show` prints it as `<redacted>`.
+  - `x-legacy-separator`: the separator of the deprecated form of a list in an environment variable. A setting without it reads only a JSON array.
+  - `x-legacy-seconds`: the duration was a whole number of seconds, which Gelato still reads with a warning.
+
+  The schema describes only the current names. Gelato turns a deprecated key, variable or value into its current form, with a warning, before it checks the result against the schema.
+
+  Gelato has no project-local configuration and no admin-enforced policy file: it is a server, and whoever starts it owns its configuration.
+format: json-schema
+validation-criteria: >-
+  `task check` runs all of these. The package `pkg/config` fails to load when the keys of the schema and of the `Config` struct differ, and `TestSchemaMatchesConfig` fails when a type or a default does. The other tests in `pkg/config/load_test.go` cover precedence, explicit zero values, a missing named file, every deprecated name, unknown keys, reporting every problem, redaction and what Git hooks receive. `testscript/testdata/config.txtar` runs the binary. `go run ./internal/docgen -check` fails when two settings share an environment variable or a flag, when a setting takes a reserved name, when a configuration example in `docs/user/` does not match the schema, and when `docs/user/reference/` differs from what the schema generates.

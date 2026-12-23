@@ -20,7 +20,7 @@ stopserver
 
 # 2. Hook log: remove $DATA_PATH/log before a push so git hooks must create it.
 env GELATO_LOG_PATH=
-env SOFT_SERVE_DEBUG=1
+env GELATO_DEBUG=1
 exec soft serve &
 ensureserverrunning SSH_PORT
 

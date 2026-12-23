@@ -1,0 +1,274 @@
+# vi: set ft=conf
+
+[windows] skip 'sed and paths differ on windows'
+
+# help needs no valid configuration
+env GELATO_NATS_ENABLED=maybe
+exec soft --help
+! exec soft config validate
+stderr 'nats.enabled \(GELATO_NATS_ENABLED\): want true or false, got "maybe"'
+! exec soft serve
+stderr 'nats.enabled \(GELATO_NATS_ENABLED\)'
+env GELATO_NATS_ENABLED=false
+
+# a file that is named must exist
+! exec soft serve --config missing.yml
+stderr 'missing.yml: no such file'
+! exists $DATA_PATH/config.yml
+
+# checking the configuration opens no log and writes no file
+env GELATO_LOG_PATH=$WORK/server.log
+exec soft config validate
+stdout 'valid \(no configuration file\)'
+exec soft config show --name shown
+stdout '^name: shown # --name$'
+! exists server.log
+! exists $DATA_PATH/config.yml
+
+# the server writes a config.yml that is valid without a warning
+env SOFT_SERVE_NAME=old
+exec soft serve &
+ensureserverrunning SSH_PORT
+exists $DATA_PATH/config.yml
+grep '^  listen-addr: ":23231"$' $DATA_PATH/config.yml
+
+# the server logs the deprecated name; whoever pushes does not see it
+grep 'SOFT_SERVE_NAME is deprecated; use GELATO_NAME' server.log
+soft repo create repo1
+git clone ssh://localhost:$SSH_PORT/repo1 repo1
+mkfile ./repo1/README.md '# Hello'
+git -C repo1 add README.md
+git -C repo1 commit -m 'first'
+git -C repo1 push origin HEAD
+! stderr 'deprecated'
+stopserver
+env SOFT_SERVE_NAME=
+exec soft config validate
+stdout 'config.yml'
+! stderr 'Warning'
+
+# the documented command converts a config.yaml from Gelato 0.2.0; what it
+# leaves is a warning that says what to write
+rm $DATA_PATH/config.yml
+cp old.yaml $DATA_PATH/config.yaml
+exec soft config validate
+stdout 'config.yaml'
+stderr 'ssh.listen_addr is deprecated; use ssh.listen-addr'
+exec sed -E -e ':a' -e 's/^([ #]*[a-z-]+)_([a-z_]*:)/\1-\2/' -e 'ta' $DATA_PATH/config.yaml
+cp stdout $DATA_PATH/config.yml
+rm $DATA_PATH/config.yaml
+exec soft config validate
+stdout 'config.yml'
+stderr -count=1 'Warning'
+stderr 'a number of seconds in ssh.idle-timeout is deprecated; use 600s'
+
+-- old.yaml --
+# Gelato server configuration
+
+# The name of the server.
+# This is the name that will be displayed in the UI.
+name: "Gelato"
+
+# Logging configuration.
+log:
+  # Log format to use. Valid values are "json", "logfmt", and "text".
+  format: "text"
+  # Time format for the log "timestamp" field.
+  # Should be described in Golang's time format.
+  time_format: "2006-01-02 15:04:05"
+  # Path to the log file. Leave empty to write to stderr.
+  #path: ""
+
+# The SSH server configuration.
+ssh:
+  # Enable SSH.
+  enabled: true
+
+  # The address on which the SSH server will listen.
+  listen_addr: ":23231"
+
+  # The public URL of the SSH server.
+  # This is the address that will be used to clone repositories.
+  public_url: "ssh://localhost:23231"
+
+  # The path to the SSH server's private key.
+  key_path: ssh/gelato_host_ed25519
+
+  # The path to the server's client private key. This key will be used to
+  # authenticate the server to make git requests to ssh remotes.
+  client_key_path: ssh/gelato_client_ed25519
+
+  # How the server's ssh client checks the host keys of ssh remotes it
+  # imports from, syncs or pushes to, against <data_path>/ssh/known_hosts.
+  # "accept-new" records a host key on first contact and refuses a changed
+  # one. "yes" refuses any host not already in known_hosts; use it with a
+  # known_hosts file you fill in yourself. The system-wide known_hosts files
+  # are not read, and the client never prompts.
+  client_strict_host_key_checking: "accept-new"
+
+  # The ssh hosts repositories may be imported from, mirrored from or pushed
+  # to. The client key above is presented to each of them, so list only hosts
+  # you trust with it. Entries are hostnames, IP addresses or CIDR ranges,
+  # each with an optional port (host:port, [address]:port, [network]:port).
+  # A hostname entry allows remotes that name that host; an address or CIDR
+  # entry allows only remotes written as an IP address inside it, never a
+  # hostname, whatever the name resolves to. When the list is empty, only
+  # server admins may use ssh remotes.
+  client_allowed_hosts: []
+    # - "git.internal.example"
+    # - "gitlab.corp:2222"
+    # - "10.0.0.0/8"
+
+  # The maximum number of seconds a connection can take.
+  # A value of 0 means no timeout.
+  max_timeout: 0
+
+  # The number of seconds a connection can be idle before it is closed.
+  # A value of 0 means no timeout.
+  idle_timeout: 600
+
+# The Git daemon configuration.
+git:
+  # Enable the Git daemon.
+  enabled: true
+
+  # The address on which the Git daemon will listen.
+  listen_addr: ":9418"
+
+  # The public URL of the Git daemon server.
+  # This is the address that will be used to clone repositories.
+  public_url: "git://localhost"
+
+  # The maximum number of seconds a connection can take.
+  # A value of 0 means no timeout.
+  max_timeout: 0
+
+  # The number of seconds a connection can be idle before it is closed.
+  idle_timeout: 0
+
+  # The maximum number of concurrent connections.
+  max_connections: 32
+
+# The HTTP server configuration.
+http:
+  # Enable the HTTP server.
+  enabled: true
+
+  # The address on which the HTTP server will listen.
+  listen_addr: ":23232"
+
+  # The path to the TLS private key.
+  tls_key_path: 
+
+  # The path to the TLS certificate.
+  tls_cert_path: 
+
+  # The public URL of the HTTP server.
+  # This is the address that will be used to clone repositories.
+  # Make sure to use https:// if you are using TLS.
+  public_url: "http://localhost:23232"
+
+  # The cross-origin request security options
+  cors:
+    # The allowed cross-origin headers
+    allowed_headers:
+       - "Accept"
+       - "Accept-Language"
+       - "Content-Language"
+       - "Content-Type"
+       - "Origin"
+       - "X-Requested-With"
+       - "User-Agent"
+       - "Authorization"
+       - "Access-Control-Request-Method"
+       - "Access-Control-Allow-Origin"
+    # The allowed cross-origin URLs
+    allowed_origins:
+       - "http://localhost:23232" # always allowed
+       # - "https://example.com"
+    # The allowed cross-origin methods
+    allowed_methods:
+       - "GET"
+       - "HEAD"
+       - "POST"
+       - "PUT"
+       - "OPTIONS"
+
+# The stats server configuration.
+stats:
+  # Enable the stats server.
+  enabled: true
+
+  # The address on which the stats server will listen.
+  listen_addr: "localhost:23233"
+
+# The database configuration.
+db:
+  # The database driver to use.
+  # Valid values are "sqlite" and "postgres".
+  driver: "sqlite"
+  # The database data source name.
+  # This is driver specific and can be a file path or connection string.
+  # Make sure foreign key support is enabled when using SQLite.
+  data_source: "gelato.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+
+# Git LFS configuration.
+lfs:
+  # Enable Git LFS.
+  enabled: true
+  # Enable Git SSH transfer.
+  ssh_enabled: false
+  # The largest LFS object, in bytes, an upload over HTTP or SSH may store.
+  # 0 means the default, 1073741824 (1 GiB). With the postgres driver it can
+  # be at most 2147483647.
+  max_object_bytes: 1073741824
+
+# Cron job configuration
+jobs:
+  mirror_pull: "@every 10m"
+
+# OpenBao SSH CA trust configuration.
+openbao:
+  # Require OpenBao-signed SSH user certificates for SSH and NATS admin auth.
+  enabled: false
+  # Full URL to the OpenBao SSH CA public key endpoint.
+  public_key_url: "https://openbao:8200/v1/ssh/public_key"
+  # More SSH CA public key endpoints to trust alongside public_key_url, such
+  # as another issuer's while you rotate the CA.
+  additional_public_key_urls: []
+    # - "https://openbao:8200/v1/ssh/issuer/<issuer>/public_key"
+  # Permit plaintext HTTP for the OpenBao CA endpoints. Use only for demos or
+  # trusted private networks.
+  allow_insecure_http: false
+  # PEM file of the certificate authorities to trust for OpenBao's TLS
+  # certificate, in place of the system's. Relative to the data path.
+  ca_cert_path: ""
+  # How frequently Gelato refreshes the trusted CA public key.
+  poll_interval: "1m0s"
+  # HTTP timeout for polling OpenBao. 0 means the default, 5s.
+  request_timeout: "5s"
+
+# NATS admin and event configuration.
+nats:
+  enabled: false
+  url: "nats://localhost:4222"
+  subject_prefix: "gelato"
+  admin_queue: "gelato-admin"
+  request_max_skew: "5m0s"
+
+# Remote push-on-update configuration.
+remote_push:
+  # Push changed refs back to imported repository remotes from the update hook.
+  enabled: false
+  # Maximum duration for each remote push worker.
+  timeout: "5m0s"
+
+# Fetches from other Git servers for repository imports and mirror syncs.
+remote_fetch:
+  # The longest an import, or a mirror sync of one repository, may take,
+  # Git LFS objects included.
+  timeout: "10m0s"
+
+# Additional admin keys.
+#initial_admin_keys:
+#  - "ssh-rsa AAAAB3NzaC1yc2..."

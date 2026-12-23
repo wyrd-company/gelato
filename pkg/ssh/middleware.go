@@ -216,7 +216,7 @@ func LoggingMiddleware(sh ssh.Handler) ssh.Handler {
 			}
 		}
 
-		if config.IsVerbose() {
+		if config.FromContext(ctx).IsVerbose() {
 			logArgs = append(logArgs,
 				"key", hpk,
 				"envs", s.Environ(),

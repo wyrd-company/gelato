@@ -200,7 +200,7 @@ func TestRemotePushWorkerWaitsForMirrorSync(t *testing.T) {
 }
 
 // TestRemotePushWorkerStopsWaitingAtTheTimeLimit checks that the worker's
-// wait for a mirror sync in the server counts against remote_push.timeout:
+// wait for a mirror sync in the server counts against remote-push.timeout:
 // it gives up at the limit without pushing.
 func TestRemotePushWorkerStopsWaitingAtTheTimeLimit(t *testing.T) {
 	h := newPushWorkerHarness(t)
@@ -215,8 +215,8 @@ func TestRemotePushWorkerStopsWaitingAtTheTimeLimit(t *testing.T) {
 
 	h.release(t, h.pushRelease)
 	out := waitWorker(t, h.startWorker(t, "1s"))
-	if !strings.Contains(out, "stopped at remote_push.timeout (1s) while waiting for a mirror sync") {
-		t.Errorf("worker result = %q, want it stopped at remote_push.timeout (1s) waiting for a mirror sync", out)
+	if !strings.Contains(out, "stopped at remote-push.timeout (1s) while waiting for a mirror sync") {
+		t.Errorf("worker result = %q, want it stopped at remote-push.timeout (1s) waiting for a mirror sync", out)
 	}
 	if got := h.logged(); got != "fetch_start" {
 		t.Errorf("git ran %q, want %q: the worker must not push", got, "fetch_start")

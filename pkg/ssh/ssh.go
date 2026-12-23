@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"strconv"
-	"time"
 
 	"charm.land/log/v2"
 	"charm.land/ssh"
@@ -103,7 +102,7 @@ func NewSSHServer(ctx context.Context) (*SSHServer, error) {
 		return nil, err
 	}
 
-	if config.IsDebug() {
+	if cfg.IsDebug() {
 		s.srv.ServerConfigCallback = func(_ ssh.Context) *gossh.ServerConfig {
 			return &gossh.ServerConfig{
 				AuthLogCallback: func(conn gossh.ConnMetadata, method string, err error) {
@@ -114,11 +113,11 @@ func NewSSHServer(ctx context.Context) (*SSHServer, error) {
 	}
 
 	if cfg.SSH.MaxTimeout > 0 {
-		s.srv.MaxTimeout = time.Duration(cfg.SSH.MaxTimeout) * time.Second
+		s.srv.MaxTimeout = cfg.SSH.MaxTimeout
 	}
 
 	if cfg.SSH.IdleTimeout > 0 {
-		s.srv.IdleTimeout = time.Duration(cfg.SSH.IdleTimeout) * time.Second
+		s.srv.IdleTimeout = cfg.SSH.IdleTimeout
 	}
 
 	// Create client ssh key

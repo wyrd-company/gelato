@@ -44,11 +44,11 @@ For an `ssh` remote, such as `ssh://git@git.internal.example/team/app.git` or `g
 docker exec gelato cat /gelato/ssh/gelato_client_ed25519.pub
 ```
 
-Then have a server administrator list the remote's host in [`ssh.client_allowed_hosts`](reference/configuration-reference.md#sshclient_allowed_hosts), such as `GELATO_SSH_CLIENT_ALLOWED_HOSTS=git.internal.example`. While the list is empty, only server administrators may import from `ssh` remotes; once it is set, nobody may import from a host it does not list.
+Then have a server administrator list the remote's host in [`ssh.client-allowed-hosts`](reference/configuration-reference.md#sshclient-allowed-hosts), such as `GELATO_SSH_CLIENT_ALLOWED_HOSTS='["git.internal.example"]'`. While the list is empty, only server administrators may import from `ssh` remotes; once it is set, nobody may import from a host it does not list.
 
 ## Choose how often mirrors pull
 
-Gelato pulls every mirror on the schedule in [`jobs.mirror_pull`](reference/configuration-reference.md#jobsmirror_pull), every ten minutes by default. To pull every hour instead, set:
+Gelato pulls every mirror on the schedule in [`jobs.mirror-pull`](reference/configuration-reference.md#jobsmirror-pull), every ten minutes by default. To pull every hour instead, set:
 
 ```bash
   --env GELATO_JOBS_MIRROR_PULL="@every 1h" \
@@ -58,7 +58,7 @@ Each pull makes the mirror match its remote: it adds and moves refs, and removes
 
 ## Allow time for large repositories
 
-[`remote_fetch.timeout`](reference/configuration-reference.md#remote_fetchtimeout), ten minutes by default, bounds an import: it starts before Gelato checks the remote and the Git LFS endpoint, which looks their hostnames up, and covers waiting for the repository's name, the clone and any Git LFS fetch. When a create, delete or rename of the same name, or of a name that differs from it only in letter case, is under way, the import waits for it to finish before it claims the name, so a slow rename can use up the limit before the clone starts. When the limit passes, the import stops and answers with it:
+[`remote-fetch.timeout`](reference/configuration-reference.md#remote-fetchtimeout), ten minutes by default, bounds an import: it starts before Gelato checks the remote and the Git LFS endpoint, which looks their hostnames up, and covers waiting for the repository's name, the clone and any Git LFS fetch. When a create, delete or rename of the same name, or of a name that differs from it only in letter case, is under way, the import waits for it to finish before it claims the name, so a slow rename can use up the limit before the clone starts. When the limit passes, the import stops and answers with it:
 
 ```text
 Error: import timed out after 10m0s

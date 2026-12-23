@@ -40,8 +40,8 @@ func TestMain(m *testing.M) {
 	cfg := config.DefaultConfig()
 	cfg.DataPath = tmp
 	cfg.Git.MaxConnections = 3
-	cfg.Git.MaxTimeout = 100
-	cfg.Git.IdleTimeout = 1
+	cfg.Git.MaxTimeout = 100 * time.Second
+	cfg.Git.IdleTimeout = time.Second
 	cfg.Git.ListenAddr = fmt.Sprintf(":%d", test.RandomPort())
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)

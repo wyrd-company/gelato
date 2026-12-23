@@ -40,7 +40,7 @@ func Open(ctx context.Context, driverName string, dsn string) (*DB, error) {
 		d.sqliteWriteQueue = make(chan struct{}, 1)
 	}
 
-	if config.IsVerbose() {
+	if config.FromContext(ctx).IsVerbose() {
 		logger := log.FromContext(ctx).WithPrefix("db")
 		d.logger = logger
 	}

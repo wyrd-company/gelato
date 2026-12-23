@@ -373,7 +373,7 @@ func TestRepoImportFailureReturnsError(t *testing.T) {
 
 // TestRepoImportStopsAtTheTimeLimit checks that an import over NATS from a
 // remote that accepts the connection and then stalls stops at
-// remote_fetch.timeout with an error response saying so, leaves nothing
+// remote-fetch.timeout with an error response saying so, leaves nothing
 // behind, and lets the admin subscriber go on to the next request.
 func TestRepoImportStopsAtTheTimeLimit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {

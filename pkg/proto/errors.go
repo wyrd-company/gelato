@@ -14,7 +14,7 @@ var (
 	// log.
 	ErrImportFailed = errors.New("import failed")
 	// ErrImportTimedOut is returned when a repository import does not
-	// finish within the server's time limit (remote_fetch.timeout). Nothing
+	// finish within the server's time limit (remote-fetch.timeout). Nothing
 	// of the import is left behind.
 	ErrImportTimedOut = errors.New("import timed out")
 	// ErrImportsDisabled is returned when the server has turned imports off,

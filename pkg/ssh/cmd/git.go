@@ -222,7 +222,6 @@ func gitRunE(cmd *cobra.Command, args []string) error {
 			"SOFT_SERVE_REPO_NAME=" + r.Name(),
 			"SOFT_SERVE_REPO_PATH=" + repoPath,
 			"SOFT_SERVE_PUBLIC_KEY=" + ak,
-			"SOFT_SERVE_LOG_PATH=" + filepath.Join(cfg.DataPath, "log", "hooks.log"),
 		}
 
 		if user != nil {

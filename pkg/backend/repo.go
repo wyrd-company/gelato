@@ -230,7 +230,7 @@ func (d *Backend) registerRepository(ctx context.Context, name string, user prot
 // Like CreateRepository, it refuses a request with no user, before cloning.
 // It returns once the import has finished or failed. A failed import returns
 // proto.ErrImportFailed and leaves nothing behind; the reason is in the
-// server log. An import that does not finish within remote_fetch.timeout is
+// server log. An import that does not finish within remote-fetch.timeout is
 // stopped, and returns an error wrapping proto.ErrImportTimedOut that gives
 // the limit; it too leaves nothing behind.
 func (d *Backend) ImportRepository(_ context.Context, name string, user proto.User, remote string, opts proto.RepositoryOptions) (proto.Repository, error) {

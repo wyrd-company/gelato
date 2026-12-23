@@ -120,7 +120,7 @@ func TestPushUpdatedRefOverSSH(t *testing.T) {
 
 // TestPushUpdatedRefStopsAtTheTimeLimit checks that a remote push to a
 // remote that accepts the connection and then stalls stops at
-// remote_push.timeout with an error saying so, and that no process stays
+// remote-push.timeout with an error saying so, and that no process stays
 // connected to the remote. Repositories owned by a database admin, a
 // certificate admin, no user, and users who are not admins with the
 // remote's host allowed are checked.
@@ -167,8 +167,8 @@ func TestPushUpdatedRefStopsAtTheTimeLimit(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					t.Fatal("push to a stalled remote did not return within 30s")
 				}
-				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (2s) while pushing") {
-					t.Errorf("push error = %v, want it stopped at remote_push.timeout (2s) while pushing", err)
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote-push.timeout (2s) while pushing") {
+					t.Errorf("push error = %v, want it stopped at remote-push.timeout (2s) while pushing", err)
 				}
 				if elapsed := time.Since(start); elapsed < 2*time.Second {
 					t.Errorf("push stopped after %s, before the 2s limit", elapsed)
@@ -181,7 +181,7 @@ func TestPushUpdatedRefStopsAtTheTimeLimit(t *testing.T) {
 
 // TestPushUpdatedRefTimeLimitCoversRemoteCheck checks that the time limit
 // starts before a remote push checks its remote: a push whose hostname
-// lookup never answers stops at remote_push.timeout, for repositories owned
+// lookup never answers stops at remote-push.timeout, for repositories owned
 // by a database user and by no user.
 func TestPushUpdatedRefTimeLimitCoversRemoteCheck(t *testing.T) {
 	t.Setenv("GELATO_REMOTE_PUSH_ENABLED", "true")
@@ -207,8 +207,8 @@ func TestPushUpdatedRefTimeLimitCoversRemoteCheck(t *testing.T) {
 			if lookups() == 0 {
 				t.Fatal("the push did not look the hostname up, so the test proves nothing")
 			}
-			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote_push.timeout (1s) while checking the remote") {
-				t.Errorf("push error = %v, want it stopped at remote_push.timeout (1s) while checking the remote", err)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "stopped at remote-push.timeout (1s) while checking the remote") {
+				t.Errorf("push error = %v, want it stopped at remote-push.timeout (1s) while checking the remote", err)
 			}
 		})
 	}

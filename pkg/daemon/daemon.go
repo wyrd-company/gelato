@@ -148,15 +148,14 @@ func (d *GitDaemon) fatal(c net.Conn, err error) {
 // handleClient handles a git protocol client.
 func (d *GitDaemon) handleClient(conn net.Conn) {
 	ctx, cancel := context.WithCancel(context.Background())
-	idleTimeout := time.Duration(d.cfg.Git.IdleTimeout) * time.Second
+	idleTimeout := d.cfg.Git.IdleTimeout
 	c := &serverConn{
 		Conn:          conn,
 		idleTimeout:   idleTimeout,
 		closeCanceler: cancel,
 	}
 	if d.cfg.Git.MaxTimeout > 0 {
-		dur := time.Duration(d.cfg.Git.MaxTimeout) * time.Second
-		c.maxDeadline = time.Now().Add(dur)
+		c.maxDeadline = time.Now().Add(d.cfg.Git.MaxTimeout)
 	}
 	d.conns.Add(c)
 	defer func() {
@@ -279,7 +278,6 @@ func (d *GitDaemon) handleClient(conn net.Conn) {
 			"SOFT_SERVE_REPO_NAME=" + r.Name(),
 			"SOFT_SERVE_REPO_PATH=" + repoPath,
 			"SOFT_SERVE_HOST=" + host,
-			"SOFT_SERVE_LOG_PATH=" + filepath.Join(d.cfg.DataPath, "log", "hooks.log"),
 		}
 
 		// Add git protocol environment variable.

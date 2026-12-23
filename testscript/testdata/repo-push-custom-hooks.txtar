@@ -224,7 +224,7 @@ stdout 'admin-4'
 # each post hook command exits nonzero when its own custom hook fails, and
 # zero when it passes; the hook commands run as Git runs them on the server
 env SOFT_SERVE_REPO_NAME=repo1
-env SOFT_SERVE_LOG_PATH=$WORK/hook-commands.log
+env GELATO_LOG_PATH=$WORK/hook-commands.log
 cp post-receive-fail $DATA_PATH/hooks/post-receive
 chmod 755 $DATA_PATH/hooks/post-receive
 

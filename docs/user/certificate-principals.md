@@ -8,7 +8,7 @@ When OpenBao certificate sign-in is on, Gelato keeps no accounts for the people 
 
 ## Which certificates Gelato accepts
 
-Gelato fetches the SSH certificate authority's public keys from [`openbao.public_key_url`](reference/configuration-reference.md#openbaopublic_key_url) at startup and again every [`openbao.poll_interval`](reference/configuration-reference.md#openbaopoll_interval), and trusts every key that URL returns. It accepts a certificate when:
+Gelato fetches the SSH certificate authority's public keys from [`openbao.public-key-url`](reference/configuration-reference.md#openbaopublic-key-url) at startup and again every [`openbao.poll-interval`](reference/configuration-reference.md#openbaopoll-interval), and trusts every key that URL returns. It accepts a certificate when:
 
 - it is a user certificate, signed by one of those keys, and valid at the moment of sign-in;
 - it lists at least one principal;

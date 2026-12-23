@@ -8,7 +8,7 @@ Gelato stores Git LFS objects for its repositories. People signed in with an Ope
 
 ## Have LFS over SSH turned on
 
-A certificate works only over SSH, so Gelato must serve Git LFS over SSH too. A server administrator turns it on with [`lfs.ssh_enabled`](reference/configuration-reference.md#lfsssh_enabled), for example by adding this to the container's settings and restarting it:
+A certificate works only over SSH, so Gelato must serve Git LFS over SSH too. A server administrator turns it on with [`lfs.ssh-enabled`](reference/configuration-reference.md#lfsssh-enabled), for example by adding this to the container's settings and restarting it:
 
 ```bash
   --env GELATO_LFS_SSH_ENABLED=true \
@@ -40,7 +40,7 @@ The push uploads the objects before the commit:
 Uploading LFS objects: 100% (1/1), 200 KB | 0 B/s, done.
 ```
 
-Gelato refuses to store an object larger than [`lfs.max_object_bytes`](reference/configuration-reference.md#lfsmax_object_bytes), 1 GiB unless the server sets another limit. Git LFS then reports the refusal, and the push fails without changing the repository:
+Gelato refuses to store an object larger than [`lfs.max-object-bytes`](reference/configuration-reference.md#lfsmax-object-bytes), 1 GiB unless the server sets another limit. Git LFS then reports the refusal, and the push fails without changing the repository:
 
 ```text
 LFS: batch response: status 403 from server (error: forbidden: object is larger than this server accepts)

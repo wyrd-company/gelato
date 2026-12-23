@@ -34,9 +34,11 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 ```tree
 .
 ├── cmd/soft/                   # Builds the gelato binary, including the serve, browse, and hook commands
+├── docs/decisions/             # Decision records
+├── docs/specifications/        # Specifications and their definitions; the server embeds the configuration schema
 ├── docs/user/reference/        # Generated reference pages and message definition copies; never edit by hand
 ├── git/                        # Repository and Git object helpers shared across the server
-├── internal/docgen/            # Generates docs/user/reference/ from the commands, configuration and messages
+├── internal/docgen/            # Generates docs/user/reference/ from the commands, configuration schema and messages
 ├── pkg/
 │   ├── backend/hooks.go        # Receive hooks and remote pushes
 │   ├── certauth/               # OpenBao trust and certificate principal interpretation
@@ -50,6 +52,7 @@ Gelato is a self-hosted Git server forked from Charm Soft Serve. It adds OpenBao
 ```
 
 - Check Go and TypeScript message definitions against each other when either changes. CI checks each package separately.
+- Add or change a setting in both `docs/specifications/configuration.schema.v1.json` and `pkg/config/config.go`. The template in `pkg/config/file.go` writes the first `config.yml`; update it when it holds the setting.
 - Run `task docs:generate` after changing a command, a flag, a setting, a message definition or their doc comments, and commit the result. `task check` fails until the reference matches the source.
 - Start the server locally with `task dev`.
 - Never run `go test` on a shared workspace host. `task test` and `task check` run the Go tests, on SQLite and PostgreSQL 17, in containers on a private network, and clean up after themselves; hosted CI sets `GELATO_TEST_HOST=1` to run them directly. For a package, `-run` or `-count`, run `task test:container -- ./pkg/git -run X -count=5`. See [Run the Go tests in a container](CONTRIBUTING.md#run-the-go-tests-in-a-container).

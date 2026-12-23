@@ -45,7 +45,7 @@ import (
 
 const (
 	natsURL       = "nats://localhost:4222" // the NATS server Gelato uses
-	subjectPrefix = "gelato"                // Gelato's nats.subject_prefix
+	subjectPrefix = "gelato"                // Gelato's nats.subject-prefix
 )
 
 func main() {
@@ -108,7 +108,7 @@ func check(err error) {
 }
 ```
 
-Set `natsURL` to your NATS server, and `subjectPrefix` to the server's [`nats.subject_prefix`](reference/configuration-reference.md#natssubject_prefix) if it is not `gelato`. Each command needs a new `requestId`, and a `timestamp` within [`nats.request_max_skew`](reference/configuration-reference.md#natsrequest_max_skew) of the server's clock, five minutes by default.
+Set `natsURL` to your NATS server, and `subjectPrefix` to the server's [`nats.subject-prefix`](reference/configuration-reference.md#natssubject-prefix) if it is not `gelato`. Each command needs a new `requestId`, and a `timestamp` within [`nats.request-max-skew`](reference/configuration-reference.md#natsrequest-max-skew) of the server's clock, five minutes by default.
 
 ## Run it
 

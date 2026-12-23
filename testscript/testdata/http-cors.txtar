@@ -64,9 +64,9 @@ stopserver
 
 -- test 3 --
 # allow cross-origin OPTIONS requests for example.com
-env SOFT_SERVE_HTTP_CORS_ALLOWED_ORIGINS="https://example.com"
-env SOFT_SERVE_HTTP_CORS_ALLOWED_METHODS="GET,OPTIONS"
-env SOFT_SERVE_HTTP_CORS_ALLOWED_HEADERS="Origin,Access-Control-Request-Method"
+env GELATO_HTTP_CORS_ALLOWED_ORIGINS=["https://example.com"]
+env GELATO_HTTP_CORS_ALLOWED_METHODS=["GET","OPTIONS"]
+env GELATO_HTTP_CORS_ALLOWED_HEADERS=["Origin","Access-Control-Request-Method"]
 
 # restart soft serve
 exec soft serve &
@@ -75,6 +75,7 @@ ensureserverrunning SSH_PORT
 
 curl -v --request OPTIONS http://localhost:$HTTP_PORT/repo2.git/info/refs -H 'Origin: https://example.com' -H 'Access-Control-Request-Method: GET'
 stderr '.*200 OK.*'
+stderr '.*Access-Control-Allow-Origin: https://example.com.*'
 
 # stop the server
 [windows] stopserver

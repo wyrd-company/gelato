@@ -238,7 +238,7 @@ func TestMirrorSyncOverSSH(t *testing.T) {
 }
 
 // TestMirrorSyncStopsAtTheTimeLimit checks that a mirror sync from a remote
-// that accepts the connection and then stalls stops at remote_fetch.timeout
+// that accepts the connection and then stalls stops at remote-fetch.timeout
 // and logs why, that no process stays connected to the remote, and that the
 // pass goes on to sync the other mirrors. Mirrors owned by a server admin,
 // by no user (a certificate user's) and by a user whose remote's host is
@@ -375,7 +375,7 @@ func stallLFS(t *testing.T) func() int {
 
 // TestMirrorSyncTimeLimitCoversRemoteChecks checks that the time limit
 // starts before a mirror sync checks its remotes and its LFS endpoint: a
-// sync whose hostname lookup never answers stops at remote_fetch.timeout and
+// sync whose hostname lookup never answers stops at remote-fetch.timeout and
 // logs why, and the pass finishes.
 func TestMirrorSyncTimeLimitCoversRemoteChecks(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
@@ -429,7 +429,7 @@ func TestMirrorSyncTimeLimitCoversRemoteChecks(t *testing.T) {
 
 // TestMirrorSyncLFSFetchStopsAtTheTimeLimit checks that a mirror sync whose
 // LFS server accepts the request and then stalls stops at
-// remote_fetch.timeout and logs why, after fetching the refs, for a mirror
+// remote-fetch.timeout and logs why, after fetching the refs, for a mirror
 // owned by a server admin and one with no owning user.
 func TestMirrorSyncLFSFetchStopsAtTheTimeLimit(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {

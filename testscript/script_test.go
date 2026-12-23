@@ -243,19 +243,6 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			e.Setenv("SOFT_SERVE_TESTRUN", "1")
 			e.Setenv("SOFT_SERVE_TEST_READY_DIR", data)
 
-			// This will disable the default lipgloss renderer colors
-			e.Setenv("SOFT_SERVE_NO_COLOR", "1")
-
-			// Soft Serve debug environment variables
-			for _, env := range []string{
-				"SOFT_SERVE_DEBUG",
-				"SOFT_SERVE_VERBOSE",
-			} {
-				if v, ok := os.LookupEnv(env); ok {
-					e.Setenv(env, v)
-				}
-			}
-
 			// TODO: test different configs
 			cfg := config.DefaultConfig()
 			cfg.DataPath = data
@@ -268,8 +255,9 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 			cfg.HTTP.PublicURL = "http://" + httpListen
 			cfg.Stats.ListenAddr = statsListen
 			cfg.LFS.Enabled = true
+			cfg.NoColor = true
 
-			// Parse os SOFT_SERVE environment variables
+			// Parse os GELATO environment variables
 			if err := cfg.ParseEnv(); err != nil {
 				return err
 			}
@@ -293,6 +281,8 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 				}
 				e.Setenv(parts[0], parts[1])
 			}
+			// Environ gives a hook a log file; the server logs to stderr.
+			e.Setenv("GELATO_LOG_PATH", "")
 
 			if setup != nil {
 				return setup(e)
@@ -607,11 +597,11 @@ func cmdStoreRepo(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: storerepo NAME STORED DIR")
 	}
 	cfg := config.DefaultConfig()
-	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
-	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+	cfg.DataPath = ts.Getenv("GELATO_DATA_PATH")
+	if v := ts.Getenv("GELATO_DB_DRIVER"); v != "" {
 		cfg.DB.Driver = v
 	}
-	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+	if v := ts.Getenv("GELATO_DB_DATA_SOURCE"); v != "" {
 		cfg.DB.DataSource = v
 	}
 	ts.Check(cfg.Validate())
@@ -639,11 +629,11 @@ func cmdStoredRepo(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: [!] storedrepo NAME")
 	}
 	cfg := config.DefaultConfig()
-	cfg.DataPath = ts.Getenv("SOFT_SERVE_DATA_PATH")
-	if v := ts.Getenv("SOFT_SERVE_DB_DRIVER"); v != "" {
+	cfg.DataPath = ts.Getenv("GELATO_DATA_PATH")
+	if v := ts.Getenv("GELATO_DB_DRIVER"); v != "" {
 		cfg.DB.Driver = v
 	}
-	if v := ts.Getenv("SOFT_SERVE_DB_DATA_SOURCE"); v != "" {
+	if v := ts.Getenv("GELATO_DB_DATA_SOURCE"); v != "" {
 		cfg.DB.DataSource = v
 	}
 	ts.Check(cfg.Validate())

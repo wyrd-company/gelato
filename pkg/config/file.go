@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"text/template"
 
@@ -20,21 +22,22 @@ func yamlString(s string) string {
 	return strings.TrimSuffix(string(b), "\n")
 }
 
-var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration
+var configFileTmpl = template.Must(template.New("config").Funcs(template.FuncMap{"yamlString": yamlString}).Parse(`# Gelato server configuration. The configuration reference describes each
+# setting. "gelato config validate" checks this file.
 
 # The name of the server.
 # This is the name that will be displayed in the UI.
-name: "{{ .Name }}"
+name: {{ yamlString .Name }}
 
 # Logging configuration.
 log:
   # Log format to use. Valid values are "json", "logfmt", and "text".
-  format: "{{ .Log.Format }}"
+  format: {{ yamlString .Log.Format }}
   # Time format for the log "timestamp" field.
   # Should be described in Golang's time format.
-  time_format: "{{ .Log.TimeFormat }}"
+  time-format: {{ yamlString .Log.TimeFormat }}
   # Path to the log file. Leave empty to write to stderr.
-  #path: "{{ .Log.Path }}"
+  #path: {{ yamlString .Log.Path }}
 
 # The SSH server configuration.
 ssh:
@@ -42,26 +45,26 @@ ssh:
   enabled: {{ .SSH.Enabled }}
 
   # The address on which the SSH server will listen.
-  listen_addr: "{{ .SSH.ListenAddr }}"
+  listen-addr: {{ yamlString .SSH.ListenAddr }}
 
   # The public URL of the SSH server.
   # This is the address that will be used to clone repositories.
-  public_url: "{{ .SSH.PublicURL }}"
+  public-url: {{ yamlString .SSH.PublicURL }}
 
   # The path to the SSH server's private key.
-  key_path: {{ .SSH.KeyPath }}
+  key-path: {{ yamlString .SSH.KeyPath }}
 
   # The path to the server's client private key. This key will be used to
   # authenticate the server to make git requests to ssh remotes.
-  client_key_path: {{ .SSH.ClientKeyPath }}
+  client-key-path: {{ yamlString .SSH.ClientKeyPath }}
 
   # How the server's ssh client checks the host keys of ssh remotes it
-  # imports from, syncs or pushes to, against <data_path>/ssh/known_hosts.
+  # imports from, syncs or pushes to, against <data-path>/ssh/known_hosts.
   # "accept-new" records a host key on first contact and refuses a changed
   # one. "yes" refuses any host not already in known_hosts; use it with a
   # known_hosts file you fill in yourself. The system-wide known_hosts files
   # are not read, and the client never prompts.
-  client_strict_host_key_checking: "{{ .SSH.ClientStrictHostKeyChecking }}"
+  client-strict-host-key-checking: {{ yamlString .SSH.ClientStrictHostKeyChecking }}
 
   # The ssh hosts repositories may be imported from, mirrored from or pushed
   # to. The client key above is presented to each of them, so list only hosts
@@ -71,22 +74,22 @@ ssh:
   # entry allows only remotes written as an IP address inside it, never a
   # hostname, whatever the name resolves to. When the list is empty, only
   # server admins may use ssh remotes.
-  client_allowed_hosts:
+  client-allowed-hosts:
 {{- range .SSH.ClientAllowedHosts }}
-    - "{{ . }}"
+    - {{ yamlString . }}
 {{- else }} []
     # - "git.internal.example"
     # - "gitlab.corp:2222"
     # - "10.0.0.0/8"
 {{- end }}
 
-  # The maximum number of seconds a connection can take.
-  # A value of 0 means no timeout.
-  max_timeout: {{ .SSH.MaxTimeout }}
+  # The longest a connection can take, such as 1h.
+  # A value of 0 means no limit.
+  max-timeout: "{{ .SSH.MaxTimeout }}"
 
-  # The number of seconds a connection can be idle before it is closed.
-  # A value of 0 means no timeout.
-  idle_timeout: {{ .SSH.IdleTimeout }}
+  # How long a connection can be idle before it is closed.
+  # A value of 0 means no limit.
+  idle-timeout: "{{ .SSH.IdleTimeout }}"
 
 # The Git daemon configuration.
 git:
@@ -94,21 +97,21 @@ git:
   enabled: {{ .Git.Enabled }}
 
   # The address on which the Git daemon will listen.
-  listen_addr: "{{ .Git.ListenAddr }}"
+  listen-addr: {{ yamlString .Git.ListenAddr }}
 
   # The public URL of the Git daemon server.
   # This is the address that will be used to clone repositories.
-  public_url: "{{ .Git.PublicURL }}"
+  public-url: {{ yamlString .Git.PublicURL }}
 
-  # The maximum number of seconds a connection can take.
-  # A value of 0 means no timeout.
-  max_timeout: {{ .Git.MaxTimeout }}
+  # The longest a connection can take, such as 1h.
+  # A value of 0 means no limit.
+  max-timeout: "{{ .Git.MaxTimeout }}"
 
-  # The number of seconds a connection can be idle before it is closed.
-  idle_timeout: {{ .Git.IdleTimeout }}
+  # How long a connection can be idle before it is closed.
+  idle-timeout: "{{ .Git.IdleTimeout }}"
 
   # The maximum number of concurrent connections.
-  max_connections: {{ .Git.MaxConnections }}
+  max-connections: {{ .Git.MaxConnections }}
 
 # The HTTP server configuration.
 http:
@@ -116,23 +119,23 @@ http:
   enabled: {{ .HTTP.Enabled }}
 
   # The address on which the HTTP server will listen.
-  listen_addr: "{{ .HTTP.ListenAddr }}"
+  listen-addr: {{ yamlString .HTTP.ListenAddr }}
 
   # The path to the TLS private key.
-  tls_key_path: {{ .HTTP.TLSKeyPath }}
+  tls-key-path: {{ yamlString .HTTP.TLSKeyPath }}
 
   # The path to the TLS certificate.
-  tls_cert_path: {{ .HTTP.TLSCertPath }}
+  tls-cert-path: {{ yamlString .HTTP.TLSCertPath }}
 
   # The public URL of the HTTP server.
   # This is the address that will be used to clone repositories.
   # Make sure to use https:// if you are using TLS.
-  public_url: "{{ .HTTP.PublicURL }}"
+  public-url: {{ yamlString .HTTP.PublicURL }}
 
   # The cross-origin request security options
   cors:
     # The allowed cross-origin headers
-    allowed_headers:
+    allowed-headers:
        - "Accept"
        - "Accept-Language"
        - "Content-Language"
@@ -144,11 +147,11 @@ http:
        - "Access-Control-Request-Method"
        - "Access-Control-Allow-Origin"
     # The allowed cross-origin URLs
-    allowed_origins:
-       - "{{ .HTTP.PublicURL }}" # always allowed
+    allowed-origins:
+       - {{ yamlString .HTTP.PublicURL }} # always allowed
        # - "https://example.com"
     # The allowed cross-origin methods
-    allowed_methods:
+    allowed-methods:
        - "GET"
        - "HEAD"
        - "POST"
@@ -161,42 +164,42 @@ stats:
   enabled: {{ .Stats.Enabled }}
 
   # The address on which the stats server will listen.
-  listen_addr: "{{ .Stats.ListenAddr }}"
+  listen-addr: {{ yamlString .Stats.ListenAddr }}
 
 # The database configuration.
 db:
   # The database driver to use.
   # Valid values are "sqlite" and "postgres".
-  driver: "{{ .DB.Driver }}"
+  driver: {{ yamlString .DB.Driver }}
   # The database data source name.
   # This is driver specific and can be a file path or connection string.
   # Make sure foreign key support is enabled when using SQLite.
-  data_source: "{{ .DB.DataSource }}"
+  data-source: {{ yamlString .DB.DataSource }}
 
 # Git LFS configuration.
 lfs:
   # Enable Git LFS.
   enabled: {{ .LFS.Enabled }}
   # Enable Git SSH transfer.
-  ssh_enabled: {{ .LFS.SSHEnabled }}
+  ssh-enabled: {{ .LFS.SSHEnabled }}
   # The largest LFS object, in bytes, an upload over HTTP or SSH may store.
   # 0 means the default, 1073741824 (1 GiB). With the postgres driver it can
   # be at most 2147483647.
-  max_object_bytes: {{ .LFS.MaxObjectBytes }}
+  max-object-bytes: {{ .LFS.MaxObjectBytes }}
 
 # Cron job configuration
 jobs:
-  mirror_pull: "{{ .Jobs.MirrorPull }}"
+  mirror-pull: {{ yamlString .Jobs.MirrorPull }}
 
 # OpenBao SSH CA trust configuration.
 openbao:
   # Require OpenBao-signed SSH user certificates for SSH and NATS admin auth.
   enabled: {{ .OpenBao.Enabled }}
   # Full URL to the OpenBao SSH CA public key endpoint.
-  public_key_url: {{ yamlString .OpenBao.PublicKeyURL }}
-  # More SSH CA public key endpoints to trust alongside public_key_url, such
+  public-key-url: {{ yamlString .OpenBao.PublicKeyURL }}
+  # More SSH CA public key endpoints to trust alongside public-key-url, such
   # as another issuer's while you rotate the CA.
-  additional_public_key_urls:
+  additional-public-key-urls:
 {{- range .OpenBao.AdditionalPublicKeyURLs }}
     - {{ yamlString . }}
 {{- else }} []
@@ -204,40 +207,49 @@ openbao:
 {{- end }}
   # Permit plaintext HTTP for the OpenBao CA endpoints. Use only for demos or
   # trusted private networks.
-  allow_insecure_http: {{ .OpenBao.AllowInsecureHTTP }}
+  allow-insecure-http: {{ .OpenBao.AllowInsecureHTTP }}
   # PEM file of the certificate authorities to trust for OpenBao's TLS
   # certificate, in place of the system's. Relative to the data path.
-  ca_cert_path: {{ yamlString .OpenBao.CACertPath }}
+  ca-cert-path: {{ yamlString .OpenBao.CACertPath }}
   # How frequently Gelato refreshes the trusted CA public key.
-  poll_interval: "{{ .OpenBao.PollInterval }}"
+  poll-interval: "{{ .OpenBao.PollInterval }}"
   # HTTP timeout for polling OpenBao. 0 means the default, 5s.
-  request_timeout: "{{ .OpenBao.RequestTimeout }}"
+  request-timeout: "{{ .OpenBao.RequestTimeout }}"
 
 # NATS admin and event configuration.
 nats:
   enabled: {{ .NATS.Enabled }}
-  url: "{{ .NATS.URL }}"
-  subject_prefix: "{{ .NATS.SubjectPrefix }}"
-  admin_queue: "{{ .NATS.AdminQueue }}"
-  request_max_skew: "{{ .NATS.RequestMaxSkew }}"
+  url: {{ yamlString .NATS.URL }}
+  subject-prefix: {{ yamlString .NATS.SubjectPrefix }}
+  admin-queue: {{ yamlString .NATS.AdminQueue }}
+  request-max-skew: "{{ .NATS.RequestMaxSkew }}"
 
 # Remote push-on-update configuration.
-remote_push:
+remote-push:
   # Push changed refs back to imported repository remotes from the update hook.
   enabled: {{ .RemotePush.Enabled }}
   # Maximum duration for each remote push worker.
   timeout: "{{ .RemotePush.Timeout }}"
 
 # Fetches from other Git servers for repository imports and mirror syncs.
-remote_fetch:
+remote-fetch:
   # The longest an import, or a mirror sync of one repository, may take,
   # Git LFS objects included.
   timeout: "{{ .RemoteFetch.Timeout }}"
 
 # Additional admin keys.
-#initial_admin_keys:
+#initial-admin-keys:
 #  - "ssh-rsa AAAAB3NzaC1yc2..."
 `))
+
+// WriteConfig writes the configuration to the file in the data path.
+func (c *Config) WriteConfig() error {
+	path := filepath.Join(c.DataPath, FileName)
+	if err := os.MkdirAll(filepath.Dir(path), os.ModePerm); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(newConfigFile(c)), 0o644) //nolint:gosec
+}
 
 func newConfigFile(cfg *Config) string {
 	var b bytes.Buffer
