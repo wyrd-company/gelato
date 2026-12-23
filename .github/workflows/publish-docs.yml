@@ -50,10 +50,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Verify wyrd.foo publisher pins match
+        shell: bash
+        run: |
+          workflow=source/.github/workflows/publish-docs.yml
+          checkout_ref="$(yq -er '.jobs.validate.steps[] | select(.with.repository == "wyrd-company/wyrd.foo") | .with.ref' "$workflow")"
+          publish_workflow="$(yq -er '.jobs.publish.uses' "$workflow")"
+          if [[ ! "$checkout_ref" =~ ^[0-9a-f]{40}$ ||
+                "$publish_workflow" != "wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@$checkout_ref" ]]; then
+            echo "::error file=.github/workflows/publish-docs.yml::Pin the wyrd.foo checkout and reusable workflow to the same commit. Checkout ref: $checkout_ref. Reusable workflow: $publish_workflow."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: wyrd-company/wyrd.foo
-          # Keep this at the same publisher commit as the reusable workflow.
           ref: 5b0c4d53299c778e83426e0946274ba715447f92 # v2
           path: publisher
           persist-credentials: false
