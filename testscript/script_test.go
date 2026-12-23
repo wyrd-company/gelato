@@ -73,7 +73,30 @@ func TestMain(m *testing.M) {
 }
 
 func TestScript(t *testing.T) {
-	runScripts(t, "./testdata", nil)
+	root := t.TempDir()
+	repo := filepath.Join(root, "source.git")
+	test.CommitFilesToBareRepository(t, repo, map[string]string{
+		".gitignore": "build/\n",
+		"README.md":  "# Wizard Tutorial\n",
+	})
+	commit := test.CommitToBareRepository(t, repo, "CHANGELOG", "Initial changelog\n")
+	stamp := strings.TrimSpace(test.RunGit(t, repo, "show", "-s", "--format=%ct", commit))
+	seconds, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dumb Git HTTP serves the bare repository and its generated ref index.
+	test.RunGit(t, repo, "update-server-info")
+	fixture := httptest.NewServer(http.FileServer(http.Dir(root)))
+	t.Cleanup(fixture.Close)
+	runScripts(t, "./testdata", func(e *testscript.Env) error {
+		e.Setenv("GELATO_TEST_GIT_HTTP_PORT", strconv.Itoa(fixture.Listener.Addr().(*net.TCPAddr).Port))
+		e.Setenv("GIT_FIXTURE_URL", fixture.URL+"/source.git")
+		e.Setenv("GIT_FIXTURE_COMMIT", commit)
+		e.Setenv("GIT_FIXTURE_DATE", time.Unix(seconds, 0).UTC().Format(time.UnixDate))
+		return nil
+	})
 }
 
 func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
@@ -160,6 +183,12 @@ func runScripts(t *testing.T, dir string, setup func(*testscript.Env) error) {
 		UpdateScripts:       *update,
 		ContinueOnError:     *keepGoing,
 		RequireExplicitExec: true,
+		Condition: func(name string) (bool, error) {
+			if name == "github-import" {
+				return os.Getenv("GELATO_TEST_GITHUB_IMPORT") == "1", nil
+			}
+			return false, fmt.Errorf("unknown condition %q", name)
+		},
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"expect-event":           cmdExpectEvent,
 			"soft":                   cmdSoft("admin", admin1.Signer()),

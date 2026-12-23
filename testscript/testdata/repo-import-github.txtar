@@ -1,0 +1,13 @@
+# vi: set ft=conf
+
+[!github-import] skip 'set GELATO_TEST_GITHUB_IMPORT=1 to test against GitHub'
+
+exec soft serve &
+ensureserverrunning SSH_PORT
+
+soft repo import github-fixture https://github.com/charmbracelet/wizard-tutorial.git
+soft repo tree github-fixture
+stdout 'README.md'
+
+[windows] stopserver
+[windows] ! stderr .
