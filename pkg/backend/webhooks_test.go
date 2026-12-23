@@ -113,3 +113,41 @@ func TestWebhooksAreReachedThroughTheirRepository(t *testing.T) {
 		t.Errorf("got events %v, want [push]", wh.Events)
 	}
 }
+
+func TestUpdateWebhookSecretAndContentType(t *testing.T) {
+	s := newTestServer(t)
+	repo := s.createTestRepo(t, "repo", proto.RepositoryOptions{})
+	const url = "https://93.184.216.34/hook"
+	events := []webhook.Event{webhook.EventPush}
+	if err := s.be.CreateWebhook(s.ctx, repo, url, webhook.ContentTypeJSON, "", events, true); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := s.be.ListWebhooks(s.ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hooks) != 1 {
+		t.Fatalf("got %d webhooks, want 1", len(hooks))
+	}
+	id := hooks[0].ID
+
+	const updatedSecret = "updated-test-secret"
+	for _, contentType := range []webhook.ContentType{webhook.ContentTypeJSON, webhook.ContentTypeForm} {
+		if err := s.be.UpdateWebhook(s.ctx, repo, id, url, contentType, updatedSecret, events, true); err != nil {
+			t.Fatalf("update webhook with content type %v: %v", contentType, err)
+		}
+		hook, err := s.be.Webhook(s.ctx, repo, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hook.Secret != updatedSecret {
+			t.Error("webhook did not retain the updated secret")
+		}
+		if hook.ContentType != contentType {
+			t.Errorf("got content type %v, want %v", hook.ContentType, contentType)
+		}
+		if len(hook.Events) != 1 || hook.Events[0] != webhook.EventPush {
+			t.Errorf("got events %v, want [push]", hook.Events)
+		}
+	}
+}
