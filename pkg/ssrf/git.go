@@ -151,7 +151,7 @@ func ValidateGitRemote(ctx context.Context, remote string, policy GitRemotePolic
 
 	switch u.Scheme {
 	case "http", "https":
-		addr, err := validateRemoteHost(ctx, u.Hostname())
+		addr, err := validateHTTPRemoteHost(ctx, u)
 		if err != nil {
 			return ValidatedGitRemote{}, err
 		}
@@ -176,6 +176,10 @@ func ValidateGitRemote(ctx context.Context, remote string, policy GitRemotePolic
 		// up here. None is a network remote this server reaches.
 		return ValidatedGitRemote{}, fmt.Errorf("%w: %q", ErrUnsupportedRemoteScheme, u.Scheme)
 	}
+}
+
+var validateHTTPRemoteHost = func(ctx context.Context, u *url.URL) (netip.Addr, error) {
+	return validateRemoteHost(ctx, u.Hostname())
 }
 
 // remoteHelperName returns the helper a "<transport>::<address>" remote

@@ -48,6 +48,8 @@ Options:
 Environment:
   GELATO_TEST_CACHE   Directory for the Go module and build cache, owned by you
                       (default: ~/.cache/gelato-test-container)
+  GELATO_TEST_GITHUB_IMPORT
+                     Set to 1 to also run the live GitHub import smoke test.
   DOCKER              The docker command (default: docker)
 """
 
@@ -231,6 +233,7 @@ class Run:
             "-e", f"GOFLAGS=-buildvcs=false -count=1 -timeout={limit}s",
             "-e", "GELATO_OPENBAO_ENABLED=false",
             "-e", "GELATO_NATS_ENABLED=false",
+            "-e", "GELATO_TEST_GITHUB_IMPORT",
             *extra,
             self.runner_image,
             "bash", "-c", 'mkdir -p "$HOME" && exec timeout -k "$0" "$1" go test "${@:2}"',
