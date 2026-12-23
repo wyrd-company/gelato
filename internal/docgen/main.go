@@ -115,7 +115,7 @@ func generate(root string) (map[string][]byte, error) {
 	if err := add(commandLinePages(cfg)); err != nil {
 		return nil, err
 	}
-	if err := add(messagePages(root)); err != nil {
+	if err := add(messagePages(root, cfg)); err != nil {
 		return nil, err
 	}
 	return files, nil

@@ -44,7 +44,7 @@ type messageField struct {
 	omitEmpty bool // the encoder leaves the field out when it is empty
 }
 
-func messagePages(root string) (map[string][]byte, error) {
+func messagePages(root string, cfg *configReference) (map[string][]byte, error) {
 	pkg, err := loadPackage(root, messagesDir)
 	if err != nil {
 		return nil, err
@@ -104,12 +104,20 @@ func messagePages(root string) (map[string][]byte, error) {
 
 	defaults := config.DefaultConfig().NATS
 	prefix := defaults.SubjectPrefix
+	prefixSetting, err := cfg.link("nats.subject-prefix")
+	if err != nil {
+		return nil, err
+	}
+	queueSetting, err := cfg.link("nats.admin-queue")
+	if err != nil {
+		return nil, err
+	}
 
 	b := page("NATS message reference", messagesDir)
 	b.WriteString("\n")
 	b.WriteString(markdown(body(pkg.doc.Doc), 2))
-	fmt.Fprintf(b, "\nEvery message carries the NATS header `%s: %s`. The examples below use the default subject prefix `%s`, which the setting [`nats.subject_prefix`](%s) changes.\n",
-		messages.HeaderContentType, messages.MediaTypeMessagePack, prefix, configPage)
+	fmt.Fprintf(b, "\nEvery message carries the NATS header `%s: %s`. The examples below use the default subject prefix `%s`, which the setting %s changes.\n",
+		messages.HeaderContentType, messages.MediaTypeMessagePack, prefix, prefixSetting)
 
 	// Subjects, built by the functions Gelato uses.
 	b.WriteString("\n## Subjects\n\n")
@@ -117,8 +125,8 @@ func messagePages(root string) (map[string][]byte, error) {
 	fmt.Fprintf(b, "| Admin command | `%s` | `%s` |\n",
 		pattern(messages.AdminSubject("PREFIX", "ACTION")),
 		messages.AdminSubject(prefix, actions[0].value))
-	fmt.Fprintf(b, "| Admin commands Gelato receives, in the queue group set by [`nats.admin_queue`](%s) (default `%s`) | `%s` | `%s` |\n",
-		configPage, defaults.AdminQueue,
+	fmt.Fprintf(b, "| Admin commands Gelato receives, in the queue group set by %s (default `%s`) | `%s` | `%s` |\n",
+		queueSetting, defaults.AdminQueue,
 		pattern(messages.AdminWildcardSubject("PREFIX")),
 		messages.AdminWildcardSubject(prefix))
 	byRepo := messages.EventSubjects("PREFIX", "TYPE", "REPO")
