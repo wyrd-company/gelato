@@ -69,11 +69,11 @@ func NewAuthorityCache(cfg config.OpenBaoConfig) (*AuthorityCache, error) {
 	if cfg.CACertPath != "" {
 		pem, err := os.ReadFile(cfg.CACertPath)
 		if err != nil {
-			return nil, fmt.Errorf("read openbao ca_cert_path: %w", err)
+			return nil, fmt.Errorf("read openbao.ca-cert-path: %w", err)
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("openbao ca_cert_path %s contains no PEM certificates", cfg.CACertPath)
+			return nil, fmt.Errorf("openbao.ca-cert-path %s contains no PEM certificates", cfg.CACertPath)
 		}
 		tlsConfig.RootCAs = pool
 	}

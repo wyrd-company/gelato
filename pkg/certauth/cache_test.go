@@ -305,8 +305,8 @@ func TestNewAuthorityCacheRefusesBadConfiguration(t *testing.T) {
 		cfg  config.OpenBaoConfig
 		want string
 	}{
-		{"missing ca_cert_path", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://openbao.example/k", CACertPath: filepath.Join(t.TempDir(), "absent.pem")}, "read openbao ca_cert_path"},
-		{"ca_cert_path without certificates", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://openbao.example/k", CACertPath: empty}, "contains no PEM certificates"},
+		{"missing ca_cert_path", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://openbao.example/k", CACertPath: filepath.Join(t.TempDir(), "absent.pem")}, "read openbao.ca-cert-path: "},
+		{"ca_cert_path without certificates", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://openbao.example/k", CACertPath: empty}, "openbao.ca-cert-path " + empty + " contains no PEM certificates"},
 		{"http without allow_insecure_http", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "http://openbao.example/k"}, "must use https"},
 		{"additional http without allow_insecure_http", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://openbao.example/k", AdditionalPublicKeyURLs: []string{"http://openbao.example/k2"}}, "must use https"},
 		{"user information", config.OpenBaoConfig{Enabled: true, PublicKeyURL: "https://u:p@openbao.example/k"}, "user information"},
