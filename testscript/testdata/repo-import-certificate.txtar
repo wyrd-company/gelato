@@ -18,7 +18,7 @@ ensureserverrunning SSH_PORT
 ensureserverrunning HTTP_PORT
 
 # a certificate without an access principal cannot import
-! nsoft repo import repo1 https://github.com/charmbracelet/wizard-tutorial.git
+! nsoft repo import repo1 $GIT_FIXTURE_URL
 stderr 'unauthorized'
 
 # a failed import returns an error and leaves nothing behind; nothing
@@ -29,7 +29,7 @@ stderr 'import failed'
 stderr 'repository not found'
 
 # an admin certificate imports a repository
-csoft repo import --private repo1 https://github.com/charmbracelet/wizard-tutorial.git
+csoft repo import --private repo1 $GIT_FIXTURE_URL
 csoft repo private repo1
 stdout 'true'
 csoft repo tree repo1
@@ -73,18 +73,18 @@ stderr 'unauthorized'
 stderr 'repository not found'
 
 # a certificate with global read-write access imports under any name
-gwsoft repo import global-import https://github.com/charmbracelet/wizard-tutorial.git
+gwsoft repo import global-import $GIT_FIXTURE_URL
 gwsoft repo tree global-import
 stdout 'README.md'
 
 # a certificate with write access to writer-repo cannot import under another name
-! wsoft repo import other-import https://github.com/charmbracelet/wizard-tutorial.git
+! wsoft repo import other-import $GIT_FIXTURE_URL
 stderr 'unauthorized'
 ! csoft repo info other-import
 stderr 'repository not found'
 
 # but imports under the name its principal grants
-wsoft repo import writer-repo https://github.com/charmbracelet/wizard-tutorial.git
+wsoft repo import writer-repo $GIT_FIXTURE_URL
 wsoft repo tree writer-repo
 stdout 'README.md'
 

@@ -1,284 +1,179 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# One run of this workflow carries a release on the standalone chain, from its
+# build to its end. version.yml starts it at the version tag of the release
+# unit named first in the release's plan, so every workflow it calls comes from
+# the tagged commit. Each job calls one step's workflow, and the plan decides
+# which jobs the release runs. To retry a failed release, re-run the run's
+# failed jobs: only they and the jobs after them run again, with the build
+# that was tested. To give up on a release, run abandon.yml with its version
+# tag.
 name: Release
 
 on:
-  push:
-    tags:
-      - "gelato@[0-9]*.[0-9]*.[0-9]*"
-      - "gelato-messages@[0-9]*.[0-9]*.[0-9]*"
-      - "gelato-docs@[0-9]*.[0-9]*.[0-9]*"
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/actions/setup-intentional/**"
-      - "scripts/release-*.sh"
-      - ".intentional/config.yml"
-      - ".intentional/release-model.json"
-      - "Dockerfile"
-      - "packages/gelato-messages/**"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag, of the release unit named first in its plan. Run the workflow at that tag.
+        required: true
+        type: string
+      plan:
+        description: The release's plan, as JSON on one line, as version.yml passes it.
+        required: true
+        type: string
 
-permissions:
-  contents: read
-
+# One run of this workflow or of abandon.yml at a time, every re-run attempt
+# included. GitHub keeps up to 100 others waiting, in the order they arrived,
+# and cancels a new run beyond that.
 concurrency:
-  # Keep a server release's versioned push, latest promotion and record together.
-  group: ${{ startsWith(github.ref, 'refs/tags/gelato@') && 'release-gelato' || format('release-{0}', github.ref) }}
+  group: intentional-release
+  cancel-in-progress: false
   queue: max
 
-env:
-  IMAGE: ghcr.io/wyrd-company/gelato
+permissions: {}
 
 jobs:
-  source:
-    name: Verify release source
+  claim:
+    name: Claim the release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates and deletes the release's claim, a custom ref
     outputs:
-      unit: ${{ steps.source.outputs.unit }}
-      version: ${{ steps.source.outputs.version }}
+      claimed: ${{ steps.claim.outputs.claimed }}
+      tags: ${{ steps.claim.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref_type == 'tag' && github.ref || github.sha }}
-          fetch-depth: 0
           persist-credentials: false
-
-      - uses: ./.github/actions/setup-intentional
-
-      - id: source
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-            bash scripts/release-source.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          else
-            intentional check
-            version="$(intentional status --json | jq -er '.release_units[] | select(.id == "gelato").current')"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          fi
-
-  image-rehearsal:
-    name: Rehearse Gelato image build
-    if: github.event_name == 'pull_request'
-    needs: source
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          tags: ${{ env.IMAGE }}:${{ needs.source.outputs.version }}
-          build-args: |
-            VERSION=${{ needs.source.outputs.version }}
-            REVISION=${{ github.sha }}
-
-      - name: Check the version and OCI labels
-        shell: bash
+          sparse-checkout: .github/actions/intentional-release
+      - id: claim
         env:
-          VERSION: ${{ needs.source.outputs.version }}
-        run: |
-          image="$IMAGE:$VERSION"
-          actual="$(docker run --rm --entrypoint gelato "$image" --version)"
-          test "$actual" = "gelato version $VERSION"
-          docker image inspect "$image" --format '{{json .Config.Labels}}' |
-            jq -e --arg version "$VERSION" --arg sha "$GITHUB_SHA" '
-              .["org.opencontainers.image.source"] == "https://github.com/wyrd-company/gelato" and
-              .["org.opencontainers.image.version"] == $version and
-              .["org.opencontainers.image.revision"] == $sha
-            '
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+        run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN"
 
-  image:
-    name: Publish Gelato image
-    if: github.event_name == 'push' && needs.source.outputs.unit == 'gelato'
-    needs: source
-    runs-on: ubuntu-latest
+  build:
+    needs: claim
+    if: needs.claim.outputs.claimed == 'true'
     permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      contents: write # stages the files on the draft GitHub Release
+      id-token: write # attests the staged files' build provenance in a public repository
+      attestations: write
+      packages: write # pushes candidate images and OCI build provenance to GHCR
+    uses: ./.github/workflows/build.yml
+    with:
+      release: ${{ inputs.release }}
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: Check the remote tag before pushing
-        shell: bash
-        run: bash scripts/release-tag-state.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" > /dev/null
-
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        id: build
-        with:
-          context: .
-          push: true
-          tags: ${{ env.IMAGE }}:${{ needs.source.outputs.version }}
-          build-args: |
-            VERSION=${{ needs.source.outputs.version }}
-            REVISION=${{ github.sha }}
-
-      - name: Promote the highest stable image to latest
-        shell: bash
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          latest="$(bash scripts/release-tag-state.sh "$GITHUB_REF_NAME" "$GITHUB_SHA")"
-          if [[ "$latest" == true ]]; then
-            docker buildx imagetools create --prefer-index=false --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
-          fi
-
-  npm-package:
-    name: Pack Gelato messages
-    needs: source
-    if: github.event_name == 'pull_request' || needs.source.outputs.unit == 'gelato-messages'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/gelato-messages
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.15.1"
-          cache: npm
-          cache-dependency-path: packages/gelato-messages/package-lock.json
-
-      - name: Check the committed npm version
-        if: github.event_name == 'push'
-        shell: bash
-        env:
-          VERSION: ${{ needs.source.outputs.version }}
-        run: jq -e --arg version "$VERSION" '.version == $version' package.json
-
-      - name: Build and check package contents
-        shell: bash
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" --json > "$RUNNER_TEMP/pack.json"
-          cat "$RUNNER_TEMP/pack.json"
-          jq -e '
-            .[0].files | map(.path) |
-            (index("dist/index.js") and index("dist/index.d.ts") and index("LICENSE") and index("README.md")) and
-            all(.[]; . == "package.json" or . == "LICENSE" or . == "README.md" or startswith("dist/"))
-          ' "$RUNNER_TEMP/pack.json"
-
-      - if: github.event_name == 'push'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gelato-messages
-          path: ${{ runner.temp }}/wyrd-company-gelato-messages-${{ needs.source.outputs.version }}.tgz
-          if-no-files-found: error
-
-  npm:
-    name: Publish Gelato messages to npmjs
-    needs: [source, npm-package]
-    if: github.event_name == 'push' && needs.source.outputs.unit == 'gelato-messages'
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: gelato-messages
-          path: package
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.15.1"
-          package-manager-cache: false
-
-      - name: Publish with npm trusted publishing
-        shell: bash
-        env:
-          VERSION: ${{ needs.source.outputs.version }}
-        run: |
-          registry=https://registry.npmjs.org
-          tarball="./package/wyrd-company-gelato-messages-$VERSION.tgz"
-          metadata="$RUNNER_TEMP/npm-version.json"
-          status="$(curl -sS -H 'Cache-Control: no-cache' -o "$metadata" -w '%{http_code}' \
-            "$registry/@wyrd-company%2fgelato-messages/$VERSION")"
-          case "$status" in
-            404)
-              npm publish "$tarball" --access public --provenance --ignore-scripts --registry="$registry/"
-              ;;
-            200)
-              integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-              if ! jq -e --arg integrity "$integrity" '
-                .dist.integrity == $integrity and
-                .dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"
-              ' "$metadata" > /dev/null; then
-                echo "The existing npm release must match this tarball and have provenance" >&2
-                exit 1
-              fi
-              echo "The verified tarball is already published with provenance."
-              ;;
-            *)
-              echo "npmjs version lookup returned HTTP $status" >&2
-              exit 1
-              ;;
-          esac
-
-  record:
-    name: Create GitHub Release
-    needs: [source, image, npm]
+  smoke-npm:
+    needs: [claim, build]
     if: >-
-      !cancelled() && github.event_name == 'push' &&
-      ((needs.source.outputs.unit == 'gelato' && needs.image.result == 'success') ||
-       (needs.source.outputs.unit == 'gelato-messages' && needs.npm.result == 'success'))
-    runs-on: ubuntu-latest
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['npm'].kind == 'npm'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      packages: read # pulls candidate container images from GHCR for smoke testing.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:npm"
+      staged: ${{ needs.build.outputs.staged }}
+
+  smoke-ghcr:
+    needs: [claim, build]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['ghcr'].kind == 'ghcr'
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      packages: read # pulls candidate container images from GHCR for smoke testing.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:ghcr"
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-npm:
+    needs: [claim, build, smoke-npm, smoke-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['npm'].kind == 'npm'
     permissions:
       contents: write
+      id-token: write # the registry trusts the run's OIDC token through trusted publishing
+    uses: ./.github/workflows/publish-npm.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-ghcr:
+    needs: [claim, build, smoke-npm, smoke-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['ghcr'].kind == 'ghcr'
+    permissions:
+      contents: write
+      packages: write # tags the verified container digest on GHCR
+    uses: ./.github/workflows/publish-ghcr.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
+
+  hook-server-release:
+    needs: [claim, build, smoke-npm, smoke-ghcr, publish-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['server-release'].release_unit == 'gelato'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/github-release.yml
+    with:
+      "tag": ${{ fromJSON(needs.claim.outputs.tags)['gelato'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  hook-messages-release:
+    needs: [claim, build, smoke-npm, smoke-ghcr, publish-npm]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['messages-release'].release_unit == 'gelato-messages'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/github-release.yml
+    with:
+      "tag": ${{ fromJSON(needs.claim.outputs.tags)['gelato-messages'] }}
+
+  hook-docs:
+    needs: [claim, build, smoke-npm, smoke-ghcr, publish-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['docs'].release_unit == 'gelato-docs'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['gelato-docs'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  end:
+    name: End the release
+    needs: [claim, build, smoke-npm, smoke-ghcr, publish-npm, publish-ghcr, hook-server-release, hook-messages-release, hook-docs]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # deletes the in-flight mark and the release's claim
+      actions: write # starts version.yml for the next release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-
-      - name: Publish the Intentional changelog section
-        shell: bash
-        env:
-          UNIT: ${{ needs.source.outputs.unit }}
-          VERSION: ${{ needs.source.outputs.version }}
+          sparse-checkout: .github/actions/intentional-release
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          changelog="$(jq -er --arg unit "$UNIT" \
-            '.release_units[$unit] | select(.release_record == "required").changelog' \
-            .intentional/release-model.json)"
-          notes="$(awk -v heading="## $VERSION" '
-            $0 == heading { found = 1; next }
-            found && /^## / { exit }
-            found { print }
-          ' "$changelog")"
-          if [[ -z "${notes//[[:space:]]/}" ]]; then
-            echo "$changelog has no release notes for $VERSION" >&2
-            exit 1
-          fi
-
-          if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)"; then
-            bash scripts/release-tag-state.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" > /dev/null
-            if [[ "$draft" != false ]]; then
-              echo "An existing draft GitHub Release needs operator review" >&2
-              exit 1
-            fi
-            echo "The GitHub Release already exists."
-          else
-            latest="$(bash scripts/release-tag-state.sh "$GITHUB_REF_NAME" "$GITHUB_SHA")"
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-              --latest="$latest" --notes-file - <<< "$notes"
-          fi
+          RELEASE: ${{ inputs.release }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH"

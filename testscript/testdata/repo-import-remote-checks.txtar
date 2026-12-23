@@ -80,7 +80,7 @@ stderr 'remote must be a network URL'
 stderr 'remote must be a network URL'
 
 # an LFS endpoint given at import is checked the same way
-! usoft repo import bad19 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint http://127.0.0.1:$HTTP_PORT/local.git/info/lfs
+! usoft repo import bad19 $GIT_FIXTURE_URL --lfs-endpoint http://127.0.0.1:$HTTP_PORT/local.git/info/lfs
 stderr 'remote must be a network URL'
 
 # with no allowed ssh hosts configured, only an admin may name an ssh host,
@@ -91,9 +91,9 @@ stderr 'unauthorized'
 stderr 'unauthorized'
 
 # an LFS endpoint given at import must be http or https, for everyone
-! usoft repo import bad22 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint ssh://git@127.0.0.1:$SSH_PORT/local.git
+! usoft repo import bad22 $GIT_FIXTURE_URL --lfs-endpoint ssh://git@127.0.0.1:$SSH_PORT/local.git
 stderr 'LFS objects can be fetched only from http and https endpoints'
-! soft repo import bad22 https://github.com/charmbracelet/wizard-tutorial.git --lfs-endpoint git://1.1.1.1/x.git
+! soft repo import bad22 $GIT_FIXTURE_URL --lfs-endpoint git://1.1.1.1/x.git
 stderr 'LFS objects can be fetched only from http and https endpoints'
 
 # an admin may; nothing listens on port 1, so the clone fails, and the

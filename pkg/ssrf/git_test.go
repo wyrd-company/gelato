@@ -142,23 +142,25 @@ func TestValidateGitRemote(t *testing.T) {
 	}
 }
 
-// TestValidateGitRemoteResolvesHostnames covers the DNS path, which the main
-// table deliberately avoids so it can run offline.
+// TestValidateGitRemoteResolvesHostnames checks that a DNS answer and the
+// remote's explicit port are passed to git as a pin.
 func TestValidateGitRemoteResolvesHostnames(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires DNS")
-	}
+	t.Cleanup(SetLookupHostForTesting(func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if host != "source.test" {
+			t.Fatalf("looked up %q, want source.test", host)
+		}
+		return []net.IPAddr{{IP: net.ParseIP("1.1.1.1")}}, nil
+	}))
 
-	v, err := ValidateGitRemote(context.Background(), "https://github.com/charmbracelet/soft-serve.git", anySSH)
+	v, err := ValidateGitRemote(context.Background(), "https://source.test:8443/source.git", anySSH)
 	if err != nil {
 		t.Fatalf("public hostname rejected: %v", err)
 	}
 	if v.Transport != GitTransportHTTP {
 		t.Errorf("transport = %v, want %v", v.Transport, GitTransportHTTP)
 	}
-	// A resolved hostname must be pinned, or git re-resolves it.
-	if len(v.Config) == 0 {
-		t.Error("resolved hostname was not pinned")
+	if !hasGitConfig(GitEnv(v), "http.curloptResolve", "source.test:8443:1.1.1.1") {
+		t.Errorf("git configuration = %+v, want the resolved address and port pinned", v.Config)
 	}
 }
 

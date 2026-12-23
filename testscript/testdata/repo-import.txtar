@@ -9,17 +9,21 @@ exec soft serve &
 ensureserverrunning SSH_PORT
 
 # import private
-soft repo import --private repo1 https://github.com/charmbracelet/wizard-tutorial.git
+soft repo import --private repo1 $GIT_FIXTURE_URL
 soft repo private repo1
 stdout 'true'
 
 # import hidden
-soft repo import --hidden repo2 https://github.com/charmbracelet/wizard-tutorial.git
+soft repo import --hidden repo2 $GIT_FIXTURE_URL
 soft repo hidden repo2
 stdout 'true'
 
 # import with name and description
-soft repo import --name 'repo33' --description 'descriptive' repo3 https://github.com/charmbracelet/wizard-tutorial.git
+soft repo import --name 'repo33' --description 'descriptive' repo3 $GIT_FIXTURE_URL
+
+# a duplicate import leaves the existing repository's settings intact
+! soft repo import --private repo3 $GIT_FIXTURE_URL
+stderr 'repository already exists'
 soft repo info repo3
 cmp stdout repo3.txt
 
