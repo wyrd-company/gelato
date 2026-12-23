@@ -1,0 +1,20 @@
+# A Gelato server for git.example.com. A setting left out keeps its default.
+name: Example Git
+
+ssh:
+  public-url: ssh://git.example.com:23231
+  # The servers that repositories may be imported from over SSH.
+  client-allowed-hosts:
+    - git.internal.example
+    - "10.0.0.0/8:22"
+  idle-timeout: 5m
+
+http:
+  public-url: https://git.example.com
+
+openbao:
+  enabled: true
+  public-key-url: https://openbao.example.com/v1/ssh/public_key
+
+jobs:
+  mirror-pull: "@every 1h"

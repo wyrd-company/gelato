@@ -1,0 +1,55 @@
+---
+title: Update an older configuration
+product: gelato
+---
+
+Gelato 0.2.0 and earlier read a `config.yaml` with underscores in its keys, `SOFT_SERVE_` environment variables, and lists separated by commas. Gelato still reads them, and logs a warning with the replacement for each one it finds. This guide replaces them.
+
+## Check what changes at once
+
+Four things do not wait for you to update. Check them before you start the server:
+
+- **A key Gelato does not know stops it.** Correct or remove the key that the error names.
+- **A file that `GELATO_CONFIG_LOCATION` names must exist.** Gelato no longer falls back to the file in the data path.
+- **`GELATO_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file.** The two lists are no longer combined, so put every administrator's key in one of them.
+- **A `GELATO_` variable that is set but empty counts.** It sets a string to the empty string, and stops Gelato for any other type. Remove the variable to keep the value from the file.
+
+## Convert the configuration file
+
+In the data path, write a `config.yml` with the new keys. This command changes the underscores in keys and leaves values as they are:
+
+```bash
+sed -E -e ':a' -e 's/^([ #]*[a-z-]+)_([a-z_]*:)/\1-\2/' -e 'ta' config.yaml > config.yml
+```
+
+Then move the old file out of the way:
+
+```bash
+mv config.yaml config.yaml.old
+```
+
+If you named the file with `GELATO_CONFIG_LOCATION`, name the new one with `GELATO_CONFIG`.
+
+## Rename the environment variables
+
+| Before | Now |
+| --- | --- |
+| `SOFT_SERVE_<NAME>` | `GELATO_<NAME>` |
+| `GELATO_CONFIG_LOCATION` | `GELATO_CONFIG` |
+| `GELATO_SSH_CLIENT_ALLOWED_HOSTS=a.example,b.example` | `GELATO_SSH_CLIENT_ALLOWED_HOSTS=["a.example","b.example"]` |
+| `GELATO_SSH_IDLE_TIMEOUT=600` | `GELATO_SSH_IDLE_TIMEOUT=600s` |
+
+The three `GELATO_HTTP_CORS_` lists change in the same way as the allowed hosts. `GELATO_INITIAL_ADMIN_KEYS` was separated by newlines, and is now a JSON array too. The four connection timeouts, `max-timeout` and `idle-timeout` of `ssh` and `git`, now take a unit.
+
+[Your own hooks](run-your-own-hooks.md) keep `SOFT_SERVE_REPO_NAME`, `SOFT_SERVE_REPO_PATH` and `SOFT_SERVE_USERNAME`. A hook that reads a setting from its environment, such as `SOFT_SERVE_DATA_PATH`, needs the `GELATO_` name.
+
+## Check the result
+
+Run `gelato config validate` with the server's environment until it prints no warning. After the command above, the timeouts can remain:
+
+```text
+Warning: /gelato/config.yml:63: a number of seconds in ssh.idle-timeout is deprecated; use 600s
+The configuration is valid (/gelato/config.yml).
+```
+
+Write the replacement it names, and start the server.

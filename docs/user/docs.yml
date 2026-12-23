@@ -7,6 +7,7 @@ assets:
   - assets/logo.svg
   - assets/social-image.png
   - assets/tutorial.gif
+  - examples/config.yml
   - reference/definitions/configuration.schema.v1.json
   - reference/definitions/gelato-messages.ts
   - reference/definitions/messages.go
@@ -54,7 +55,7 @@ products:
       - section: Administration
         groups:
           - group: How-to guides
-            pages: [run-gelato-with-openbao, mirror-a-repository, push-changes-back-to-a-remote, run-your-own-hooks]
+            pages: [run-gelato-with-openbao, configure-gelato, update-an-older-configuration, mirror-a-repository, push-changes-back-to-a-remote, run-your-own-hooks]
           - group: Explanation
             pages: [certificate-principals, remote-checks]
       - section: Developers
