@@ -7,7 +7,7 @@ Gelato 0.2.0 and earlier read a `config.yaml` with underscores in its keys, `SOF
 
 ## Check what changes at once
 
-Seven things do not wait for you to update. Check them before you start the server:
+Nine things do not wait for you to update. Check them before you start the server:
 
 - **A key Gelato does not know stops it.** Correct or remove the key that the error names.
 - **A file that `GELATO_CONFIG_LOCATION` names must exist.** Gelato no longer falls back to the file in the data path.
@@ -15,7 +15,11 @@ Seven things do not wait for you to update. Check them before you start the serv
 - **A `GELATO_` variable that is set but empty counts.** It sets a string to the empty string, and stops Gelato for any other type. Remove the variable to keep the value from the file.
 - **A string that looks like a number or a boolean needs quotes in the file.** Write `name: "123"`, not `name: 123`. This also applies to the items of a list.
 - **A key in the file needs a value.** `null` or nothing after the colon was the same as no key. Remove or comment out such a key, also when it is a section whose settings are all commented out. Only `http.tls-key-path` and `http.tls-cert-path`, which Gelato itself wrote with no value, still load.
-- **A URL, an address or a schedule must be well formed even when nothing uses it.** Gelato checks `nats.url` and the `openbao` URLs also while `nats.enabled` and `openbao.enabled` are false. It checks a PostgreSQL connection string in `db.data-source` and the schedule in `jobs.mirror-pull` too, and refuses a mistake in the file that a variable or a flag overrides. If the file sets `db.driver` to `postgres`, a `db.data-source` in it must be a PostgreSQL connection string: remove a leftover SQLite path such as `gelato.db`.
+- **A URL, an address or a schedule must be well formed even when nothing uses it.** Gelato checks `nats.url` and the `openbao` URLs also while `nats.enabled` and `openbao.enabled` are false. Unless it is empty, `ssh.public-url` must be an `ssh://` URL, `git.public-url` a `git://` URL and `http.public-url` an `http://` or `https://` URL: write `ssh://git.example.com`, not `git.example.com`. Each of `http.cors.allowed-origins` must be an origin such as `https://app.example.com`, or `*`. Gelato checks a PostgreSQL connection string in `db.data-source` and the schedule in `jobs.mirror-pull` too, and refuses a mistake in the file that a variable or a flag overrides. If the file sets `db.driver` to `postgres`, a `db.data-source` in it must be a PostgreSQL connection string: remove a leftover SQLite path such as `gelato.db`.
+- **A `listen-addr` cannot be empty, even when its server is off.** Write `host:port`, or `:port` for every address. In 0.2.0 an empty address meant `:22` for `ssh`, `:80` for `stats` and `http` (`:443` with TLS), and a random free port for `git`. Write `:0` for a random port.
+- **Logs can move to another file.** This matters when you set `log.path`, and a log collector that reads the old file stops seeing new messages without an error:
+  - A relative `log.path` now starts at the data path. It started at the directory you ran Gelato from. To keep the file where it is, write its absolute path. Otherwise, point your log collector at the file in the data path.
+  - Messages from Git hooks, such as a failed push to a remote, now go to the file in `log.path` together with the server's. Unless you set `GELATO_LOG_PATH`, they went to `log/hooks.log` in the data path. Collect them from the file in `log.path` instead. Without a `log.path`, they still go to `log/hooks.log`.
 
 ## Convert the configuration file
 
