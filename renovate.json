@@ -42,6 +42,7 @@
     {
       "description": "The PostgreSQL suite runs on PostgreSQL 17; a new major version needs the support tested first.",
       "matchFileNames": [
+        ".github/workflows/ci.yml",
         "scripts/test-container/Dockerfile"
       ],
       "matchPackageNames": [
