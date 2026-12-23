@@ -11,7 +11,7 @@ Nine things do not wait for you to update. Check them before you start the serve
 
 - **A key Gelato does not know stops it.** Correct or remove the key that the error names.
 - **A file that `GELATO_CONFIG_LOCATION` names must exist.** Gelato no longer falls back to the file in the data path.
-- **`GELATO_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file.** The two lists are no longer combined, so put every administrator's key in one of them.
+- **`GELATO_INITIAL_ADMIN_KEYS` or `SOFT_SERVE_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file.** Gelato no longer combines the variable with the file, so put every administrator's key in one of them.
 - **A `GELATO_` variable that is set but empty counts.** It sets a string to the empty string, and stops Gelato for any other type. Remove the variable to keep the value from the file.
 - **A string that looks like a number or a boolean needs quotes in the file.** Write `name: "123"`, not `name: 123`. This also applies to the items of a list.
 - **A key in the file needs a value.** `null` or nothing after the colon was the same as no key. Remove or comment out such a key, also when it is a section whose settings are all commented out. Only `http.tls-key-path` and `http.tls-cert-path`, which Gelato itself wrote with no value, still load.

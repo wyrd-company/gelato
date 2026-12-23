@@ -10,7 +10,7 @@ Gelato's configuration has one schema, which the file, the environment variables
 - The file is `config.yml` in the data path, with keys such as `ssh.listen-addr`. Gelato still reads `config.yaml` and keys with underscores, with a warning.
 - A key Gelato does not know stops it. Gelato ignored such a key before.
 - A file named by `GELATO_CONFIG_LOCATION` must exist. Gelato fell back to the file in the data path before.
-- `GELATO_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file. Gelato combined the two before, so put every administrator's key in one of them.
+- `GELATO_INITIAL_ADMIN_KEYS` or `SOFT_SERVE_INITIAL_ADMIN_KEYS` replaces `initial-admin-keys` in the file. Gelato combined the two before, so put every administrator's key in one of them.
 - A `GELATO_` variable that is set but empty sets a string to the empty string, and is an error for any other type. Gelato ignored it before.
 - A string in the file that looks like a number or a boolean needs quotes: `name: "123"`. Gelato converted it before.
 - A key in the file needs a value. `null`, or nothing after the colon, counted as not set before. Remove or comment out such a key or section.
