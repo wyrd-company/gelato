@@ -54,7 +54,7 @@ jobs:
         with:
           repository: wyrd-company/wyrd.foo
           # Keep this at the same publisher commit as the reusable workflow.
-          ref: v2
+          ref: 5b0c4d53299c778e83426e0946274ba715447f92 # v2
           path: publisher
           persist-credentials: false
 
@@ -125,7 +125,7 @@ jobs:
 
   publish:
     needs: source
-    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92 # v2
     with:
       ref: ${{ needs.source.outputs.sha }}
       feature: ${{ inputs.feature || false }}
