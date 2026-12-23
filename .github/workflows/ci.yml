@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - 'epic/*'
   pull_request:
 
 permissions:
@@ -51,7 +50,7 @@ jobs:
 
       - uses: ./.github/actions/setup-intentional
 
-      # The hosted runner is the disposable machine, so the Go tests run on it
+      # The hosted runner is the disposable machine, so the SQLite tests run on it
       # directly; elsewhere task check runs them in containers.
       - run: task check
         env:
@@ -64,8 +63,9 @@ jobs:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_PASSWORD: gelato
+        # Keep the host port stable across the configuration restart.
         ports:
-          - 5432/tcp
+          - "5432:5432"
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
           --health-interval 2s
@@ -79,10 +79,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install Git LFS
+      - name: Install Git LFS and PostgreSQL client
         run: |
           sudo apt-get update
-          sudo apt-get install -y git-lfs
+          sudo apt-get install -y git-lfs postgresql-client
           git lfs install --system
 
       # Apply the same settings as scripts/test-container.py. max_connections
@@ -96,12 +96,12 @@ jobs:
             -c 'ALTER SYSTEM SET fsync = off' \
             -c 'ALTER SYSTEM SET synchronous_commit = off'
           docker restart "$POSTGRES_CONTAINER"
-          timeout 60s bash -c 'until docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -h 127.0.0.1; do sleep 1; done'
+          timeout 60s bash -c 'until pg_isready -U postgres -h 127.0.0.1 -p 5432; do sleep 1; done'
 
       - name: Run Go tests on PostgreSQL
         env:
           GELATO_DB_DRIVER: postgres
-          GELATO_DB_DATA_SOURCE: postgres://postgres:gelato@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          GELATO_DB_DATA_SOURCE: postgres://postgres:gelato@127.0.0.1:5432/postgres?sslmode=disable
           GELATO_OPENBAO_ENABLED: "false"
           GELATO_NATS_ENABLED: "false"
         run: go test -count=1 -timeout=30m ./...

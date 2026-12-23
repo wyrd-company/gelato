@@ -29,13 +29,13 @@ Open a pull request against `main` or the active epic branch for work in an epic
 
 ## Check a change
 
-Run the full set of checks before opening a pull request:
+Run the `ci` workflow checks locally before opening a pull request:
 
 ```sh
 task check
 ```
 
-`task check` runs the same checks as hosted CI, including the Go suite on SQLite and PostgreSQL 17. Hosted CI runs the SQLite suite on the runner and the PostgreSQL suite in a separate job backed by a PostgreSQL 17 service container. A failure in either job fails CI.
+`task check` includes the Go suite on SQLite and PostgreSQL 17. The [`ci` workflow](.github/workflows/ci.yml) runs the SQLite suite on the hosted runner and the PostgreSQL suite in a separate job backed by a PostgreSQL 17 service container. A failure in either job fails CI. The dependency audit, Release, and Publish to wyrd.foo workflows run additional pull request checks when their respective paths change.
 
 ### Run the Go tests in a container
 
