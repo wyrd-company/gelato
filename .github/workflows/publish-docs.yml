@@ -1,9 +1,18 @@
 name: Publish to wyrd.foo
 
 on:
-  workflow_run:
-    workflows: [Release]
-    types: [completed]
+  # A release hook: release.yml calls it for each gelato-docs release, and
+  # github-release.yml calls it once the server's GitHub Release is public.
+  workflow_call:
+    inputs:
+      ref:
+        description: Gelato server or docs tag
+        type: string
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        required: true
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       ref:
@@ -29,8 +38,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/publish-docs.yml"
-      - ".github/workflows/release.yml"
-      - ".github/actions/setup-intentional/**"
       - "scripts/release-source.sh"
       - ".intentional/config.yml"
       - "docs/user/**"
@@ -85,53 +92,46 @@ jobs:
 
   source:
     name: Verify docs publication source from main
+    # A manual run starts on main. A release hook runs in release.yml's
+    # workflow_dispatch run, at the tag of the release's first unit by id, which
+    # is gelato whenever the release carries the server. The docs hook then
+    # leaves the documentation to github-release.yml, which publishes the same
+    # commit after the server's GitHub Release.
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       (startsWith(github.event.workflow_run.head_branch, 'gelato@') ||
-        startsWith(github.event.workflow_run.head_branch, 'gelato-docs@')))
+      github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/gelato')) &&
+      !(startsWith(github.ref, 'refs/tags/gelato@') && startsWith(inputs.ref, 'gelato-docs@'))
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.source.outputs.sha }}
     steps:
-      # On workflow_run, github.sha names a commit on the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-intentional
+      - uses: ./.github/actions/intentional-release/install
 
       - id: source
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
-          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
           REQUESTED_REF: ${{ inputs.ref }}
         run: |
-          sha="$RELEASE_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            case "$REQUESTED_REF" in
-              gelato@*|gelato-docs@*)
-                sha="$(git rev-parse --verify "refs/tags/$REQUESTED_REF^{commit}")"
-                bash scripts/release-source.sh "$REQUESTED_REF" "$sha"
-                ;;
-              *)
-                if [[ ! "$REQUESTED_REF" =~ ^[0-9a-f]{40}$ ]] ||
-                   ! git merge-base --is-ancestor "$REQUESTED_REF" refs/remotes/origin/main; then
-                  echo "Choose a Gelato server or docs tag, or a commit SHA on main" >&2
-                  exit 1
-                fi
-                sha="$REQUESTED_REF"
-                ;;
-            esac
-          else
-            bash scripts/release-source.sh "$RELEASE_TAG" "$sha"
-          fi
+          case "$REQUESTED_REF" in
+            gelato@*|gelato-docs@*)
+              sha="$(git rev-parse --verify "refs/tags/$REQUESTED_REF^{commit}")"
+              bash scripts/release-source.sh "$REQUESTED_REF" "$sha"
+              ;;
+            *)
+              if [[ ! "$REQUESTED_REF" =~ ^[0-9a-f]{40}$ ]] ||
+                 ! git merge-base --is-ancestor "$REQUESTED_REF" refs/remotes/origin/main; then
+                echo "Choose a Gelato server or docs tag, or a commit SHA on main" >&2
+                exit 1
+              fi
+              sha="$REQUESTED_REF"
+              ;;
+          esac
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   publish:
