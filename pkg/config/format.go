@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/robfig/cron/v3"
 	"github.com/wyrd-company/gelato/pkg/ssrf"
 )
 
@@ -50,6 +52,13 @@ func (s Setting) checkFormat(v any) []error {
 				check(ValidateOpenBaoURL(u, true))
 			}
 		}
+	case "db.data-source":
+		// Whether the driver fits depends on another setting.
+		if source := v.(string); isPostgresURL(source) || postgresKeyword.MatchString(source) {
+			check(CheckDataSource("postgres", source))
+		}
+	case "jobs.mirror-pull":
+		check(checkSchedule(v.(string)))
 	case "nats.url":
 		check(checkNATSURL(v.(string)))
 	}
@@ -66,30 +75,61 @@ func checkDataPath(path string) error {
 	return nil
 }
 
+// checkSchedule checks the schedule of a job. An empty one means the default.
+func checkSchedule(spec string) error {
+	if spec == "" {
+		return nil
+	}
+	// The parser panics on a time zone with nothing after it.
+	zoneOnly := (strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "CRON_TZ=")) && !strings.Contains(spec, " ")
+	if !zoneOnly {
+		if _, err := cron.ParseStandard(spec); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("want a cron expression such as */10 * * * *, or a descriptor such as @every 10m, got %q", spec)
+}
+
 // natsServers splits nats.url into the servers it names, as the NATS client
-// does.
+// does. A server without a scheme takes the transport of the first server.
 func natsServers(raw string) []string {
 	var servers []string
+	scheme := "nats"
 	for _, s := range strings.Split(raw, ",") {
 		if s = strings.TrimSpace(s); s == "" {
 			continue
 		}
 		if !strings.Contains(s, "://") {
-			s = "nats://" + s
+			s = scheme + "://" + s
+		}
+		if len(servers) == 0 && isWebSocket(s) {
+			scheme = "ws"
 		}
 		servers = append(servers, s)
 	}
 	return servers
 }
 
-// checkNATSURL checks the URL of each NATS server. Its errors repeat no part
-// of a URL, which may hold a password: even the port in a parse error can be
-// one.
+func isWebSocket(server string) bool {
+	scheme, _, _ := strings.Cut(strings.ToLower(server), "://")
+	return scheme == "ws" || scheme == "wss"
+}
+
+// checkNATSURL checks the URL of each NATS server, and that the client can
+// use them together. Its errors repeat no part of a URL, which may hold a
+// password: even the port in a parse error can be one.
 func checkNATSURL(raw string) error {
-	for _, s := range natsServers(raw) {
+	servers := natsServers(raw)
+	for _, s := range servers {
 		u, err := url.Parse(s)
 		if err != nil || credentialsOutsideUser(u) || u.User == nil && strings.Contains(u.RawQuery, "@") {
 			return errors.New("is not a valid server URL, such as nats://<user>:<password>@<host>:4222; check the port, and percent-encode special characters in the user name and password")
+		}
+		if u.Hostname() == "" {
+			return errors.New("holds a server URL that names no host")
+		}
+		if isWebSocket(s) != isWebSocket(servers[0]) {
+			return errors.New("mixes WebSocket servers (ws, wss) with other servers; the servers must all be one or the other")
 		}
 		if p := u.Port(); p != "" {
 			if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
@@ -118,11 +158,19 @@ func (c NATSConfig) Servers() string {
 	return strings.Join(hosts, ",")
 }
 
+// postgresKeyword matches the start of a PostgreSQL connection string of
+// keywords and values, such as host=db user=gelato.
+var postgresKeyword = regexp.MustCompile(`^\s*[a-z_]+\s*=`)
+
+func isPostgresURL(dataSource string) bool {
+	return strings.HasPrefix(dataSource, "postgres://") || strings.HasPrefix(dataSource, "postgresql://")
+}
+
 // CheckDataSource checks that the database driver can read the data source,
 // without opening it. Its errors repeat no part of the data source, which may
 // hold a password.
 func CheckDataSource(driver, dataSource string) error {
-	isURL := strings.HasPrefix(dataSource, "postgres://") || strings.HasPrefix(dataSource, "postgresql://")
+	isURL := isPostgresURL(dataSource)
 	if driver != "postgres" {
 		if isURL {
 			return errors.New("is a PostgreSQL connection string, which needs db.driver to be postgres")

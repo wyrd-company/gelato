@@ -2,12 +2,16 @@ package config
 
 import (
 	"bytes"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 // loadError loads the configuration and returns its error, which must exist.
@@ -116,6 +120,18 @@ func TestFileValuesHaveTheTypesOfTheSchema(t *testing.T) {
 		{"ssh: {idle-timeout: -1}", `want a duration such as 90s, 5m or 1h30m, got "-1"`},
 		{"openbao: {poll-interval: 60}", `want a duration such as 90s, 5m or 1h30m, got "60"`},
 		{"ssh: {idle-timeout: 1.5}", `got "1.5"`},
+		{"ssh: {enabled: null}", "ssh.enabled (FILE): has no value"},
+		{"ssh: {enabled: }", "ssh.enabled (FILE): has no value"},
+		{"ssh: {enabled: !!null x}", "ssh.enabled (FILE): has no value"},
+		{"name: ~", "name (FILE): has no value"},
+		{"git: {max-connections: null}", "git.max-connections (FILE): has no value"},
+		{"ssh: {idle-timeout: null}", "ssh.idle-timeout (FILE): has no value"},
+		{"initial-admin-keys:", "initial-admin-keys (FILE): has no value"},
+		{"http: {tls-key-path: null}", "http.tls-key-path (FILE): has no value"},
+		{"ssh: null", `FILE: "ssh": has no value`},
+		{"ssh:", `FILE: "ssh": has no value`},
+		{"http: {cors: ~}", `FILE: "http.cors": has no value`},
+		{"null", "has no value"},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			clearEnv(t)
@@ -134,6 +150,8 @@ func TestFileValuesHaveTheTypesOfTheSchema(t *testing.T) {
 		"ssh: {idle-timeout: 0, max-timeout: \"0\"}",
 		"log: {time-format: 2006-01-02}",
 		"name: \"123\"",
+		"# name: x",
+		"---",
 	} {
 		if err := ValidateYAML([]byte(file)); err != nil {
 			t.Errorf("ValidateYAML(%q) = %v", file, err)
@@ -151,6 +169,10 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 		{file: "openbao: {public-key-url: not a url}", flag: "--openbao-public-key-url=https://openbao/k", err: "openbao.public-key-url (FILE): "},
 		{file: "openbao: {additional-public-key-urls: [\"\"]}", flag: "--openbao-additional-public-key-urls=[]", err: "openbao.additional-public-key-urls (FILE): entry 0 is blank"},
 		{file: "nats: {url: \"nats://nats:42x2\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): is not a valid server URL"},
+		{file: "nats: {url: \"nats://a, ws://b\"}", env: "GELATO_NATS_URL=nats://nats:4222", err: "nats.url (FILE): mixes WebSocket servers"},
+		{file: "db: {driver: postgres, data-source: \"postgres://db:54x2/gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
+		{file: "db: {driver: postgres, data-source: \"host=db password=a b user=gelato\"}", env: "GELATO_DB_DATA_SOURCE=postgres://db/gelato", err: "db.data-source (FILE): is not a valid PostgreSQL connection string"},
+		{file: "jobs: {mirror-pull: every day}", flag: "--jobs-mirror-pull=@daily", err: "jobs.mirror-pull (FILE): want a cron expression"},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			clearEnv(t)
@@ -172,6 +194,75 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 		})
 	}
 }
+
+// TestDriverIsCheckedInTheResult checks that a data source for another driver
+// is no mistake when a higher source replaces it.
+func TestDriverIsCheckedInTheResult(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	for _, dataSource := range []string{"gelato.db", "gelato.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"} {
+		writeFile(t, dir, FileName, "db: {driver: postgres, data-source: \""+dataSource+"\"}\n")
+		t.Setenv("GELATO_DB_DATA_SOURCE", "postgres://db/gelato")
+		mustLoad(t)
+	}
+}
+
+// TestMirrorPullSchedule checks that a schedule the scheduler cannot read is
+// refused by itself.
+func TestMirrorPullSchedule(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("GELATO_DATA_PATH", t.TempDir())
+	for _, spec := range []string{"soon", " ", "* * * *", "61 * * * *", "@every", "@every 10", "TZ=UTC", "CRON_TZ=UTC", "TZ=Nowhere/City 0 3 * * *"} {
+		t.Setenv("GELATO_JOBS_MIRROR_PULL", spec)
+		wantAll(t, loadError(t), "jobs.mirror-pull (GELATO_JOBS_MIRROR_PULL): want a cron expression")
+	}
+	for _, spec := range []string{"", "*/10 * * * *", "@every 10m", "@daily", "TZ=UTC 0 3 * * *"} {
+		t.Setenv("GELATO_JOBS_MIRROR_PULL", spec)
+		mustLoad(t)
+	}
+}
+
+// TestNATSServerLists checks the server lists that are refused, and that the
+// NATS client can use the others.
+func TestNATSServerLists(t *testing.T) {
+	for _, tt := range []struct{ url, err string }{
+		{"nats://bot:s3cret@a:4222,ws://bot:s3cret@b:8080", "mixes WebSocket servers"},
+		{"wss://a,tls://b", "mixes WebSocket servers"},
+		{"a:4222,WS://b", "mixes WebSocket servers"},
+		{"nats://", "names no host"},
+		{"nats://:4222", "names no host"},
+		{"nats://bot:s3cret@", "names no host"},
+		{"nats://a, nats://bot:s3cret@:4222", "names no host"},
+	} {
+		err := checkNATSURL(tt.url)
+		if err == nil {
+			t.Errorf("checkNATSURL(%q) accepted the servers", tt.url)
+			continue
+		}
+		wantAll(t, err.Error(), tt.err)
+		wantNone(t, err.Error(), "s3cret")
+	}
+
+	for _, servers := range []string{"nats://a,tls://b,c:4222", "ws://a,wss://b", "WSS://a,b:8080", "[::1]:4222"} {
+		if err := checkNATSURL(servers); err != nil {
+			t.Errorf("checkNATSURL(%q) = %v", servers, err)
+		}
+		_, err := nats.Connect(servers, nats.SetCustomDialer(noDialer{}))
+		if !errors.Is(err, errNoDial) && !errors.Is(err, nats.ErrNoServers) {
+			t.Errorf("the client refuses %q before it dials: %v", servers, err)
+		}
+	}
+	if got, want := (NATSConfig{URL: "ws://a, b:8080"}).Servers(), "ws://a,ws://b:8080"; got != want {
+		t.Errorf("Servers() = %q, want %q", got, want)
+	}
+}
+
+var errNoDial = errors.New("no connection in a test")
+
+type noDialer struct{}
+
+func (noDialer) Dial(string, string) (net.Conn, error) { return nil, errNoDial }
 
 // TestIndependentErrorsAreReportedTogether checks that a mistake in one place
 // hides only the errors that depend on it.
@@ -254,10 +345,16 @@ ssh:
   client_strict_host_key_checking: ""
   enabled: no
   idle_timeout: 0x5a
+http:
+  tls_key_path:
+  tls_cert_path: # none
 `)
 	cfg, warnings, err := Load(nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.HTTP.TLSKeyPath != "" || cfg.HTTP.TLSCertPath != "" {
+		t.Errorf("got %+v", cfg.HTTP)
 	}
 	if cfg.Log.Format != "text" || cfg.SSH.ClientStrictHostKeyChecking != "accept-new" || cfg.SSH.Enabled || cfg.SSH.IdleTimeout != 90*time.Second {
 		t.Errorf("got %+v %+v", cfg.Log, cfg.SSH)
@@ -267,6 +364,8 @@ ssh:
 		`config.yaml:4: "" in ssh.client-strict-host-key-checking is deprecated; use accept-new`,
 		`config.yaml:5: "no" in ssh.enabled is deprecated; use false`,
 		"config.yaml:6: a number of seconds in ssh.idle-timeout is deprecated; use 90s",
+		`config.yaml:8: no value in http.tls-key-path is deprecated; use ""`,
+		`config.yaml:9: no value in http.tls-cert-path is deprecated; use ""`,
 	)
 
 	t.Setenv("GELATO_LOG_FORMAT", "JSON")

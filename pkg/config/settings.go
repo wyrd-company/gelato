@@ -60,6 +60,10 @@ type SettingSchema struct {
 	// LegacyEmpty is true for a setting that an empty string in the
 	// configuration file set to its default.
 	LegacyEmpty bool `json:"x-legacy-empty"`
+
+	// LegacyBlank is true for a string that the configuration file Gelato
+	// 0.2.0 wrote holds as a key with no value, which means "".
+	LegacyBlank bool `json:"x-legacy-blank"`
 }
 
 // EnvVar is the name of the setting's environment variable.

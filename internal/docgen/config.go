@@ -153,6 +153,9 @@ func writeSetting(b *bytes.Buffer, s config.Setting, level int) {
 	if s.Schema.LegacyEmpty {
 		b.WriteString("- Deprecated form in the configuration file: an empty string, which means the default\n")
 	}
+	if s.Schema.LegacyBlank {
+		b.WriteString("- Deprecated form in the configuration file: a key with no value, which means the empty string\n")
+	}
 	if s.Schema.LegacySeconds {
 		b.WriteString("- Deprecated form: a whole number of seconds, such as `90`\n")
 	}

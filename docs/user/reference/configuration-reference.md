@@ -26,7 +26,7 @@ Gelato stops when it cannot read a file that you name in either of the first two
 
 Gelato finds the data path from `--data-path`, `GELATO_DATA_PATH` or the default before it looks for the file. A `data-path` in the file decides where Gelato stores its data, but not where it looks for the file.
 
-Gelato stops when the file holds a key it does not know. A key with no value counts as not set. Each value needs the type this page gives it, so put a string that looks like a number or a boolean in quotes: `name: "123"`.
+Gelato stops when the file holds a key it does not know. Each key needs a value: `null` or nothing after the colon is an error, also for a section such as `ssh`, so remove or comment out a key you do not set. Each value needs the type this page gives it, so put a string that looks like a number or a boolean in quotes: `name: "123"`.
 
 ## Environment variables and flags
 
@@ -42,7 +42,7 @@ A leading `~/` in a path is your home directory. A relative path is resolved aga
 
 ## Errors
 
-Gelato checks each source before it combines them, so a mistake in the file stops Gelato even when a variable or a flag sets the same key. It also checks the combined settings. It reports every problem together, with the key and the source that set it, except one that depends on a value that is itself wrong.
+Gelato checks each source before it combines them, so a mistake in the file stops Gelato even when a variable or a flag sets the same key. It also checks the combined settings. It reports every problem together, with the key and the source that set it, except one that depends on a value that is itself wrong. `gelato config validate` also reports a flag that Gelato does not know together with the other problems. The other commands report such a flag alone, before they read the configuration, and every command does so for a flag that lacks its value.
 
 ## Deprecated names
 
@@ -250,6 +250,7 @@ The path to the TLS private key. The HTTP server serves TLS when this and `http.
 - Default: empty
 - Environment variable: `GELATO_HTTP_TLS_KEY_PATH`. Deprecated: `SOFT_SERVE_HTTP_TLS_KEY_PATH`.
 - Flag: `--http-tls-key-path`
+- Deprecated form in the configuration file: a key with no value, which means the empty string
 
 ### `http.tls-cert-path`
 
@@ -259,6 +260,7 @@ The path to the TLS certificate. A relative path is resolved against the data pa
 - Default: empty
 - Environment variable: `GELATO_HTTP_TLS_CERT_PATH`. Deprecated: `SOFT_SERVE_HTTP_TLS_CERT_PATH`.
 - Flag: `--http-tls-cert-path`
+- Deprecated form in the configuration file: a key with no value, which means the empty string
 
 ### `http.public-url`
 
@@ -508,7 +510,7 @@ Turns on NATS admin commands and repository events.
 
 ### `nats.url`
 
-The URL of the NATS server, or several separated by commas. It may hold credentials, as in `nats://<user>:<password>@<host>:4222`. Percent-encode special characters in them.
+The URL of the NATS server, or several separated by commas. Each one names a host, and either all of them or none of them use WebSocket (`ws` or `wss`). It may hold credentials, as in `nats://<user>:<password>@<host>:4222`. Percent-encode special characters in them.
 
 - Type: string
 - Default: `nats://localhost:4222`

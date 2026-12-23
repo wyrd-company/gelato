@@ -19,6 +19,30 @@ stderr 'nats.request-max-skew \(--nats-request-max-skew\): must be greater than 
 stderr 'ssh.enabled \(--ssh-enabled\)'
 stderr 'git.max-connections \(--git-max-connections\)'
 
+# an unknown flag is reported with every other mistake, without its value
+! exec soft config validate --config broken.yml --not-a-setting=x --ssh-enabled=perhaps --nats-url nats://bot:s3cret@nats -x --git-max-connections=many
+stderr 'unknown flag: --not-a-setting\n'
+stderr 'unknown flag: --nats-url\n'
+stderr 'unknown shorthand flag: .x.\n'
+stderr 'git.max-connections \(.*broken.yml:3\): want a whole number, got "32"'
+stderr 'ssh.enabled \(--ssh-enabled\)'
+stderr 'git.max-connections \(--git-max-connections\)'
+! stderr 's3cret'
+! exec soft config validate --not-a-setting
+stderr 'unknown flag: --not-a-setting'
+! stdout .
+! exec soft config validate extra
+stderr 'unknown command "extra"'
+! exec soft serve --not-a-setting=x
+stderr 'unknown flag: --not-a-setting'
+
+# servers that the NATS client cannot use together are refused offline
+env GELATO_NATS_ENABLED=true
+env GELATO_NATS_URL=nats://bot:s3cret@localhost:4222,ws://localhost:8080
+! exec soft config validate
+stderr 'nats.url \(GELATO_NATS_URL\): mixes WebSocket servers'
+! stderr 's3cret'
+
 # no error repeats a password
 env GELATO_NATS_ENABLED=true
 env GELATO_NATS_URL=nats://bot:s3cret@localhost:42x2
@@ -95,7 +119,9 @@ cp stdout $DATA_PATH/config.yml
 rm $DATA_PATH/config.yaml
 exec soft config validate
 stdout 'config.yml'
-stderr -count=1 'Warning'
+stderr -count=3 'Warning'
+stderr 'no value in http.tls-key-path is deprecated; use ""'
+stderr 'no value in http.tls-cert-path is deprecated; use ""'
 stderr 'a number of seconds in ssh.idle-timeout is deprecated; use 600s'
 
 # a push also works after the file that GELATO_CONFIG names is renamed

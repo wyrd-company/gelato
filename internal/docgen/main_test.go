@@ -267,11 +267,12 @@ func TestCheckExamplesChecksPagesAndFiles(t *testing.T) {
 	}
 	writeFile(t, root, "docs/user/bad.md", "# Page\n\n1. Step:\n\n   ```yaml\n   ssh:\n     listen_addr: \":22\"\n   ```\n")
 	writeFile(t, root, "docs/user/examples/bad.yml", "colour-scheme: Gelato\n")
+	writeFile(t, root, "docs/user/examples/null.yml", "ssh: {enabled: null}\n")
 	err := checkExamples(root)
 	if err == nil {
 		t.Fatal("no error for two invalid examples")
 	}
-	for _, want := range []string{"bad.md", "ssh.listen_addr", "bad.yml", `unknown key "colour-scheme"`} {
+	for _, want := range []string{"bad.md", "ssh.listen_addr", "bad.yml", `unknown key "colour-scheme"`, "null.yml", "ssh.enabled"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, want it to contain %q", err, want)
 		}

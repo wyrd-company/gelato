@@ -277,10 +277,14 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 	if node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
-	if node.Tag == "!!null" {
+	at := func(n *yaml.Node) string { return fmt.Sprintf("%s:%d", path, n.Line) }
+	if node.ShortTag() == "!!null" {
+		// A file whose settings are all commented out holds nothing.
+		if prefix != "" || node.Value != "" {
+			l.failSection(prefix, fmt.Errorf("%s: %q: %w", at(node), strings.TrimSuffix(prefix, "."), errNoValue))
+		}
 		return
 	}
-	at := func(n *yaml.Node) string { return fmt.Sprintf("%s:%d", path, n.Line) }
 	if node.Kind != yaml.MappingNode {
 		l.failSection(prefix, fmt.Errorf("%s: want keys and values in %q", at(node), strings.TrimSuffix(prefix, ".")))
 		return
@@ -316,9 +320,6 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 		if v.Kind == yaml.AliasNode {
 			v = v.Alias
 		}
-		if v.Tag == "!!null" {
-			continue
-		}
 		got, replacement, err := setting.parseNode(v)
 		if err != nil {
 			l.fail(key, at(v), err)
@@ -326,7 +327,10 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 		}
 		if replacement != "" {
 			old := strconv.Quote(v.Value)
-			if setting.Type == durationType {
+			switch {
+			case v.ShortTag() == "!!null":
+				old = "no value"
+			case setting.Type == durationType:
 				old = "a number of seconds"
 			}
 			l.warnf("%s: %s in %s is deprecated; use %s", at(v), old, key, replacement)
@@ -335,10 +339,18 @@ func (l *layer) readMapping(path string, node *yaml.Node, s *SettingSchema, pref
 	}
 }
 
+var errNoValue = errors.New("has no value; give it one, or remove the key")
+
 // parseNode reads a value from a configuration file, as parseText does from
 // text. The value has the YAML type that the schema gives the setting, except
 // in the deprecated forms.
 func (s Setting) parseNode(node *yaml.Node) (v any, replacement string, err error) {
+	if node.ShortTag() == "!!null" {
+		if s.Schema.LegacyBlank && node.Value == "" {
+			return "", `""`, nil
+		}
+		return nil, "", errNoValue
+	}
 	if s.Type.Kind() == reflect.Slice {
 		if node.Kind != yaml.SequenceNode {
 			return nil, "", errors.New("want a list of strings")

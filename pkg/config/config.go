@@ -653,6 +653,7 @@ func (c *Config) validate() []problem {
 			fail("openbao.request-timeout", "must be greater than zero", "openbao.enabled")
 		}
 	}
+	check("jobs.mirror-pull", checkSchedule(c.Jobs.MirrorPull))
 	check("nats.url", checkNATSURL(c.NATS.URL))
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
 		fail("nats.request-max-skew", "must be greater than zero when nats.enabled is true", "nats.enabled")
@@ -701,7 +702,7 @@ func parseAuthKeys(aks []string) []ssh.PublicKey {
 	exist := make(map[string]struct{}, 0)
 	pks := make([]ssh.PublicKey, 0)
 	for _, key := range aks {
-		if bts, err := os.ReadFile(key); err == nil {
+		if bts, err := os.ReadFile(expandHome(key)); err == nil {
 			// key is a file
 			key = strings.TrimSpace(string(bts))
 		}

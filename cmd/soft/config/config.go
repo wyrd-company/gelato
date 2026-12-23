@@ -2,9 +2,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/wyrd-company/gelato/cmd"
 	"github.com/wyrd-company/gelato/pkg/config"
 )
@@ -23,10 +26,13 @@ var (
 		Use:   "validate",
 		Short: "Check the configuration",
 		Long:  "Check the configuration file, environment variables and flags, and report every problem. It exits with an error when there is one.",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
+		// An unknown flag becomes an argument, so that RunE can report it
+		// with the other problems.
+		FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlagsHandling: pflag.PassUnknownFlagToArgs},
+		Args:               cobra.ArbitraryArgs,
+		RunE: func(c *cobra.Command, args []string) error {
 			cfg, err := load(c)
-			if err != nil {
+			if err := errors.Join(checkArgs(c, args), err); err != nil {
 				return err
 			}
 			file := cfg.File()
@@ -52,6 +58,31 @@ var (
 		},
 	}
 )
+
+// checkArgs returns an error for each unknown flag in args, or for an
+// argument, since the command takes none. It does not repeat the value of a
+// flag, which may hold a password.
+func checkArgs(c *cobra.Command, args []string) error {
+	flags := args
+	if n := c.ArgsLenAtDash(); n >= 0 {
+		flags = args[:n]
+	}
+	var errs []error
+	for _, arg := range flags {
+		name, _, _ := strings.Cut(arg, "=")
+		switch {
+		case strings.HasPrefix(name, "--"):
+			errs = append(errs, fmt.Errorf("unknown flag: %s", name))
+		case len(name) > 1 && name[0] == '-':
+			errs = append(errs, fmt.Errorf("unknown shorthand flag: %q", name[1]))
+		}
+	}
+	if len(errs) == 0 {
+		return cobra.NoArgs(c, args)
+	}
+	// Any other argument may be the value of an unknown flag.
+	return errors.Join(errs...)
+}
 
 func load(c *cobra.Command) (*config.Config, error) {
 	cfg, warnings, err := config.Load(&cmd.ConfigFlags)

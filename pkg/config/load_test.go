@@ -266,7 +266,8 @@ func TestLegacyFile(t *testing.T) {
 	if err := yaml.Unmarshal(data, &old); err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(all, "is deprecated; use ") - 2; n != countUnderscoreKeys(old.Content[0]) {
+	// Two warnings are about a number of seconds, and two about no value.
+	if n := strings.Count(all, "is deprecated; use ") - 4; n != countUnderscoreKeys(old.Content[0]) {
 		t.Errorf("%d warnings for %d keys with underscores:\n%s", n, countUnderscoreKeys(old.Content[0]), all)
 	}
 
@@ -423,6 +424,21 @@ func TestLoadNamesTheSourceOfAnInvalidCombination(t *testing.T) {
 
 	// A higher source repairs the combination.
 	mustLoad(t, "--openbao-allow-insecure-http")
+}
+
+// TestAdminKeyPaths checks that a key file is found in the home directory and
+// in the working directory.
+func TestAdminKeyPaths(t *testing.T) {
+	clearEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	t.Setenv("GELATO_DATA_PATH", dir)
+	writeFile(t, home, "admin.pub", keyB+"\n")
+	writeFile(t, dir, FileName, "initial-admin-keys: [~/admin.pub, testdata/k1.pub]\n")
+	if got := mustLoad(t).InitialAdminKeys; !slices.Equal(got, []string{keyB, keyA}) {
+		t.Errorf("admin keys = %q, want the ones in ~/admin.pub and testdata/k1.pub", got)
+	}
 }
 
 func TestDataPathInFile(t *testing.T) {
