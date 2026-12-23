@@ -15,7 +15,7 @@ Seven things do not wait for you to update. Check them before you start the serv
 - **A `GELATO_` variable that is set but empty counts.** It sets a string to the empty string, and stops Gelato for any other type. Remove the variable to keep the value from the file.
 - **A string that looks like a number or a boolean needs quotes in the file.** Write `name: "123"`, not `name: 123`. This also applies to the items of a list.
 - **A key in the file needs a value.** `null` or nothing after the colon was the same as no key. Remove or comment out such a key, also when it is a section whose settings are all commented out. Only `http.tls-key-path` and `http.tls-cert-path`, which Gelato itself wrote with no value, still load.
-- **A URL, an address or a schedule must be well formed even when nothing uses it.** Gelato checks `nats.url` and the `openbao` URLs also while `nats.enabled` and `openbao.enabled` are false. It checks a PostgreSQL connection string in `db.data-source` and the schedule in `jobs.mirror-pull` too, and refuses a mistake in the file that a variable or a flag overrides.
+- **A URL, an address or a schedule must be well formed even when nothing uses it.** Gelato checks `nats.url` and the `openbao` URLs also while `nats.enabled` and `openbao.enabled` are false. It checks a PostgreSQL connection string in `db.data-source` and the schedule in `jobs.mirror-pull` too, and refuses a mistake in the file that a variable or a flag overrides. If the file sets `db.driver` to `postgres`, a `db.data-source` in it must be a PostgreSQL connection string: remove a leftover SQLite path such as `gelato.db`.
 
 ## Convert the configuration file
 

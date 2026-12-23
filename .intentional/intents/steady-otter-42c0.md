@@ -15,6 +15,7 @@ Gelato's configuration has one schema, which the file, the environment variables
 - A string in the file that looks like a number or a boolean needs quotes: `name: "123"`. Gelato converted it before.
 - A key in the file needs a value. `null`, or nothing after the colon, counted as not set before. Remove or comment out such a key or section.
 - `nats.url` and the `openbao` URLs must be well formed also while NATS and OpenBao are off. The servers in `nats.url` must each name a host, and must all use WebSocket or all not use it.
+- In a file that sets `db.driver` to `postgres`, `db.data-source` must be a PostgreSQL connection string, also when a variable replaces it.
 - Each `listen-addr` must be `host:port`, also while its server is off. An empty one meant a default port before, or a random one for `git.listen-addr`. Write `:0` for a random port.
 - A schedule in `jobs.mirror-pull` that Gelato cannot read stops it. Gelato logged a warning and never pulled before.
 - Git hooks receive the server's settings as `GELATO_` variables instead of `SOFT_SERVE_` ones. `SOFT_SERVE_REPO_NAME`, `SOFT_SERVE_REPO_PATH` and `SOFT_SERVE_USERNAME` stay.

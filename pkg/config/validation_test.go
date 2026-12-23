@@ -203,17 +203,45 @@ func TestFormatsAreCheckedInEachSource(t *testing.T) {
 	}
 }
 
+// TestPostgresDataSourceIsCheckedInItsSource checks that a source that chooses
+// postgres needs a PostgreSQL connection string, whatever replaces it.
+func TestPostgresDataSourceIsCheckedInItsSource(t *testing.T) {
+	for _, dataSource := range []string{"db.example.org", "gelato.db"} {
+		for _, tt := range []struct {
+			name      string
+			env, args []string
+		}{
+			{name: "alone"},
+			{name: "data source from env", env: []string{"GELATO_DB_DATA_SOURCE=postgres://gelato@db.example.org/gelato"}},
+			{name: "driver from flag", args: []string{"--db-driver=sqlite"}},
+			{name: "both replaced", env: []string{"GELATO_DB_DATA_SOURCE=other.db"}, args: []string{"--db-driver=sqlite"}},
+		} {
+			t.Run(dataSource+"/"+tt.name, func(t *testing.T) {
+				clearEnv(t)
+				dir := t.TempDir()
+				t.Setenv("GELATO_DATA_PATH", dir)
+				file := writeFile(t, dir, FileName, "db: {driver: postgres, data-source: "+dataSource+"}\n")
+				setenv(t, tt.env)
+				err := loadError(t, tt.args...)
+				wantAll(t, err, "db.data-source ("+file+":1): is not a valid PostgreSQL connection string")
+				if n := strings.Count(err, "db.data-source ("); n != 1 {
+					t.Errorf("db.data-source is reported %d times, want once:\n%s", n, err)
+				}
+			})
+		}
+	}
+}
+
 // TestDriverIsCheckedInTheResult checks that a data source for another driver
-// is no mistake when a higher source replaces it.
+// is no mistake in a source that does not set the driver.
 func TestDriverIsCheckedInTheResult(t *testing.T) {
 	clearEnv(t)
 	dir := t.TempDir()
 	t.Setenv("GELATO_DATA_PATH", dir)
-	for _, dataSource := range []string{"gelato.db", "gelato.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"} {
-		writeFile(t, dir, FileName, "db: {driver: postgres, data-source: \""+dataSource+"\"}\n")
-		t.Setenv("GELATO_DB_DATA_SOURCE", "postgres://db/gelato")
-		mustLoad(t)
-	}
+	writeFile(t, dir, FileName, "db: {data-source: gelato.db}\n")
+	t.Setenv("GELATO_DB_DRIVER", "postgres")
+	t.Setenv("GELATO_DB_DATA_SOURCE", "postgres://db/gelato")
+	mustLoad(t)
 }
 
 // TestSQLiteFileNamedLikeAKeyword checks that a file name that looks like a

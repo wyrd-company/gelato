@@ -554,7 +554,7 @@ func TestEnvironGivesHooksTheSameConfiguration(t *testing.T) {
 }
 
 // TestShow checks that the output names each source, hides passwords and is
-// itself a valid configuration file.
+// itself a valid configuration file once the hidden data source is filled in.
 func TestShow(t *testing.T) {
 	clearEnv(t)
 	dir := t.TempDir()
@@ -579,7 +579,8 @@ func TestShow(t *testing.T) {
 	if strings.Contains(out, "s3cret") {
 		t.Errorf("a password in:\n%s", out)
 	}
-	if err := ValidateYAML(b.Bytes()); err != nil {
+	filled := strings.Replace(out, "data-source: <redacted>", "data-source: postgres://db/gelato", 1)
+	if err := ValidateYAML([]byte(filled)); err != nil {
 		t.Errorf("the output is not a valid configuration file: %v\n%s", err, out)
 	}
 }

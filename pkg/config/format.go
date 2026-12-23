@@ -59,11 +59,10 @@ func (s Setting) checkFormat(v any, source map[string]value) []error {
 			}
 		}
 	case "db.data-source":
-		// Whether the driver fits depends on the settings in effect. Keywords
-		// and values, such as port=blue.sqlite, are also a valid file name.
+		// Any value but a PostgreSQL URL, such as port=blue.sqlite, can name a
+		// SQLite file, so a source has to choose postgres to rule that out.
 		dataSource := v.(string)
-		forPostgres := source["db.driver"].v == "postgres"
-		if isPostgresURL(dataSource) || forPostgres && postgresKeyword.MatchString(dataSource) {
+		if source["db.driver"].v == "postgres" || isPostgresURL(dataSource) {
 			check(CheckDataSource("postgres", dataSource))
 		}
 	case "jobs.mirror-pull":
@@ -186,10 +185,6 @@ func (c NATSConfig) Servers() string {
 	}
 	return strings.Join(hosts, ",")
 }
-
-// postgresKeyword matches the start of a PostgreSQL connection string of
-// keywords and values, such as host=db user=gelato.
-var postgresKeyword = regexp.MustCompile(`^\s*[a-z_]+\s*=`)
 
 func isPostgresURL(dataSource string) bool {
 	return strings.HasPrefix(dataSource, "postgres://") || strings.HasPrefix(dataSource, "postgresql://")
