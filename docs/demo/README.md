@@ -48,10 +48,7 @@ configuration, key or agent.
 
 ## Pinned tools
 
-The recorder is built from the VHS image, pinned by digest, which brings VHS,
-ttyd, ffmpeg, Chromium and the DejaVu Sans Mono font. The Dockerfile adds
-exact Debian versions of OpenSSH and Git, and the OpenBao CLI from the same
-pinned image as the demo stack.
+The pinned VHS image provides the terminal renderer, ffmpeg and the DejaVu Sans Mono font. The Dockerfile adds exact Debian versions of OpenSSH and Git, and copies the CA bundle and OpenBao CLI from the same pinned image as the demo stack.
 
 APT reads only the Debian trixie archives as they were at `DEBIAN_SNAPSHOT`
 on [snapshot.debian.org](https://snapshot.debian.org), never the live
@@ -69,7 +66,6 @@ the snapshot has them.
 ## What it needs
 
 - Docker with Compose 2.24 or later, and network access to pull the images.
-  The VHS image is about 3 GB.
 - Bash and Task
 
 ## Changing it
