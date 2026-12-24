@@ -54,6 +54,12 @@ gelato <command>
 | `--log-time-format` | string | `2006-01-02 15:04:05` | The format of each log entry's time, as a Go time layout such as `2006-01-02 15:04:05`. Applies to the subcommands too. |
 | `--name` | string | `Gelato` | The name of the server, which its interfaces show. Applies to the subcommands too. |
 | `--nats-admin-queue` | string | `gelato-admin` | The NATS queue group in which Gelato servers receive admin commands, so that one server handles each command. Applies to the subcommands too. |
+| `--nats-creds-file` | string | none | The path to a NATS `.creds` file. Applies to the subcommands too. |
+| `--nats-creds-vault-address` | string | none | The address of the OpenBao server or agent: a URL such as `https://openbao:8200`, or a Unix socket such as `unix:///run/openbao/bao.sock`. Applies to the subcommands too. |
+| `--nats-creds-vault-auth-token-file` | string | none | The path to a file that holds an OpenBao token. Applies to the subcommands too. |
+| `--nats-creds-vault-key` | string | `creds` | The key in the secret whose value is the content of the `.creds` file. Applies to the subcommands too. |
+| `--nats-creds-vault-mount` | string | `secret` | The path where the KV version 2 engine is mounted. Applies to the subcommands too. |
+| `--nats-creds-vault-path` | string | none | The path of the secret in the engine, such as `gelato/nats`, without the `data/` that the HTTP API adds. Applies to the subcommands too. |
 | `--nats-enabled` | boolean | `false` | Turns on NATS admin commands and repository events. Applies to the subcommands too. |
 | `--nats-request-max-skew` | duration | `5m` | How far an admin command's timestamp may be from the server's clock, in either direction. Applies to the subcommands too. |
 | `--nats-subject-prefix` | string | `gelato` | The first part of every subject on which Gelato receives admin commands and publishes repository events. Applies to the subcommands too. |

@@ -17,7 +17,7 @@ Each setting has a key in the configuration file, an environment variable and a 
 
 A flag wins over a variable, and a variable wins over the file. Use the file for settings that stay the same, and variables for what differs between deployments of one container image.
 
-`db.data-source` and `nats.url` can hold a password, so they have no flag. For PostgreSQL, keep the password out of the configuration with a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), which `passfile` in the connection string names. In a URL, percent-encode special characters in a user name or password: `/` is `%2F`.
+`db.data-source` and `nats.url` can hold a password, so they have no flag. For PostgreSQL, keep the password out of the configuration with a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), which `passfile` in the connection string names. For NATS, [`nats.creds`](reference/configuration-reference.md#natscredsfile) names a `.creds` file or an OpenBao secret that holds its content, as [Run Gelato with OpenBao certificates](run-gelato-with-openbao.md#sign-in-to-nats-with-a-creds-file-from-openbao) shows. In a URL, percent-encode special characters in a user name or password: `/` is `%2F`.
 
 ## Edit the configuration file
 

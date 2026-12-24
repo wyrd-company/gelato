@@ -4,6 +4,7 @@ relationships:
   related-to:
     - keep-the-configuration-in-the-data-path
     - keep-credentials-in-connection-strings
+    - read-nats-credentials-from-a-file-or-openbao
 description: |
   Gelato's configuration decides what the server listens on, where it stores its data, whom it trusts and which other services it talks to. Every `gelato` command except `gelato man` reads it.
 
@@ -20,9 +21,11 @@ description: |
 
   The schema describes only the current names. Gelato turns a deprecated key, variable or value into its current form, with a warning, before it checks the result against the schema.
 
+  `nats.creds` names where the NATS credentials are and never holds them. The schema cannot state its rules in full: each source of settings names one whole place, a file or an OpenBao secret, and replaces the whole of `nats.creds` from the sources below it. A hook receives the name and reads the credentials itself.
+
   Git hooks do not read the configuration file. The server hands each hook its own settings, so a file that changes while the server runs takes effect when the server restarts.
 
   Gelato has no project-local configuration and no admin-enforced policy file: it is a server, and whoever starts it owns its configuration.
 format: json-schema
 validation-criteria: >-
-  `task check` runs all of these. The package `pkg/config` fails to load when the keys of the schema and of the `Config` struct differ, and `TestSchemaMatchesConfig` fails when a type or a default does. The other tests in `pkg/config/load_test.go` and `pkg/config/validation_test.go` cover precedence, explicit zero values, a missing or empty file name, every deprecated name and value, unknown keys, value types and formats in each source, reporting every problem, redaction, the values shown and what Git hooks receive. `testscript/testdata/config.txtar` runs the binary. `go run ./internal/docgen -check` fails when two settings share an environment variable or a flag, when a setting takes a reserved name, when a configuration example in `docs/user/` does not match the schema, and when `docs/user/reference/` differs from what the schema generates.
+  `task check` runs all of these. The package `pkg/config` fails to load when the keys of the schema and of the `Config` struct differ, and `TestSchemaMatchesConfig` fails when a type or a default does. The other tests in `pkg/config/load_test.go` and `pkg/config/validation_test.go` cover precedence, explicit zero values, a missing or empty file name, every deprecated name and value, unknown keys, value types and formats in each source, reporting every problem, redaction, the values shown and what Git hooks receive. `pkg/config/creds_test.go` covers the rules of `nats.creds`. `testscript/testdata/config.txtar` runs the binary. `go run ./internal/docgen -check` fails when two settings share an environment variable or a flag, when a setting takes a reserved name, when a configuration example in `docs/user/` does not match the schema, and when `docs/user/reference/` differs from what the schema generates.

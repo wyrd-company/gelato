@@ -220,6 +220,18 @@ openbao:
 nats:
   enabled: {{ .NATS.Enabled }}
   url: {{ yamlString .NATS.URL }}
+  # Where to read the content of a NATS .creds file: a file, or a secret in an
+  # OpenBao KV version 2 engine. Set one of them.
+  #creds:
+  #  file: "/run/secrets/gelato.creds"
+  #  vault:
+  #    address: "https://openbao:8200"
+  #    mount: "secret"
+  #    path: "gelato/nats"
+  #    key: "creds"
+  #    auth:
+  #      token:
+  #        file: "/run/secrets/openbao-token"
   subject-prefix: {{ yamlString .NATS.SubjectPrefix }}
   admin-queue: {{ yamlString .NATS.AdminQueue }}
   request-max-skew: "{{ .NATS.RequestMaxSkew }}"

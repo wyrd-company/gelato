@@ -97,6 +97,7 @@ func wantAll(t *testing.T, text string, want ...string) {
 func TestSchemaMatchesConfig(t *testing.T) {
 	clearEnv(t)
 	defaults := reflect.ValueOf(DefaultConfig()).Elem()
+	l := newLayer()
 	for _, s := range settings {
 		want := defaults.FieldByIndex(s.index).Interface()
 		v, _, err := s.parseText(s.DefaultText(), false)
@@ -113,12 +114,10 @@ func TestSchemaMatchesConfig(t *testing.T) {
 		if formatText(field) != formatText(want) {
 			t.Errorf("%s: the default is %v in the schema and %v in DefaultConfig", s.Key, field, want)
 		}
-		l := newLayer()
 		l.values[s.Key] = value{v, "schema"}
-		l.check()
-		if len(l.errs) > 0 {
-			t.Errorf("%s: the schema refuses its own default: %v", s.Key, l.errs)
-		}
+	}
+	if l.check(); len(l.errs) > 0 {
+		t.Errorf("the schema refuses its own defaults: %v", l.errs)
 	}
 }
 
