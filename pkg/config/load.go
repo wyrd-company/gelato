@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -155,12 +156,17 @@ func (c *Config) File() string {
 	return c.file
 }
 
-// apply sets the settings in layers, the last of which wins. It returns the
-// keys whose value is unknown, because the last layer that sets them failed.
+// apply sets the settings in layers, the last of which wins. A layer that sets
+// a key of nats.creds replaces all of it, so that no source of credentials is
+// put together from two layers. It returns the keys whose value is unknown,
+// because the last layer that sets them failed.
 func (c *Config) apply(layers []*layer) (map[string]bool, error) {
 	c.set = map[string]value{}
 	unknown := map[string]bool{}
 	for _, l := range layers {
+		if l.setsCreds() {
+			maps.DeleteFunc(c.set, func(key string, _ value) bool { return strings.HasPrefix(key, credsPrefix) })
+		}
 		for key := range l.failed {
 			unknown[key] = true
 		}
@@ -497,10 +503,51 @@ func (l *layer) readText(s Setting, name, text string) {
 	l.values[s.Key] = value{v, name}
 }
 
+const (
+	credsPrefix      = "nats.creds."
+	credsVaultPrefix = credsPrefix + "vault."
+)
+
+func (l *layer) setsCreds() bool {
+	for key := range l.values {
+		if strings.HasPrefix(key, credsPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkCreds adds an error when the layer names two sources of NATS
+// credentials, or half of one. The layer that hands a hook its settings holds
+// every key, so an empty address there means that nothing under it is set.
+func (l *layer) checkCreds() {
+	set := func(key string) bool {
+		v, ok := l.values[key]
+		return ok && v.v != ""
+	}
+	_, hasAddress := l.values[credsVaultPrefix+"address"]
+	complete := set(credsVaultPrefix+"address") && set(credsVaultPrefix+"path")
+	for _, s := range settings {
+		v := l.values[s.Key]
+		if !strings.HasPrefix(s.Key, credsVaultPrefix) || !set(s.Key) || hasAddress && v.v == s.DefaultText() {
+			continue
+		}
+		if set(credsPrefix + "file") {
+			l.fail(s.Key, v.source, errors.New("cannot be set together with nats.creds.file"))
+			return
+		}
+		if !complete {
+			l.fail(s.Key, v.source, errors.New("needs nats.creds.vault.address and nats.creds.vault.path from the same source"))
+			return
+		}
+	}
+}
+
 // check adds an error for each value that its setting cannot have, whatever
 // the other settings are, and drops the values that failed.
 func (l *layer) check() {
 	l.checkSchema()
+	l.checkCreds()
 	for _, s := range settings {
 		v, ok := l.values[s.Key]
 		if !ok || l.failed[s.Key] {

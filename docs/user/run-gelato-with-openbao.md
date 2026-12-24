@@ -108,6 +108,41 @@ If other services will send Gelato [admin commands](send-admin-commands.md) or f
 
 `<nats-host>` is your NATS server. Gelato then receives admin commands on `gelato.admin.repo.*` and publishes events under `gelato.events.`; [`nats.subject-prefix`](reference/configuration-reference.md#natssubject-prefix) changes the `gelato` part.
 
+### Sign in to NATS with a .creds file from OpenBao
+
+If your NATS server uses JWT authentication, you have a `.creds` file for Gelato's user. Its user must be allowed to subscribe to `gelato.admin.repo.*`, and to publish to `gelato.events.>` and `_INBOX.>`, where Gelato answers admin commands.
+
+1. Store the content of the file under the key `creds` in a KV version 2 engine, here the one mounted at `secret`:
+
+   ```bash
+   bao kv put -mount=secret gelato/nats creds=@gelato.creds
+   ```
+
+2. Allow Gelato to read it. Write a policy, and give it to the token Gelato will use:
+
+   ```bash
+   bao policy write gelato-nats - <<'EOF'
+   path "secret/data/gelato/nats" {
+     capabilities = ["read"]
+   }
+   EOF
+   ```
+
+3. Put the token in a file that the container can read, and add these options to the `docker run` command:
+
+   ```bash
+     --volume /etc/gelato/openbao-token:/run/secrets/openbao-token:ro \
+     --env GELATO_NATS_CREDS_VAULT_ADDRESS=https://<openbao-host> \
+     --env GELATO_NATS_CREDS_VAULT_PATH=gelato/nats \
+     --env GELATO_NATS_CREDS_VAULT_AUTH_TOKEN_FILE=/run/secrets/openbao-token \
+   ```
+
+Gelato does not renew the token. [OpenBao Agent](https://openbao.org/docs/agent-and-proxy/agent/) can keep a token file current; mount the folder that holds the file then, because a container keeps seeing the old file when a mounted file is replaced. If the agent signs in for its clients instead, set the address to the agent's, such as `unix:///run/openbao/bao.sock`, and leave out the token file.
+
+To rotate the credentials, store the new ones under the same key before the old ones expire. Gelato reads them each time it connects to NATS, so it needs no restart. Every Git hook that runs on a push reads them too, so a push fails while OpenBao does not answer.
+
+To use the `.creds` file without OpenBao, mount it and set [`nats.creds.file`](reference/configuration-reference.md#natscredsfile) to its path instead of the variables above.
+
 ## Sign a certificate for yourself
 
 Make a key, if you have none, and have OpenBao sign it with a server administrator principal. Replace `<you>` with your name:

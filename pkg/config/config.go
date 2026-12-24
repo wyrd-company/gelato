@@ -248,6 +248,9 @@ type NATSConfig struct {
 	// URL is the URL of the NATS server.
 	URL string `yaml:"url"`
 
+	// Creds says where Gelato reads its NATS credentials.
+	Creds NATSCredsConfig `yaml:"creds"`
+
 	// SubjectPrefix is the first part of every subject on which Gelato receives
 	// admin commands and publishes repository events.
 	SubjectPrefix string `yaml:"subject-prefix"`
@@ -259,6 +262,48 @@ type NATSConfig struct {
 	// RequestMaxSkew is how far an admin command's timestamp may be from the
 	// server's clock, in either direction.
 	RequestMaxSkew time.Duration `yaml:"request-max-skew"`
+}
+
+// NATSCredsConfig says where to read the content of a NATS .creds file. At
+// most one of File and Vault is set.
+type NATSCredsConfig struct {
+	// File is the path to a NATS `.creds` file.
+	File string `yaml:"file"`
+
+	// Vault names the OpenBao secret that holds the content of the file. It is
+	// set when its Address is.
+	Vault VaultConfig `yaml:"vault"`
+}
+
+// VaultConfig names a value in an OpenBao or Vault KV version 2 engine.
+type VaultConfig struct {
+	// Address is the `https`, `http` or `unix` URL of the server or agent.
+	Address string `yaml:"address"`
+
+	// Mount is the path where the KV version 2 engine is mounted.
+	Mount string `yaml:"mount"`
+
+	// Path is the path of the secret in the engine.
+	Path string `yaml:"path"`
+
+	// Key is the key in the secret that holds the value.
+	Key string `yaml:"key"`
+
+	// Auth says how Gelato signs in.
+	Auth VaultAuthConfig `yaml:"auth"`
+}
+
+// VaultAuthConfig says how to sign in to OpenBao. With nothing set, requests
+// carry no token.
+type VaultAuthConfig struct {
+	// Token signs in with a token.
+	Token VaultTokenConfig `yaml:"token"`
+}
+
+// VaultTokenConfig says where to read an OpenBao token.
+type VaultTokenConfig struct {
+	// File is the path to a file that holds the token.
+	File string `yaml:"file"`
 }
 
 // RemotePushConfig configures automatic pushes back to imported repository remotes.
@@ -483,6 +528,7 @@ func DefaultConfig() *Config {
 		NATS: NATSConfig{
 			Enabled:        false,
 			URL:            "nats://localhost:4222",
+			Creds:          NATSCredsConfig{Vault: VaultConfig{Mount: "secret", Key: "creds"}},
 			SubjectPrefix:  "gelato",
 			AdminQueue:     "gelato-admin",
 			RequestMaxSkew: 5 * time.Minute,
@@ -614,6 +660,12 @@ func (c *Config) validate() []problem {
 	resolve("http.tls-cert-path", &c.HTTP.TLSCertPath)
 	resolve("openbao.ca-cert-path", &c.OpenBao.CACertPath)
 	resolve("log.path", &c.Log.Path)
+	resolve("nats.creds.file", &c.NATS.Creds.File)
+	resolve("nats.creds.vault.auth.token.file", &c.NATS.Creds.Vault.Auth.Token.File)
+	if socket, ok := strings.CutPrefix(c.NATS.Creds.Vault.Address, unixScheme); ok {
+		resolve("nats.creds.vault.address", &socket)
+		c.NATS.Creds.Vault.Address = unixScheme + socket
+	}
 	check("db.data-source", CheckDataSource(c.DB.Driver, c.DB.DataSource), "db.driver")
 	if strings.HasPrefix(c.DB.Driver, "sqlite") {
 		resolve("db.data-source", &c.DB.DataSource, "db.driver")
@@ -667,6 +719,7 @@ func (c *Config) validate() []problem {
 	}
 	check("jobs.mirror-pull", checkSchedule(c.Jobs.MirrorPull))
 	check("nats.url", checkNATSURL(c.NATS.URL))
+	check("nats.creds.vault.address", checkVaultAddress(c.NATS.Creds.Vault.Address, c.OpenBao.AllowInsecureHTTP), "openbao.allow-insecure-http")
 	if c.NATS.Enabled && c.NATS.RequestMaxSkew <= 0 {
 		fail("nats.request-max-skew", "must be greater than zero when nats.enabled is true", "nats.enabled")
 	}

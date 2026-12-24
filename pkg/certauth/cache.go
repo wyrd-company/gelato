@@ -3,14 +3,11 @@ package certauth
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +16,7 @@ import (
 
 	"charm.land/log/v2"
 	"github.com/wyrd-company/gelato/pkg/config"
+	"github.com/wyrd-company/gelato/pkg/openbao"
 	"github.com/wyrd-company/gelato/pkg/sshutils"
 	"golang.org/x/crypto/ssh"
 )
@@ -65,38 +63,11 @@ func NewAuthorityCache(cfg config.OpenBaoConfig) (*AuthorityCache, error) {
 		}
 	}
 
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
-	if cfg.CACertPath != "" {
-		pem, err := os.ReadFile(cfg.CACertPath)
-		if err != nil {
-			return nil, fmt.Errorf("read openbao.ca-cert-path: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("openbao.ca-cert-path %s contains no PEM certificates", cfg.CACertPath)
-		}
-		tlsConfig.RootCAs = pool
+	client, err := openbao.NewHTTPClient(cfg)
+	if err != nil {
+		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = tlsConfig
-
-	timeout := cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = config.DefaultOpenBaoRequestTimeout
-	}
-
-	return &AuthorityCache{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout:   timeout,
-			Transport: transport,
-			// A redirect could lead to plain HTTP or another host. Return
-			// it as the response, which Refresh refuses.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}, nil
+	return &AuthorityCache{cfg: cfg, client: client}, nil
 }
 
 func WithAuthorityCache(ctx context.Context, cache *AuthorityCache) context.Context {

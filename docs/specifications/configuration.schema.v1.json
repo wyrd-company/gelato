@@ -372,6 +372,66 @@
           "default": "nats://localhost:4222",
           "x-secret": true
         },
+        "creds": {
+          "description": "Says where Gelato reads its NATS credentials: the content of a `.creds` file, which holds a user JWT and its NKey seed. Set `nats.creds.file`, or `nats.creds.vault.address` and `nats.creds.vault.path`, but not both. A source of settings that sets any key here replaces the whole of `nats.creds` from the sources below it.\n\nGelato reads the credentials each time it connects or reconnects to NATS, so it takes up rotated ones without a restart. While they are set, it keeps trying to reconnect when NATS refuses them.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "description": "The path to a NATS `.creds` file.",
+              "type": "string",
+              "default": ""
+            },
+            "vault": {
+              "description": "Names the secret in an OpenBao or Vault KV version 2 engine that holds the content of the `.creds` file. The settings `openbao.ca-cert-path`, `openbao.allow-insecure-http` and `openbao.request-timeout` apply to these requests too, whether or not `openbao.enabled` is true.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "The address of the OpenBao server or agent: a URL such as `https://openbao:8200`, or a Unix socket such as `unix:///run/openbao/bao.sock`. A URL must use `https` unless `openbao.allow-insecure-http` is true.",
+                  "type": "string",
+                  "default": ""
+                },
+                "mount": {
+                  "description": "The path where the KV version 2 engine is mounted.",
+                  "type": "string",
+                  "minLength": 1,
+                  "default": "secret"
+                },
+                "path": {
+                  "description": "The path of the secret in the engine, such as `gelato/nats`, without the `data/` that the HTTP API adds.",
+                  "type": "string",
+                  "default": ""
+                },
+                "key": {
+                  "description": "The key in the secret whose value is the content of the `.creds` file.",
+                  "type": "string",
+                  "minLength": 1,
+                  "default": "creds"
+                },
+                "auth": {
+                  "description": "Says how Gelato signs in to OpenBao. With nothing set it sends no token, which suits an agent or a socket that signs in for it.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "token": {
+                      "description": "Signs in with a token.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "file": {
+                          "description": "The path to a file that holds an OpenBao token. Gelato reads it for each request and does not renew the token, so let OpenBao Agent or another tool keep the file current.",
+                          "type": "string",
+                          "default": ""
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "subject-prefix": {
           "description": "The first part of every subject on which Gelato receives admin commands and publishes repository events.",
           "type": "string",

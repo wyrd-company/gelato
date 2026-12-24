@@ -121,7 +121,7 @@ func (r *configReference) pages() (map[string][]byte, error) {
 			if schema.Description == "" {
 				return nil, fmt.Errorf("configuration schema: %s has no description", path)
 			}
-			fmt.Fprintf(b, "\n%s `%s`\n\n%s\n", strings.Repeat("#", i+2), path, schema.Description)
+			fmt.Fprintf(b, "\n%s `%s`\n\n%s\n", heading(i+2), path, schema.Description)
 		}
 		writeSetting(b, s, len(parts)+1)
 	}
@@ -131,8 +131,13 @@ func (r *configReference) pages() (map[string][]byte, error) {
 	}, nil
 }
 
+// heading returns the marker of a heading. Markdown has six levels.
+func heading(level int) string {
+	return strings.Repeat("#", min(level, 6))
+}
+
 func writeSetting(b *bytes.Buffer, s config.Setting, level int) {
-	fmt.Fprintf(b, "\n%s `%s`\n\n%s\n\n", strings.Repeat("#", level), s.Key, s.Schema.Description)
+	fmt.Fprintf(b, "\n%s `%s`\n\n%s\n\n", heading(level), s.Key, s.Schema.Description)
 	fmt.Fprintf(b, "- Type: %s\n", typeName(s))
 	if len(s.Schema.Enum) > 0 {
 		fmt.Fprintf(b, "- Accepted values: `%s`\n", strings.Join(s.Schema.Enum, "`, `"))

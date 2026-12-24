@@ -82,6 +82,13 @@ func (s Setting) checkFormat(v any, source map[string]value) []error {
 		check(checkSchedule(v.(string)))
 	case "nats.url":
 		check(checkNATSURL(v.(string)))
+	case "nats.creds.vault.address":
+		// Whether http is allowed depends on another setting.
+		check(checkVaultAddress(v.(string), true))
+	case "nats.creds.vault.mount", "nats.creds.vault.path":
+		if p := v.(string); p != strings.Trim(p, "/") {
+			check(fmt.Errorf("must not start or end with a slash, got %q", p))
+		}
 	}
 	return errs
 }
@@ -236,6 +243,24 @@ func checkNATSURL(raw string) error {
 		}
 	}
 	return nil
+}
+
+// unixScheme starts an address that is the path of a Unix socket.
+const unixScheme = "unix://"
+
+// checkVaultAddress checks the address of an OpenBao server, which is empty
+// when none is set.
+func checkVaultAddress(address string, allowInsecureHTTP bool) error {
+	if address == "" {
+		return nil
+	}
+	if socket, ok := strings.CutPrefix(address, unixScheme); ok {
+		if socket == "" {
+			return errors.New("names no socket; want an address such as unix:///run/openbao/bao.sock")
+		}
+		return nil
+	}
+	return ValidateOpenBaoURL(address, allowInsecureHTTP)
 }
 
 // credentialsOutsideUser tells a URL whose password holds a character such as

@@ -517,6 +517,78 @@ The URL of the NATS server, or several separated by commas. Each one names a hos
 - Environment variable: `GELATO_NATS_URL`. Deprecated: `SOFT_SERVE_NATS_URL`.
 - Flag: none, because the setting can hold a password
 
+### `nats.creds`
+
+Says where Gelato reads its NATS credentials: the content of a `.creds` file, which holds a user JWT and its NKey seed. Set `nats.creds.file`, or `nats.creds.vault.address` and `nats.creds.vault.path`, but not both. A source of settings that sets any key here replaces the whole of `nats.creds` from the sources below it.
+
+Gelato reads the credentials each time it connects or reconnects to NATS, so it takes up rotated ones without a restart. While they are set, it keeps trying to reconnect when NATS refuses them.
+
+#### `nats.creds.file`
+
+The path to a NATS `.creds` file.
+
+- Type: string
+- Default: empty
+- Environment variable: `GELATO_NATS_CREDS_FILE`. Deprecated: `SOFT_SERVE_NATS_CREDS_FILE`.
+- Flag: `--nats-creds-file`
+
+#### `nats.creds.vault`
+
+Names the secret in an OpenBao or Vault KV version 2 engine that holds the content of the `.creds` file. The settings `openbao.ca-cert-path`, `openbao.allow-insecure-http` and `openbao.request-timeout` apply to these requests too, whether or not `openbao.enabled` is true.
+
+##### `nats.creds.vault.address`
+
+The address of the OpenBao server or agent: a URL such as `https://openbao:8200`, or a Unix socket such as `unix:///run/openbao/bao.sock`. A URL must use `https` unless `openbao.allow-insecure-http` is true.
+
+- Type: string
+- Default: empty
+- Environment variable: `GELATO_NATS_CREDS_VAULT_ADDRESS`. Deprecated: `SOFT_SERVE_NATS_CREDS_VAULT_ADDRESS`.
+- Flag: `--nats-creds-vault-address`
+
+##### `nats.creds.vault.mount`
+
+The path where the KV version 2 engine is mounted.
+
+- Type: string
+- Default: `secret`
+- Environment variable: `GELATO_NATS_CREDS_VAULT_MOUNT`. Deprecated: `SOFT_SERVE_NATS_CREDS_VAULT_MOUNT`.
+- Flag: `--nats-creds-vault-mount`
+
+##### `nats.creds.vault.path`
+
+The path of the secret in the engine, such as `gelato/nats`, without the `data/` that the HTTP API adds.
+
+- Type: string
+- Default: empty
+- Environment variable: `GELATO_NATS_CREDS_VAULT_PATH`. Deprecated: `SOFT_SERVE_NATS_CREDS_VAULT_PATH`.
+- Flag: `--nats-creds-vault-path`
+
+##### `nats.creds.vault.key`
+
+The key in the secret whose value is the content of the `.creds` file.
+
+- Type: string
+- Default: `creds`
+- Environment variable: `GELATO_NATS_CREDS_VAULT_KEY`. Deprecated: `SOFT_SERVE_NATS_CREDS_VAULT_KEY`.
+- Flag: `--nats-creds-vault-key`
+
+##### `nats.creds.vault.auth`
+
+Says how Gelato signs in to OpenBao. With nothing set it sends no token, which suits an agent or a socket that signs in for it.
+
+###### `nats.creds.vault.auth.token`
+
+Signs in with a token.
+
+###### `nats.creds.vault.auth.token.file`
+
+The path to a file that holds an OpenBao token. Gelato reads it for each request and does not renew the token, so let OpenBao Agent or another tool keep the file current.
+
+- Type: string
+- Default: empty
+- Environment variable: `GELATO_NATS_CREDS_VAULT_AUTH_TOKEN_FILE`. Deprecated: `SOFT_SERVE_NATS_CREDS_VAULT_AUTH_TOKEN_FILE`.
+- Flag: `--nats-creds-vault-auth-token-file`
+
 ### `nats.subject-prefix`
 
 The first part of every subject on which Gelato receives admin commands and publishes repository events.

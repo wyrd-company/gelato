@@ -40,7 +40,7 @@ func New(ctx context.Context) (*Server, error) {
 		return nil, nil
 	}
 
-	conn, err := events.ConnectNATS(cfg.NATS, "gelato-admin")
+	conn, err := events.ConnectNATS(cfg, "gelato-admin")
 	if err != nil {
 		return nil, err
 	}
