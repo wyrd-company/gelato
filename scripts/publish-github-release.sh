@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Publishes the GitHub Release for a gelato or gelato-messages tag, with the
-# notes from that version's changelog section. The release chain stages its
-# files on a draft GitHub Release and never publishes it, because neither GHCR
-# nor npm is a GitHub Release target. Publishing the draft publishes every file
-# on it, so the draft must hold exactly the files the build prepared for it.
-# A retry leaves a published Release alone.
+# Publishes the GitHub Release for a gelato or gelato-messages tag with that unit's changelog notes and sets whether it is Latest. The chain publishes any draft that remains after the hooks succeed. The server hook publishes earlier because the docs publisher needs a public server release.
+#
+# Publishing a draft exposes every attachment, so check that it holds exactly the files the build prepared. A retry leaves a published release alone.
 #
 # Usage: publish-github-release.sh <tag> <built files>, in a checkout of the
 # release commit with all tags. The folder holds the files the build prepared

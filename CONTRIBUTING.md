@@ -75,7 +75,7 @@ Review the generated Markdown under [`.intentional/intents/`](.intentional/inten
 
    - `gelato` moves the tested image digest to its version tag on GHCR, and for a stable version also to `<major>.<minor>`, `latest`, and, from 1.0.0, `<major>`. It then publishes the server's GitHub Release and, once that is public, the documentation.
    - `gelato-messages` publishes the package to npmjs through trusted publishing, then publishes the package's GitHub Release.
-   - `gelato-docs` publishes the documentation to wyrd.foo. For a docs-only release, the chain then publishes a GitHub Release with the docs changelog notes. In a release that also carries `gelato`, the documentation is published once, after the server's GitHub Release.
+   - `gelato-docs` publishes the documentation to wyrd.foo. When the docs ship on their own or with `gelato-messages`, the chain then publishes a GitHub Release under the docs tag. It carries the docs changelog notes and, when messages ships alongside it, the messages notes and npm tarball. In a release that also carries `gelato`, the documentation is published once, after the server's GitHub Release.
 
 4. Check that the **Release** run succeeds. If a job fails, fix the cause and select **Re-run failed jobs** in that run. If the fix needs a new commit, run **Abandon release** from `main` with the version tag, then ship a newer version. See [Recover a release](https://intentional.foo/docs/release/recover-standalone/).
 
