@@ -19,6 +19,7 @@
           "messages-release github-release.yml gelato-messages follows=npm tag-input=tag permissions=contents:write",
           "docs publish-docs.yml gelato-docs follows=ghcr tag-input=ref secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
         ],
+        "keep_staged_files": true,
         "npm_build_recipe": "./.github/actions/build-npm",
         "npm_node_version": "26.15.1",
         "npm_packages": [
@@ -166,7 +167,7 @@
           "ghcr"
         ]
       },
-      "commit": "366379e2a4c42d490f442bc05253222404efabe3",
+      "commit": "f169e5e378194ef92b7deca130c993c4275db41e",
       "context": {},
       "generated": "2026-12-23T00:59:56.39543042-08:00[America/Los_Angeles]",
       "parts": [],
@@ -217,17 +218,17 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/describe/action.yml": {
-          "blob": "aee55d543d8a4992a1340c2002f5c8903db964f7",
+          "blob": "09a6d0083a11c7bb62693a7f9d4c0d759d9b9eff",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/describe/describe.sh": {
-          "blob": "c6a44e0131bf01e781bea91e812f3dade0a78d4c",
+          "blob": "d3adea5cc9cc6c4f278ff59666d0877c3874a3be",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/download/smoke-homebrew.sh": {
-          "blob": "f82e77dc599fb4ac0e1cbd659f1253b2e80208f2",
+          "blob": "375f5996111d81cdc60c70418f11cd70192844a7",
           "mode": "100644",
           "origin": "toha"
         },
@@ -302,12 +303,17 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/check-draft.sh": {
-          "blob": "05778e23c4edb778a5ee1666e35de2b0a52c47d1",
+          "blob": "7943d9a427b98337976394f328be90d21a3b0088",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/check-files.sh": {
           "blob": "5af5b005fc0d32242566e42477e57abebf97e27e",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/staged/publish-notes.sh": {
+          "blob": "8e5717350f218f5b802b005cfc4ea8939ea821c7",
           "mode": "100644",
           "origin": "toha"
         },
@@ -357,7 +363,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "366121c640e619b3f66c25a14660bc7563588142",
+          "blob": "4d6e4c0093ee4733b1cec15f223e1ab38bc4d1e2",
           "mode": "100644",
           "origin": "toha"
         },
@@ -375,7 +381,7 @@
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
       "template": "gh:wyrd-company/intentional-release#templates/release-chain",
-      "template_version": "0.5.0"
+      "template_version": "0.5.4"
     }
   ]
 }
