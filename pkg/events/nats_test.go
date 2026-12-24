@@ -173,6 +173,20 @@ func TestConnectNATSWithCreds(t *testing.T) {
 	}
 }
 
+// TestConnectNATSReportsOpenBaoErrors checks that a failed request to OpenBao
+// is not taken for a wrong nats.url, though both are a *url.Error.
+func TestConnectNATSReportsOpenBaoErrors(t *testing.T) {
+	url, _ := natsServer(t, func(login) bool { return true })
+	bao := httptest.NewTLSServer(http.NotFoundHandler()) // its certificate is not trusted
+	t.Cleanup(bao.Close)
+	_, err := ConnectNATS(&config.Config{NATS: config.NATSConfig{URL: url, Creds: config.NATSCredsConfig{
+		Vault: config.VaultConfig{Address: bao.URL, Mount: "secret", Path: "gelato/nats", Key: "creds"},
+	}}}, "test")
+	if err == nil || !strings.Contains(err.Error(), "OpenBao secret secret/gelato/nats") || !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("ConnectNATS() error = %v, want the certificate error from OpenBao", err)
+	}
+}
+
 func TestConnectNATSRefusesBadCreds(t *testing.T) {
 	url, logins := natsServer(t, func(login) bool { return true })
 	creds, _ := newCreds(t, "eyJold")
@@ -181,6 +195,7 @@ func TestConnectNATSRefusesBadCreds(t *testing.T) {
 		{"no file", "", "no such file"},
 		{"no seed", "eyJold", "no user NKey seed"},
 		{"no JWT", seed, "no user JWT"},
+		{"no blocks", "eyJold\n" + strings.Split(seed, "\n")[1] + "\n", "no user JWT"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "gelato.creds")

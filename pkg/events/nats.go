@@ -31,7 +31,8 @@ func ConnectNATS(cfg *config.Config, name string) (*nats.Conn, error) {
 	}
 	conn, err := nats.Connect(cfg.NATS.URL, opts...)
 	var invalid *url.Error
-	if errors.As(err, &invalid) {
+	// A failed request to OpenBao is a *url.Error too, with another Op.
+	if errors.As(err, &invalid) && invalid.Op == "parse" {
 		return nil, errors.New("connect to NATS: nats.url is not a valid URL")
 	}
 	if err != nil {
@@ -96,9 +97,10 @@ func readCreds(read func() (string, error)) (string, nkeys.KeyPair, error) {
 		return "", nil, fmt.Errorf("no user NKey seed in the .creds content: %w", err)
 	}
 	// Without a JWT block, the parser returns the whole text, seed included,
-	// and the client would send it. A JWT starts with an encoded {".
+	// and the client would send it. A JWT starts with an encoded {" and is one
+	// word, while the seed is on a line of its own.
 	jwt, err := nkeys.ParseDecoratedJWT([]byte(text))
-	if err != nil || !strings.HasPrefix(jwt, "eyJ") {
+	if err != nil || !strings.HasPrefix(jwt, "eyJ") || len(strings.Fields(jwt)) != 1 {
 		return "", nil, errors.New("no user JWT in the .creds content")
 	}
 	return jwt, key, nil
