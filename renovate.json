@@ -25,19 +25,6 @@
       "enabled": false
     },
     {
-      "matchDatasources": [
-        "npm"
-      ],
-      "matchUpdateTypes": [
-        "major",
-        "minor",
-        "patch",
-        "pin",
-        "digest"
-      ],
-      "minimumReleaseAge": "3 days"
-    },
-    {
       "matchDepNames": [
         "go-task/task"
       ],
