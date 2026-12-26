@@ -3,7 +3,7 @@
 
 # PostgreSQL 17 for the PostgreSQL suite. Stay on 17: it is the version
 # Gelato's PostgreSQL support is tested against.
-FROM postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 AS postgres
+FROM postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 AS postgres
 
 # The Go toolchain and Git LFS the tests need: several suites run real git and
 # git-lfs processes.
