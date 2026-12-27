@@ -71,12 +71,35 @@ jobs:
 
       - id: version
         run: |
-          echo "version=$(bash .github/actions/intentional-release/builds/version.sh gelato-messages)" >> "$GITHUB_OUTPUT"
+          base="$(bash .github/actions/intentional-release/builds/version.sh gelato-messages)"
+          # Verdaccio proxies registry.npmjs.org and rejects publishing over an already-published version.
+          echo "version=${base}-rehearse-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/staged"
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js for Verdaccio
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install Verdaccio and the npm clients
+        shell: bash
+        env:
+          NPM_VERSION: "11.21.3"
+          PNPM_VERSION: "12.30.1"
+          VERDACCIO_VERSION: "6.11.4"
+        run: bash .github/actions/intentional-release/download/smoke-npm.sh tools
+
+      - name: Set up Node.js for the packages
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.15.1"
+          package-manager-cache: false
+
+      - name: Stamp the rehearsal version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm --prefix packages/gelato-messages version --no-git-tag-version --ignore-scripts "$VERSION"
 
       - uses: ./.github/actions/build-npm
         with:

@@ -104,6 +104,7 @@ jobs:
     uses: ./.github/workflows/publish-npm.yml
     with:
       release: ${{ inputs.release }}
+      target: "npm"
       staged: ${{ needs.build.outputs.staged }}
 
   publish-ghcr:
