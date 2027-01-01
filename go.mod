@@ -10,7 +10,7 @@ require (
 	charm.land/log/v2 v2.0.1
 	charm.land/ssh v0.4.3
 	charm.land/wish/v2 v2.0.6
-	github.com/alecthomas/chroma/v3 v3.0.0
+	github.com/alecthomas/chroma/v3 v3.1.1
 	github.com/aymanbagabas/git-module v1.8.4-0.20250826192401-1f81c5471e53
 	github.com/caarlos0/duration v0.0.0-20241219124531-2bb7dc683aa4
 	github.com/charmbracelet/colorprofile v0.4.3
