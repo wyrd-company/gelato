@@ -1,11 +1,11 @@
 package common
 
 import (
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 )
 
-// Glamour resolves the detected names with Chroma v2 when it renders code.
+// Glamour uses the same Chroma registry to resolve these names when rendering code.
 var fileLexers = lexers.GlobalLexerRegistry
 
 // FileLanguage returns the lexer name for a filename. It analyses the supplied

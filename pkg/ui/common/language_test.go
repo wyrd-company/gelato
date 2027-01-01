@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3/lexers"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -43,12 +43,12 @@ func TestFormatHighlightKeepsFileSyntaxColors(t *testing.T) {
 		{
 			filename: ".gitconfig",
 			content:  "[user]\n\tname = Example\n\temail = a@example.com\n[core]\n\tautocrlf = false\n",
-			language: "INI",
+			language: "Git Config",
 		},
 		{
 			filename: "views/example.blade.php",
 			content:  "<?php echo $x; ?>\n@if($user)\n  <p>{{ $user->name }}</p>\n@endif\n",
-			language: "PHP",
+			language: "Blade",
 		},
 	}
 	for _, tc := range cases {

@@ -15,12 +15,12 @@
       "allowedVersions": "<3.55.0"
     },
     {
-      "description": "Glamour requires chroma/v2 for syntax highlighting.",
+      "description": "File detection and Glamour syntax highlighting need to use the same Chroma major version.",
       "matchManagers": [
         "gomod"
       ],
       "matchPackageNames": [
-        "github.com/alecthomas/chroma/v2"
+        "github.com/alecthomas/chroma/v3"
       ],
       "matchUpdateTypes": [
         "major"
